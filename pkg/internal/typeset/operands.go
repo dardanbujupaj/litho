@@ -134,30 +134,18 @@ func scaledImage(img *Image, off Point, k float64) *Image {
 func opsExtent(ops []PathOp, off Point) float64 {
 	var m float64
 	for _, op := range ops {
-		for _, pt := range op.P[:opPoints(op.Kind)] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			m = max(m, math.Abs(pt.X+off.X), math.Abs(pt.Y+off.Y))
 		}
 	}
 	return m
 }
 
-// opPoints returns how many points an operator of kind k carries.
-func opPoints(k OpKind) int {
-	switch k {
-	case MoveTo, LineTo:
-		return 1
-	case CurveTo:
-		return 3
-	case ClosePath:
-	}
-	return 0
-}
-
 // scaledOps returns ops moved by off and scaled by 1/k.
 func scaledOps(ops []PathOp, off Point, k float64) []PathOp {
 	out := make([]PathOp, len(ops))
 	for i, op := range ops {
-		for j := range opPoints(op.Kind) {
+		for j := range op.Kind.Points() {
 			op.P[j] = Point{X: (op.P[j].X + off.X) / k, Y: (op.P[j].Y + off.Y) / k}
 		}
 		out[i] = op

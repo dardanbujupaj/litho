@@ -987,15 +987,7 @@ func circleOverRun(frags []typeset.Fragment, run typeset.Rect) {
 func opsBox(ops []typeset.PathOp) (x0, y0, x1, y1 float64) {
 	x0, y0, x1, y1 = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-			n = 0
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, q := range op.P[:n] {
+		for _, q := range op.P[:op.Kind.Points()] {
 			x0, y0, x1, y1 = math.Min(x0, q.X), math.Min(y0, q.Y), math.Max(x1, q.X), math.Max(y1, q.Y)
 		}
 	}

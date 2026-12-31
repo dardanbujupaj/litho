@@ -283,15 +283,7 @@ func vmlShadow(k *ooxml.Element) (*typeset.Color, float64, float64) {
 func opsBounds(ops []typeset.PathOp) (x0, y0, x1, y1 float64, ok bool) {
 	x0, y0, x1, y1 = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-			n = 0
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, p := range op.P[:n] {
+		for _, p := range op.P[:op.Kind.Points()] {
 			x0, y0, x1, y1 = min(x0, p.X), min(y0, p.Y), max(x1, p.X), max(y1, p.Y)
 			ok = true
 		}

@@ -100,15 +100,7 @@ func (b *builder) lineDrawing(c *odf.Element, p odf.Props) lineDrawing {
 	}
 	for _, h := range d.heads {
 		for _, op := range h {
-			n := 1
-			switch op.Kind {
-			case typeset.CurveTo:
-				n = 3
-			case typeset.ClosePath:
-				n = 0
-			case typeset.MoveTo, typeset.LineTo:
-			}
-			for _, q := range op.P[:n] {
+			for _, q := range op.P[:op.Kind.Points()] {
 				grow(q)
 			}
 		}

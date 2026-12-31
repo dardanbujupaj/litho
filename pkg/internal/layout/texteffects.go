@@ -274,15 +274,7 @@ func artifactCopy(f typeset.Fragment) typeset.Fragment {
 func opsBounds(ops []typeset.PathOp) (x0, y0, x1, y1 float64) {
 	x0, y0, x1, y1 = ops[0].P[0].X, ops[0].P[0].Y, ops[0].P[0].X, ops[0].P[0].Y
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.MoveTo, typeset.LineTo:
-		case typeset.ClosePath:
-			n = 0
-		case typeset.CurveTo:
-			n = 3
-		}
-		for _, q := range op.P[:n] {
+		for _, q := range op.P[:op.Kind.Points()] {
 			x0, y0, x1, y1 = min(x0, q.X), min(y0, q.Y), max(x1, q.X), max(y1, q.Y)
 		}
 	}

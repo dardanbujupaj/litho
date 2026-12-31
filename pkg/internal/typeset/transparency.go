@@ -253,7 +253,7 @@ func intersect(box [4]float64, b bounds) [4]float64 {
 // 32000-1, 8.5.2.2).
 func (b *bounds) ops(t Matrix, ops []PathOp, half float64) {
 	for _, op := range ops {
-		for _, pt := range op.P[:opPoints(op.Kind)] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			b.box(t, pt.X-half, pt.Y-half, pt.X+half, pt.Y+half)
 		}
 	}

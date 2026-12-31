@@ -72,14 +72,7 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64, 
 		width *= math.Sqrt(math.Abs(float64(tr.A*tr.D) - float64(tr.B*tr.C)))
 		hw := float64(width / 2)
 		for _, op := range ops {
-			n := 1
-			if op.Kind == typeset.CurveTo {
-				n = 3
-			}
-			if op.Kind == typeset.ClosePath {
-				continue
-			}
-			for _, p := range op.P[:n] {
+			for _, p := range op.P[:op.Kind.Points()] {
 				x0, y0, x1, y1 = min(x0, p.X-hw), min(y0, p.Y-hw), max(x1, p.X+hw), max(y1, p.Y+hw)
 			}
 		}
@@ -167,15 +160,7 @@ func isBox(ops []typeset.PathOp) bool {
 func pathBounds(ops []typeset.PathOp, m typeset.Matrix) typeset.Rect {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		n := 0
-		switch op.Kind {
-		case typeset.MoveTo, typeset.LineTo:
-			n = 1
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-		}
-		for _, p := range op.P[:n] {
+		for _, p := range op.P[:op.Kind.Points()] {
 			x, y := m.ApplyXY(p.X, p.Y)
 			x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
 		}

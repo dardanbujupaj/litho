@@ -287,14 +287,7 @@ func (e *engine) letterInk(f *box) (ink, bool) {
 			for i, g := range t.Glyphs {
 				ops = appendGlyph(ops[:0], face, g.GID, x0+float64(g.X*hs), y0+t.GlyphY(i), k, hs, t.Skew)
 				for _, op := range ops {
-					n := 1
-					if op.Kind == typeset.CurveTo {
-						n = 3
-					}
-					if op.Kind == typeset.ClosePath {
-						n = 0
-					}
-					for _, p := range op.P[:n] {
+					for _, p := range op.P[:op.Kind.Points()] {
 						if !found {
 							b = ink{left: p.X, right: p.X, top: p.Y - base, bottom: p.Y - base}
 							found = true

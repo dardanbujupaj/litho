@@ -268,7 +268,7 @@ func (wp *warper) prepare(ctx context.Context) error {
 				continue
 			}
 			for _, op := range ops {
-				for _, p := range op.P[:opPoints(op.Kind)] {
+				for _, p := range op.P[:op.Kind.Points()] {
 					lt.addInk(r.m.Apply(p))
 				}
 			}
@@ -597,7 +597,7 @@ func (wp *warper) mapOnPath(ops []typeset.PathOp, m typeset.Matrix, lt *laneText
 			full := m.Then(c.m)
 			for _, op := range sub {
 				o := op
-				for j := range opPoints(op.Kind) {
+				for j := range op.Kind.Points() {
 					o.P[j] = full.Apply(op.P[j])
 				}
 				out = append(out, o)
@@ -657,7 +657,7 @@ func (wp *warper) mapEnvelope(out, ops []typeset.PathOp, m typeset.Matrix, lt *l
 	}
 	for _, op := range ops {
 		var p [3]typeset.Point
-		for j := range opPoints(op.Kind) {
+		for j := range op.Kind.Points() {
 			p[j] = m.Apply(op.P[j])
 		}
 		switch op.Kind {
@@ -711,24 +711,12 @@ func lerp(a, b typeset.Point, t float64) typeset.Point {
 	return typeset.Point{X: a.X + float64((b.X-a.X)*t), Y: a.Y + float64((b.Y-a.Y)*t)}
 }
 
-// opPoints returns how many points an operation of kind k carries.
-func opPoints(k typeset.OpKind) int {
-	switch k {
-	case typeset.CurveTo:
-		return 3
-	case typeset.ClosePath:
-		return 0
-	case typeset.MoveTo, typeset.LineTo:
-	}
-	return 1
-}
-
 // opsCentre returns the middle of the box of the points of ops mapped by
 // m.
 func opsCentre(ops []typeset.PathOp, m typeset.Matrix) (float64, float64) {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		for _, p := range op.P[:opPoints(op.Kind)] {
+		for _, p := range op.P[:op.Kind.Points()] {
 			q := m.Apply(p)
 			x0, y0, x1, y1 = min(x0, q.X), min(y0, q.Y), max(x1, q.X), max(y1, q.Y)
 		}

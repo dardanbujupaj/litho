@@ -285,15 +285,7 @@ func (e *engine) positionedPages(rb *box, clipped bool) int {
 func pathSpan(ops []typeset.PathOp) (float64, float64, bool) {
 	lo, hi := math.Inf(1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-			n = 0
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, q := range op.P[:n] {
+		for _, q := range op.P[:op.Kind.Points()] {
 			lo, hi = min(lo, q.Y), max(hi, q.Y)
 		}
 	}

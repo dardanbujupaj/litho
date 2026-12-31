@@ -312,15 +312,7 @@ func (rd *renderer) paint(ops []typeset.PathOp, fill *Paint, border *Stroke) {
 func opsBounds(ops []typeset.PathOp) typeset.Rect {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-			n = 0
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, pt := range op.P[:n] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			x0, y0, x1, y1 = math.Min(x0, pt.X), math.Min(y0, pt.Y), math.Max(x1, pt.X), math.Max(y1, pt.Y)
 		}
 	}

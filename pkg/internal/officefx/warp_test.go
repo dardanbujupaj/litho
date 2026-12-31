@@ -43,7 +43,7 @@ func warpedBounds(frags []typeset.Fragment) (x0, y0, x1, y1 float64, n int) {
 			case *typeset.Path:
 				n++
 				for _, op := range v.Ops {
-					for _, p := range op.P[:opPoints(op.Kind)] {
+					for _, p := range op.P[:op.Kind.Points()] {
 						x0, y0, x1, y1 = min(x0, p.X), min(y0, p.Y), max(x1, p.X), max(y1, p.Y)
 					}
 				}

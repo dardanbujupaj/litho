@@ -372,6 +372,18 @@ const (
 	ClosePath
 )
 
+// Points returns how many points of [PathOp.P] an operator of kind k uses.
+func (k OpKind) Points() int {
+	switch k {
+	case MoveTo, LineTo:
+		return 1
+	case CurveTo:
+		return 3
+	case ClosePath:
+	}
+	return 0
+}
+
 // PathOp is one path construction step.
 type PathOp struct {
 	Kind OpKind

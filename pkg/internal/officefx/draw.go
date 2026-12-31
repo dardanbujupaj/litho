@@ -460,15 +460,7 @@ func pathBounds(paths []effect.Path) typeset.Rect {
 			hw = p.Width / 2
 		}
 		for _, op := range p.Ops {
-			n := 1
-			switch op.Kind {
-			case typeset.MoveTo, typeset.LineTo:
-			case typeset.ClosePath:
-				n = 0
-			case typeset.CurveTo:
-				n = 3
-			}
-			for _, q := range op.P[:n] {
+			for _, q := range op.P[:op.Kind.Points()] {
 				if !numeric.Finite(q.X) || !numeric.Finite(q.Y) {
 					continue
 				}

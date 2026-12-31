@@ -653,15 +653,7 @@ func outlinePoints(g *shape.Geometry, m typeset.Matrix, w, h float64) [][2]float
 	if g != nil {
 		for _, path := range shape.Paths(g, typeset.Rect{Width: w, Height: h}) {
 			for _, op := range path.Ops {
-				n := 0
-				switch op.Kind {
-				case typeset.MoveTo, typeset.LineTo:
-					n = 1
-				case typeset.CurveTo:
-					n = 3
-				case typeset.ClosePath:
-				}
-				for _, p := range op.P[:n] {
+				for _, p := range op.P[:op.Kind.Points()] {
 					px, py := m.ApplyXY(p.X, p.Y)
 					pts = append(pts, [2]float64{px, py})
 				}

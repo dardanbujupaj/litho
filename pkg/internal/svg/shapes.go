@@ -334,7 +334,7 @@ func zeroLengthCaps(ops []typeset.PathOp, s *typeset.Stroke) ([]typeset.PathOp, 
 		p := sub[0].P[0]
 		zero := sub[0].Kind == typeset.MoveTo && len(sub) > 1
 		for _, op := range sub[1:] {
-			for _, q := range op.P[:pointsOf(op.Kind)] {
+			for _, q := range op.P[:op.Kind.Points()] {
 				zero = zero && q == p
 			}
 		}

@@ -643,15 +643,7 @@ func (p *player) strokeHatch(ops []typeset.PathOp, s *typeset.Stroke) {
 func opsBox(ops []typeset.PathOp) box {
 	b := box{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.ClosePath:
-			n = 0
-		case typeset.CurveTo:
-			n = 3
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, q := range op.P[:n] {
+		for _, q := range op.P[:op.Kind.Points()] {
 			b = box{min(b.x0, q.X), min(b.y0, q.Y), max(b.x1, q.X), max(b.y1, q.Y)}
 		}
 	}
@@ -662,14 +654,8 @@ func opsBox(ops []typeset.PathOp) box {
 func (p *player) paint(path *typeset.Path) {
 	p.flushStroke()
 	for _, op := range path.Ops {
-		n := 1
-		if op.Kind == typeset.CurveTo {
-			n = 3
-		}
-		for i := range n {
-			if op.Kind != typeset.ClosePath {
-				p.extend(op.P[i])
-			}
+		for _, q := range op.P[:op.Kind.Points()] {
+			p.extend(q)
 		}
 	}
 	p.emit(path)

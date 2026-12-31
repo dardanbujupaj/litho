@@ -83,7 +83,7 @@ func markerVertices(ops []typeset.PathOp, segs []pathSeg) []vertex {
 			} else {
 				d.din, d.dout = opsDirs(cur, part)
 				if len(part) > 0 {
-					d.to = part[len(part)-1].P[pointsOf(part[len(part)-1].Kind)-1]
+					d.to = part[len(part)-1].P[part[len(part)-1].Kind.Points()-1]
 				} else {
 					d.to = cur
 				}

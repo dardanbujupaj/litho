@@ -377,7 +377,7 @@ func checkOps(ops []PathOp) error {
 		if op.Kind > ClosePath {
 			return fmt.Errorf("%w: operator %d has kind %d", ErrInvalidPath, i, op.Kind)
 		}
-		for _, pt := range op.P[:opPoints(op.Kind)] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			if !numeric.Finite(pt.X) || !numeric.Finite(pt.Y) {
 				return fmt.Errorf("%w: operator %d at (%v, %v)", ErrInvalidPath, i, pt.X, pt.Y)
 			}

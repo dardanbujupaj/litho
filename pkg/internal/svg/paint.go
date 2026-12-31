@@ -657,15 +657,3 @@ func (r *renderer) childBBox(c *html.Node, parent *style, m typeset.Matrix) bbox
 	}
 	return r.bboxOf(c, cs, r.transformOf(c, cs).Then(m))
 }
-
-// pointsOf returns how many points an operator of kind k uses.
-func pointsOf(k typeset.OpKind) int {
-	switch k {
-	case typeset.MoveTo, typeset.LineTo:
-		return 1
-	case typeset.CurveTo:
-		return 3
-	case typeset.ClosePath:
-	}
-	return 0
-}

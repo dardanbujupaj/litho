@@ -352,7 +352,7 @@ func LayMeasure(ctx context.Context, el *Element, p Props, ds *DrawStyles, app M
 		ops := make([]typeset.PathOp, len(e.ops))
 		for k, op := range e.ops {
 			ops[k] = op
-			for j := range pathPoints(op.Kind) {
+			for j := range op.Kind.Points() {
 				// The outline's along runs back from the tip, across is
 				// to the line's left.
 				along, across := op.P[j].X, op.P[j].Y
@@ -509,7 +509,7 @@ func measureMarker(p Props, ds *DrawStyles, app MeasureApp, end string) *measure
 	placed := make([]typeset.PathOp, len(ops))
 	for i, op := range ops {
 		placed[i] = op
-		for j := range pathPoints(op.Kind) {
+		for j := range op.Kind.Points() {
 			q := op.P[j]
 			placed[i].P[j] = typeset.Point{X: float64((q.Y - vb[1]) / vb[3] * h), Y: float64(((q.X-vb[0])/vb[2] - 0.5) * w)}
 		}
@@ -580,18 +580,6 @@ func writeCollapsed(sb *strings.Builder, s string) {
 			space = false
 		}
 	}
-}
-
-// pathPoints returns how many points of a path operation of kind k count.
-func pathPoints(k typeset.OpKind) int {
-	switch k {
-	case typeset.MoveTo, typeset.LineTo:
-		return 1
-	case typeset.CurveTo:
-		return 3
-	case typeset.ClosePath:
-	}
-	return 0
 }
 
 // measureRuns writes the text of el to sb as [measureString] says.

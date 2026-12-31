@@ -298,14 +298,7 @@ func (p *painter) widgetPath(b *box, pa *typeset.Path) {
 func pathBounds(ops []typeset.PathOp) (float64, float64) {
 	y0, y1 := math.Inf(1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		if op.Kind == typeset.CurveTo {
-			n = 3
-		}
-		if op.Kind == typeset.ClosePath {
-			n = 0
-		}
-		for _, pt := range op.P[:n] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			y0, y1 = min(y0, pt.Y), max(y1, pt.Y)
 		}
 	}

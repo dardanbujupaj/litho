@@ -71,11 +71,7 @@ func Draw(m *image.Alpha, paths []Path, tr typeset.Matrix) {
 // enough.
 func finiteOps(ops []typeset.PathOp, tr typeset.Matrix) bool {
 	for _, op := range ops {
-		n := 1
-		if op.Kind == typeset.CurveTo {
-			n = 3
-		}
-		for _, p := range op.P[:n] {
+		for _, p := range op.P[:op.Kind.Points()] {
 			x, y := apply(tr, p)
 			if math.IsNaN(x) || math.IsNaN(y) || math.Abs(x) > maxPixelCoordinate || math.Abs(y) > maxPixelCoordinate {
 				return false

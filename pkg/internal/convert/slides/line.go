@@ -110,11 +110,7 @@ func (b *builder) paintedStroke(f *Fill, ops []typeset.PathOp, sl shape.Line) []
 		if op.Kind == typeset.ClosePath {
 			continue
 		}
-		n := 1
-		if op.Kind == typeset.CurveTo {
-			n = 3
-		}
-		for _, q := range op.P[:n] {
+		for _, q := range op.P[:op.Kind.Points()] {
 			x0, y0, x1, y1 = min(x0, q.X), min(y0, q.Y), max(x1, q.X), max(y1, q.Y)
 		}
 	}

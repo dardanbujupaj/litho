@@ -437,7 +437,7 @@ func inverseBBox(ops []PathOp, off Point, m Matrix) [4]float64 {
 	}
 	box := [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
 	for _, op := range ops {
-		for _, pt := range op.P[:opPoints(op.Kind)] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			x, y := inv(pt)
 			box = [4]float64{min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y)}
 		}
