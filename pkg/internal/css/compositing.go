@@ -57,7 +57,7 @@ func parseMixBlendMode(v []token, _ *declCtx) (any, bool) {
 // parseBgBlendMode parses background-blend-mode, a <blend-mode> a
 // background layer (CSS Compositing 1, 9.1).
 func parseBgBlendMode(v []token, _ *declCtx) (any, bool) {
-	return bgList(v, func(p []token) (BlendMode, bool) {
+	return layerList(v, func(p []token) (BlendMode, bool) {
 		k, ok := keyword(p)
 		m, known := blendModes[k]
 		return m, ok && known

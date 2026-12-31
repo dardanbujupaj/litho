@@ -174,9 +174,10 @@ func (st *Style) setBackgroundRest(empty bool, set func(*BackgroundLists)) {
 	st.BackgroundRest = &r
 }
 
-// bgList parses a comma-separated background list of one item per layer
-// with item (CSS Backgrounds 3, 2.2): every item valid or the value is.
-func bgList[T any](v []token, item func([]token) (T, bool)) ([]T, bool) {
+// layerList parses a comma-separated list of one item per background or mask
+// layer with item (CSS Backgrounds 3, 2.2; CSS Masking 1, 6): every item is
+// valid or the value is not.
+func layerList[T any](v []token, item func([]token) (T, bool)) ([]T, bool) {
 	parts := splitCommas(v)
 	if len(parts) == 0 {
 		return nil, false
