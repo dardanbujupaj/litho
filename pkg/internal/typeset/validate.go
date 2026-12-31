@@ -345,7 +345,7 @@ func (v *validator) tiling(ctx context.Context, t *Tiling, depth int) error {
 			return fmt.Errorf("%w: tiling cell %v by %v, steps %v and %v", ErrInvalidPath, t.Width, t.Height, t.XStep, t.YStep)
 		}
 	}
-	m := tilingMatrix(t)
+	m := t.Transform.OrIdentity()
 	for _, c := range []float64{m.A, m.B, m.C, m.D, m.E, m.F} {
 		if !numeric.Finite(c) {
 			return fmt.Errorf("%w: tiling transform %v", ErrInvalidPath, m)
@@ -364,15 +364,6 @@ func (v *validator) tiling(ctx context.Context, t *Tiling, depth int) error {
 		return fmt.Errorf("tiling: %w", err)
 	}
 	return nil
-}
-
-// tilingMatrix returns the transform of t, the zero value read as
-// [Identity].
-func tilingMatrix(t *Tiling) Matrix {
-	if t.Transform == (Matrix{}) {
-		return Identity
-	}
-	return t.Transform
 }
 
 // checkOps checks a path's construction operators. ISO 32000-1, 8.5.2.1
@@ -406,7 +397,7 @@ func checkShading(sh *Shading) error {
 	if sh.Kind > Conic {
 		return fmt.Errorf("%w: kind %d", ErrInvalidShading, sh.Kind)
 	}
-	m := shadingMatrix(sh)
+	m := sh.Transform.OrIdentity()
 	for _, c := range []float64{sh.From.X, sh.From.Y, sh.To.X, sh.To.Y, sh.FromRadius, sh.ToRadius, m.A, m.B, m.C, m.D, m.E, m.F} {
 		if !numeric.Finite(c) {
 			return fmt.Errorf("%w: coordinates or transform not finite", ErrInvalidShading)
@@ -456,15 +447,6 @@ func checkShading(sh *Shading) error {
 		return fmt.Errorf("%w: every stop is fully transparent", ErrInvalidShading)
 	}
 	return nil
-}
-
-// shadingMatrix returns sh's transform after the model's zero-means-
-// identity rule.
-func shadingMatrix(sh *Shading) Matrix {
-	if sh.Transform == (Matrix{}) {
-		return Identity
-	}
-	return sh.Transform
 }
 
 // checkStroke checks the line parameters against ISO 32000-1, 8.4.3: a

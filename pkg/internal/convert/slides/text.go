@@ -683,10 +683,7 @@ func (b *builder) widestLine(frags []typeset.Fragment) float64 {
 					right = max(right, float64(m.A*x)+m.E)
 				}
 			case *typeset.Group:
-				gm := v.Transform
-				if gm == (typeset.Matrix{}) {
-					gm = typeset.Identity
-				}
+				gm := v.Transform.OrIdentity()
 				walk(v.Content, gm.Then(m))
 			}
 		}
@@ -741,10 +738,7 @@ func keepLines(frags []typeset.Fragment, m typeset.Matrix, top, bottom float64) 
 				continue
 			}
 		case *typeset.Group:
-			t := v.Transform
-			if t == (typeset.Matrix{}) {
-				t = typeset.Identity
-			}
+			t := v.Transform.OrIdentity()
 			g := *v
 			g.Content = keepLines(v.Content, t.Then(m), top, bottom)
 			out = append(out, &g)

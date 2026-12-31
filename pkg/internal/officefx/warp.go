@@ -211,7 +211,7 @@ func (wp *warper) collect(ctx context.Context, frags []typeset.Fragment, m types
 			y := m.Apply(v.Origin)
 			wp.runs = append(wp.runs, &warpRun{t: v, m: m, baseline: y.Y})
 		case *typeset.Group:
-			if err := wp.collect(ctx, v.Content, groupTransform(v).Then(m)); err != nil {
+			if err := wp.collect(ctx, v.Content, v.Transform.OrIdentity().Then(m)); err != nil {
 				return err
 			}
 		}
@@ -444,7 +444,7 @@ func (wp *warper) produce(ctx context.Context, frags []typeset.Fragment, m types
 		case *typeset.Image:
 			wp.effects = true
 		case *typeset.Group:
-			content, err := wp.produce(ctx, v.Content, groupTransform(v).Then(m))
+			content, err := wp.produce(ctx, v.Content, v.Transform.OrIdentity().Then(m))
 			if err != nil {
 				return nil, err
 			}
@@ -737,15 +737,6 @@ func opsCentre(ops []typeset.PathOp, m typeset.Matrix) (float64, float64) {
 		return 0, 0
 	}
 	return float64((x0 + x1) / 2), float64((y0 + y1) / 2)
-}
-
-// groupTransform returns the transform of g, the identity for the zero
-// matrix.
-func groupTransform(g *typeset.Group) typeset.Matrix {
-	if g.Transform == (typeset.Matrix{}) {
-		return typeset.Identity
-	}
-	return g.Transform
 }
 
 // runHScale returns the horizontal scale t draws at, 1 for none.

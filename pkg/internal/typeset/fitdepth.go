@@ -91,13 +91,7 @@ func (g *Group) plain() bool {
 // merged returns the group in, which g holds, as it stands beside g.
 func (d *depthFitter) merged(g, in *Group) *Group {
 	c := *in
-	outer, inner := g.Transform, in.Transform
-	if outer == (Matrix{}) {
-		outer = Identity
-	}
-	if inner == (Matrix{}) {
-		inner = Identity
-	}
+	outer, inner := g.Transform.OrIdentity(), in.Transform.OrIdentity()
 	if g.Clip != nil {
 		if in.Clip == nil && inner == Identity {
 			c.Clip = g.Clip

@@ -39,3 +39,12 @@ func (m Matrix) Bounds(r Rect) Rect {
 	}
 	return Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }
+
+// OrIdentity returns m, or [Identity] for the zero value: what the Transform
+// of a [Group], a [Shading] or a [Tiling] left out stands for.
+func (m Matrix) OrIdentity() Matrix {
+	if m == (Matrix{}) {
+		return Identity
+	}
+	return m
+}

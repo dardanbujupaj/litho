@@ -208,7 +208,7 @@ func scaledPath(pa *Path, off Point, k float64) *Path {
 		// takes the translation and the scale.
 		f := *pa.Fill
 		t := *pa.Fill.Tiling
-		m := tilingMatrix(&t)
+		m := t.Transform.OrIdentity()
 		m.E += off.X
 		m.F += off.Y
 		t.Transform = Matrix{A: m.A / k, B: m.B / k, C: m.C / k, D: m.D / k, E: m.E / k, F: m.F / k}

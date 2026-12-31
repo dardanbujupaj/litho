@@ -105,10 +105,7 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64, 
 				s.flat, s.filled = false, true
 				add(rectOps(f.Rect), 0, typeset.Color{A: 1}, tr)
 			case *typeset.Group:
-				t := f.Transform
-				if t == (typeset.Matrix{}) {
-					t = typeset.Identity
-				}
+				t := f.Transform.OrIdentity()
 				if f.Clip != nil {
 					in := silhouetteLined(f.Content, t.Then(tr), share, clips)
 					if in == nil && !clips {
@@ -1329,10 +1326,7 @@ func textReach(frags []typeset.Fragment, m typeset.Matrix) (typeset.Rect, bool) 
 			}
 			add(m.Bounds(r))
 		case *typeset.Group:
-			t := f.Transform
-			if t == (typeset.Matrix{}) {
-				t = typeset.Identity
-			}
+			t := f.Transform.OrIdentity()
 			if r, ok := textReach(f.Content, t.Then(m)); ok {
 				add(r)
 			}

@@ -357,7 +357,7 @@ func conicDomain(sh *Shading, box [4]float64) [4]float64 {
 // every real of a PDF/A-1 file, a dictionary's too); one with a transform
 // takes it into the matrix, its coordinates being its own space's.
 func placedShading(sh *Shading, off Point) (*Shading, Matrix) {
-	m := shadingMatrix(sh)
+	m := sh.Transform.OrIdentity()
 	if off == (Point{}) {
 		return sh, m
 	}

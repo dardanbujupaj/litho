@@ -568,10 +568,7 @@ func (e *engine) gradientRect(g *css.Gradient, r typeset.Rect) typeset.Fragment 
 	}
 	if fill.Shading != nil {
 		sh := *fill.Shading
-		m := sh.Transform
-		if m == (typeset.Matrix{}) {
-			m = typeset.Identity
-		}
+		m := sh.Transform.OrIdentity()
 		m.E += r.X
 		m.F += r.Y
 		sh.Transform = m
@@ -622,10 +619,7 @@ func (e *engine) gradientTiles(l *css.BackgroundLayer, area, clip typeset.Rect, 
 		var f *typeset.Fill
 		if fill.Shading != nil {
 			sh := *fill.Shading
-			m := sh.Transform
-			if m == (typeset.Matrix{}) {
-				m = typeset.Identity
-			}
+			m := sh.Transform.OrIdentity()
 			m.E += t.X
 			m.F += t.Y
 			sh.Transform = m

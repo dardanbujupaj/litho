@@ -355,10 +355,7 @@ func (b *ink) add(frags []typeset.Fragment, t typeset.Matrix, depth int) {
 			if v == nil || depth >= maxGroupDepth {
 				continue
 			}
-			g := v.Transform
-			if g == (typeset.Matrix{}) {
-				g = typeset.Identity
-			}
+			g := v.Transform.OrIdentity()
 			b.add(v.Content, g.Then(t), depth+1)
 		}
 	}

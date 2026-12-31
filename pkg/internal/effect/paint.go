@@ -156,10 +156,7 @@ func contentPage(c *Content) (*typeset.Page, error) {
 	if w > maxContentSide || h > maxContentSide {
 		return nil, fmt.Errorf("%w: a region of %v by %v points", ErrTooLarge, w, h)
 	}
-	m := c.Transform
-	if m == (typeset.Matrix{}) {
-		m = typeset.Identity
-	}
+	m := c.Transform.OrIdentity()
 	m.E, m.F = m.E-g.X, m.F-g.Y
 	return &typeset.Page{Width: w, Height: h, Content: []typeset.Fragment{
 		&typeset.Group{Transform: m, Content: untagged(c.Fragments, 0)},

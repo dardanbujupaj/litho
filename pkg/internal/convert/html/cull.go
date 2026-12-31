@@ -84,10 +84,7 @@ func cullGroup(g *typeset.Group, m typeset.Matrix, clip area, depth int) (*types
 	if depth >= cullDepth {
 		return g, false
 	}
-	t := g.Transform
-	if t == (typeset.Matrix{}) {
-		t = typeset.Identity
-	}
+	t := g.Transform.OrIdentity()
 	gm := t.Then(m)
 	inner := clip
 	if g.Clip != nil {

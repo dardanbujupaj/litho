@@ -312,10 +312,7 @@ func (p *pageWriter) bounds(ctx context.Context, b *bounds, frags []Fragment, t 
 				known = false
 				continue
 			}
-			m := v.Transform
-			if m == (Matrix{}) {
-				m = Identity
-			}
+			m := v.Transform.OrIdentity()
 			inner := m.Then(t)
 			gb := newBounds()
 			ok, err := p.bounds(ctx, &gb, v.Content, inner)

@@ -446,10 +446,7 @@ func (e *engine) cullBackdrop(ms *typeset.Measurer, frags []typeset.Fragment, r 
 			return out
 		}
 		if g, ok := f.(*typeset.Group); ok && depth < maxGroupDepth {
-			m := g.Transform
-			if m == (typeset.Matrix{}) {
-				m = typeset.Identity
-			}
+			m := g.Transform.OrIdentity()
 			if inv, ok := invertMatrix(m); ok {
 				kids := e.cullBackdrop(ms, g.Content, inv.Bounds(r), depth+1)
 				switch {

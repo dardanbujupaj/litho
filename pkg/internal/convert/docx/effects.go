@@ -142,10 +142,7 @@ func silhouette(mem *limits.Budget, frags []typeset.Fragment, r typeset.Rect, bo
 				out = append(out, effect.Path{Ops: mapOps(ooxml.RectPath(v.Rect).Ops, m)})
 			case *typeset.Group:
 				if depth < layout.MaxVectorDepth {
-					t := v.Transform
-					if t == (typeset.Matrix{}) {
-						t = typeset.Identity
-					}
+					t := v.Transform.OrIdentity()
 					walk(v.Content, t.Then(m), depth+1)
 				}
 			}

@@ -167,10 +167,7 @@ func (pr *projection) frags(frags []typeset.Fragment, m typeset.Matrix) []typese
 				out = append(out, g)
 			}
 		case *typeset.Group:
-			t := v.Transform
-			if t == (typeset.Matrix{}) {
-				t = typeset.Identity
-			}
+			t := v.Transform.OrIdentity()
 			inner := t.Then(m)
 			g := *v
 			g.Transform = typeset.Identity
@@ -306,12 +303,12 @@ func (pr *projection) path(v *typeset.Path, m typeset.Matrix) []typeset.Fragment
 				a := pr.affineAt(m, c)
 				if f.Shading != nil {
 					sh := *f.Shading
-					sh.Transform = orIdentity(sh.Transform).Then(a)
+					sh.Transform = sh.Transform.OrIdentity().Then(a)
 					f.Shading = &sh
 				}
 				if f.Tiling != nil {
 					tl := *f.Tiling
-					tl.Transform = orIdentity(tl.Transform).Then(a)
+					tl.Transform = tl.Transform.OrIdentity().Then(a)
 					f.Tiling = &tl
 				}
 			}
@@ -492,14 +489,6 @@ func invertMatrix(m typeset.Matrix) (typeset.Matrix, bool) {
 	inv.E = -float64(inv.A*m.E) - float64(inv.C*m.F)
 	inv.F = -float64(inv.B*m.E) - float64(inv.D*m.F)
 	return inv, true
-}
-
-// orIdentity returns m, the identity for the zero matrix.
-func orIdentity(m typeset.Matrix) typeset.Matrix {
-	if m == (typeset.Matrix{}) {
-		return typeset.Identity
-	}
-	return m
 }
 
 // matrixScale returns the factor by which m scales a length on average:

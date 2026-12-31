@@ -288,10 +288,7 @@ func (m *Measurer) add(b *bounds, frags []Fragment, t Matrix, depth int) {
 			if v == nil || depth >= maxGroupDepth {
 				continue
 			}
-			g := v.Transform
-			if g == (Matrix{}) {
-				g = Identity
-			}
+			g := v.Transform.OrIdentity()
 			m.add(b, v.Content, g.Then(t), depth+1)
 		}
 	}

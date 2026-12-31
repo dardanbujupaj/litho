@@ -241,10 +241,7 @@ func (d *document) warpTextPath(ctx context.Context, lines []text.Line, width fl
 					ops = append(ops, mapOps(outlines.Run(nil, v), m)...)
 				}
 			case *typeset.Group:
-				gt := v.Transform
-				if gt == (typeset.Matrix{}) {
-					gt = typeset.Identity
-				}
+				gt := v.Transform.OrIdentity()
 				walk(v.Content, gt.Then(m))
 			}
 		}

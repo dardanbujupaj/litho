@@ -399,10 +399,7 @@ func locate(ctx context.Context, pages []*typeset.Page, forms []*formElem, owner
 					}
 				case *typeset.Group:
 					if v != nil && depth < limits.MaxGroupDepth {
-						g := v.Transform
-						if g == (typeset.Matrix{}) {
-							g = typeset.Identity
-						}
+						g := v.Transform.OrIdentity()
 						walk(v.Content, g.Then(t), depth+1)
 					}
 					continue

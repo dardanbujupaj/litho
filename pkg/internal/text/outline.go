@@ -73,10 +73,7 @@ func (o *Outlines) Fragments(ops []typeset.PathOp, frags []typeset.Fragment, lim
 		for _, f := range frags {
 			switch f := f.(type) {
 			case *typeset.Group:
-				t := f.Transform
-				if t == (typeset.Matrix{}) {
-					t = typeset.Identity
-				}
+				t := f.Transform.OrIdentity()
 				if !walk(f.Content, t.Then(m)) {
 					return false
 				}

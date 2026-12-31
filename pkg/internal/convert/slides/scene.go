@@ -376,10 +376,7 @@ func (b *builder) textBevel(s *Shape, txt *textResult, box typeset.Rect) (bands 
 		for i, f := range frags {
 			switch f := f.(type) {
 			case *typeset.Group:
-				t := f.Transform
-				if t == (typeset.Matrix{}) {
-					t = typeset.Identity
-				}
+				t := f.Transform.OrIdentity()
 				walk(f.Content, t.Then(m))
 			case *typeset.Text:
 				// A run painted with a gradient is invisible text followed by

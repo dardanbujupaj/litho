@@ -247,10 +247,7 @@ func fillAlpha(fill *typeset.Fill, x, y float64) float64 {
 	if sh == nil {
 		return fill.Color.A
 	}
-	tm := sh.Transform
-	if tm == (typeset.Matrix{}) {
-		tm = typeset.Identity
-	}
+	tm := sh.Transform.OrIdentity()
 	det := float64(tm.A*tm.D) - float64(tm.B*tm.C)
 	if det == 0 {
 		return 0

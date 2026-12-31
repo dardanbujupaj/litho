@@ -368,7 +368,7 @@ func (c pageCull) cut(frags []typeset.Fragment, m typeset.Matrix, shown, area ty
 				kept = nil
 			}
 		case *typeset.Group:
-			gm := groupMatrix(v.Transform).Then(m)
+			gm := v.Transform.OrIdentity().Then(m)
 			gs, ga := shown, area
 			if v.Clip != nil {
 				var ok bool
@@ -582,15 +582,6 @@ func boundsThrough(pts []typeset.Point, m typeset.Matrix) (typeset.Rect, bool) {
 		y0, y1 = min(y0, y), max(y1, y)
 	}
 	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}, true
-}
-
-// groupMatrix returns a group's transform, [typeset.Identity] for the zero
-// value, as the writer reads it.
-func groupMatrix(m typeset.Matrix) typeset.Matrix {
-	if m == (typeset.Matrix{}) {
-		return typeset.Identity
-	}
-	return m
 }
 
 // before reports a drawing side ending at end, size long, before a
