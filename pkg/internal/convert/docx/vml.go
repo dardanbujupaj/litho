@@ -611,15 +611,32 @@ func (d *document) vmlGeometry(k *ooxml.Element) string {
 // ([document.vmlGeometry]) with the adjustments k states for it: the corners
 // of a v:roundrect ([arcSize]) and the bends of a connector
 // ([ooxml.VMLConnectorAdjust]). Another shape's adj counts from other sides
-// than its preset's, and leaves the preset as it is.
+// than its preset's: a shape that states one is drawn by the path and the
+// formulas of its shape type, which read it (14.1.2.20 shapetype), and as
+// the preset stands without them.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/cover_page/covwepage4.docx,
+//     v2FxTestFiles/wordprocessing/footer_header/footer_header-odd.docx: Word
+//     draws the chevrons of adj 7304 with a point of two thirds of their
+//     length, as the formulas of their shape type do.
+//   - poi/docx integration/stress015.docx: Word draws the ribbon of adj 3366,
+//     which its shape type states as 5400, with a band wider by as much.
 func (d *document) vmlPreset(k *ooxml.Element, geom string) *shape.Geometry {
-	g := &shape.Geometry{Preset: geom}
 	if k.Local == "roundrect" {
-		g.Adjust = []shape.Adjust{{Name: "adj", Value: arcSize(k)}}
-	} else {
-		g.Adjust = ooxml.VMLConnectorAdjust(geom, k, d.vmlTypeOf(k))
+		return &shape.Geometry{Preset: geom, Adjust: []shape.Adjust{{Name: "adj", Value: arcSize(k)}}}
 	}
-	return g
+	typ := d.vmlTypeOf(k)
+	if bends := ooxml.VMLConnectorAdjust(geom, k, typ); bends != nil {
+		return &shape.Geometry{Preset: geom, Adjust: bends}
+	}
+	if attrOr(k, "adj") != "" && len(typ.Child(ooxml.NSV, "formulas").Kids()) > 0 {
+		if g := d.vmlCustom(k); g != nil {
+			return g
+		}
+	}
+	return &shape.Geometry{Preset: geom}
 }
 
 // ownPath reports a VML shape k that spells out a path of its own.

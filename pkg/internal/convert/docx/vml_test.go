@@ -543,6 +543,38 @@ func TestVMLTextBoxShadow(t *testing.T) {
 	}
 }
 
+// TestVML_AdjustedShape draws a shape that states an adj by the formulas of
+// its shape type, and by its preset where either is missing.
+func TestVML_AdjustedShape(t *testing.T) {
+	t.Parallel()
+	const formulas = `<v:formulas><v:f eqn="val #0"/><v:f eqn="sum 21600 0 @0"/></v:formulas>`
+	for _, tc := range []struct {
+		name, kids, adj string
+		// want is how far right of the chevron's left end its notch reaches.
+		want float64
+	}{
+		{"adjusted", formulas, ` adj="5400"`, 45},
+		{"no adj of its own", formulas, "", 20},
+		{"no formulas", "", ` adj="5400"`, 20},
+	} {
+		body := `<w:p><w:r><w:pict><v:shapetype id="_x0000_t55" coordsize="21600,21600" o:spt="55" adj="16200" path="m@0,l,0@1,10800,,21600@0,21600,21600,10800xe">` + tc.kids +
+			`</v:shapetype><v:shape type="#_x0000_t55" style="width:60pt;height:40pt" stroked="f"` + tc.adj + `/></w:pict></w:r></w:p>`
+		ns := find(build(t, body, nil).root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+		if len(ns) != 1 {
+			t.Fatalf("%s: %d shapes", tc.name, len(ns))
+		}
+		notch := math.Inf(1)
+		for _, op := range ns[0].Picture.Vector(t.Context(), typeset.Rect{Width: 60, Height: 40})[0].(*typeset.Path).Ops {
+			if op.Kind == typeset.LineTo && math.Abs(op.P[0].Y-20) < 1e-6 {
+				notch = min(notch, op.P[0].X)
+			}
+		}
+		if math.Abs(notch-tc.want) > 1e-6 {
+			t.Errorf("%s: a notch of %v, want %v", tc.name, notch, tc.want)
+		}
+	}
+}
+
 // TestVMLGradient_Turned checks that a gradient turns with its turned shape
 // under rotate t alone, that the turns of its groups count, and that the
 // gradient of a flipped shape turns and flips with it.
