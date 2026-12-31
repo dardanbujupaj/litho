@@ -120,6 +120,22 @@ func TestWordAnchor_LinesBefore(t *testing.T) {
 	}
 }
 
+// TestWordAnchor_LinesBeforeEach wraps the lines before the paragraph of
+// each of many floats of css.Office.WordAnchor, each of which takes a layout
+// of its own.
+func TestWordAnchor_LinesBeforeEach(t *testing.T) {
+	const n = 40
+	gap := func(s *css.Style) { s.WrapGap = [4]float64{px(2), 0, 0, 0} }
+	var kids []*Node
+	for range n {
+		kids = append(kids, wpara("aaaa aaaa"), wpara("b", wordFloat(css.FrameWrapBoth, 60, 0, 40, 20, gap)), wpara("c"), wpara("c"))
+	}
+	res := run(t, doc(kids...), page(100, 100*n))
+	if got := strings.Count(linePlaces(res, 1), "aaaa @0,"); got != n || len(res.Warnings) > 0 {
+		t.Errorf("%d of %d first lines keep clear of the float after them, warnings %v", got, n, res.Warnings)
+	}
+}
+
 // TestWordAnchor_NextPage moves a paragraph whose float of
 // css.Office.WordAnchor would end below its page's area to the next page,
 // the float with it, no higher than that page's area, under the rules of

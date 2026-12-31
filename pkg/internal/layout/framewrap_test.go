@@ -3,6 +3,7 @@ package layout
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -92,6 +93,32 @@ func TestFrameWrap_PassesHoldOneLayoutAtOnce(t *testing.T) {
 	once, wrapped := peak(css.FrameWrapThrough), peak(css.FrameWrapRight)
 	if wrapped > once*5/4 {
 		t.Errorf("the wrapped flow peaks at %d bytes, past 5/4 of the %d of one layout", wrapped, once)
+	}
+}
+
+// TestWrapPasses_EndWithTheReason lays a document out again while each
+// layout places one more float of css.Office.WordAnchor, within the work the
+// engine spends on it, and a few times for a box that only moves.
+func TestWrapPasses_EndWithTheReason(t *testing.T) {
+	t.Parallel()
+	var p wrapPasses
+	seeds := []wrapSeed{{}}
+	for i := range maxWrapPasses - 1 {
+		if got := p.refuses(seeds, 1); got != "" {
+			t.Fatalf("layout %d for a moving frame: %s", i, got)
+		}
+	}
+	for i := range 100 {
+		seeds = append(seeds, wrapSeed{node: &Node{}})
+		if got := p.refuses(seeds, maxWordWork/100); got != "" {
+			t.Fatalf("float %d: %s", i, got)
+		}
+	}
+	if got := p.refuses(append(seeds, wrapSeed{node: &Node{}}), 1); !strings.Contains(got, "past the first 100 ") {
+		t.Errorf("past the work: %q", got)
+	}
+	if got := p.refuses(seeds, 1); !strings.Contains(got, "a frame still moves") {
+		t.Errorf("a frame that keeps moving: %q", got)
 	}
 }
 

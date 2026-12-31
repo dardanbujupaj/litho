@@ -21,23 +21,15 @@ import (
 // paragraph does, as Word keeps a drawing where it placed it when the
 // wrapping it causes moves its paragraph.
 
-// maxWordPasses bounds the layout passes a document with floats of
-// css.Office.WordAnchor wrapping the lines before their paragraphs takes
-// past [maxWrapPasses]: each places one more of them. Anti-DoS guard, not
-// spec-mandated: a float reaches above its paragraph by its top gap
-// alone, which Word sets to 0 by default, so few documents seed any; the
-// floats past the bound wrap the lines after their anchor alone.
-const maxWordPasses = 8
-
-// hasWordSeed reports whether seeds holds a float of
-// css.Office.WordAnchor.
-func hasWordSeed(seeds []wrapSeed) bool {
-	for _, s := range seeds {
-		if s.node != nil {
-			return true
+// wordSeeds returns how many of seeds are floats of css.Office.WordAnchor.
+func wordSeeds(seeds []wrapSeed) int {
+	n := 0
+	for i := range seeds {
+		if seeds[i].node != nil {
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 // wordShape is the contour of a float of css.Office.WrapPolygon in flow

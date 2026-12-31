@@ -64,7 +64,8 @@ func layout(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) (*
 	var rb *box
 	var seeds []wrapSeed
 	defer func() { e.release() }()
-	for pass := 0; ; pass++ {
+	var passes wrapPasses
+	for {
 		// A pass keeps nothing of the one before it but the wraps it
 		// found: its boxes are dropped, and their charge given back,
 		// before the next pass builds its own.
@@ -76,11 +77,11 @@ func layout(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) (*
 			return nil, err
 		}
 		found := e.bandWraps(rb, e.collectWordWraps(rb, e.collectWraps(rb, nil)))
-		limit := maxWrapPasses
-		if hasWordSeed(found) {
-			limit += maxWordPasses
+		if sameWraps(found, seeds) {
+			break
 		}
-		if sameWraps(found, seeds) || pass+1 >= limit {
+		if refused := passes.refuses(found, e.ticks); refused != "" {
+			e.warnOnce(warn.LimitReached, warn.Approximated, refused, rb.y)
 			break
 		}
 		seeds = found
