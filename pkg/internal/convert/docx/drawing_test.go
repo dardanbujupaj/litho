@@ -269,6 +269,33 @@ func TestDrawings_AnchoredInCell(t *testing.T) {
 	}
 }
 
+// TestDrawings_StackBehind stacks the drawings behind the text by their
+// relative heights, a VML one among those of DrawingML.
+func TestDrawings_StackBehind(t *testing.T) {
+	t.Parallel()
+	dml := func(height string) string {
+		return `<w:r><w:drawing><wp:anchor behindDoc="1" relativeHeight="` + height + `"><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+			`<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+			`<wp:extent cx="1270000" cy="635000"/><wp:wrapNone/><wp:docPr id="2" name="q"/>` + graphic("") + `</wp:anchor></w:drawing></w:r>`
+	}
+	vml := func(z string) string {
+		return `<w:r><w:pict><v:rect style="position:absolute;width:30pt;height:40pt;z-index:` + z + `"/></w:pict></w:r>`
+	}
+	// From the top of the stack to its bottom: 251658244 is -251658236.
+	body := `<w:p>` + vml("-1") + dml("251658245") + vml("-251658236") + dml("251658243") + dml("0") + `<w:r><w:t>text</w:t></w:r></w:p>`
+	drawn := find(build(t, body, map[string]string{"word/media/a.png": pngData(t, 4, 2)}).root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+	if len(drawn) != 5 {
+		t.Fatalf("%d drawings", len(drawn))
+	}
+	above := 0
+	for i, n := range drawn {
+		if z := n.Style.ZIndex; z.Auto || z.Level >= above {
+			t.Errorf("drawing %d at level %+v, want one under %d", i, z, above)
+		}
+		above = n.Style.ZIndex.Level
+	}
+}
+
 func TestDrawings_StackOrderAndFloatOffset(t *testing.T) {
 	t.Parallel()
 	anchor := func(attrs, wrap string, posV int) string {

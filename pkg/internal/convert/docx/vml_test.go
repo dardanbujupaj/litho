@@ -52,7 +52,7 @@ func TestVML_Shapes(t *testing.T) {
 		t.Errorf("text box at %v, %v wide, display %v, text %q", box.Style.Left, box.Style.Width, box.Style.Display, textOf(box))
 	}
 	oval := paras[1].Children[0]
-	if oval.Style.Position != css.Absolute || !near(oval.Style.Left, 10) || !near(oval.Style.Top, 20) || oval.Style.ZIndex.Level != -1 || paras[1].Style.Position != css.Relative {
+	if oval.Style.Position != css.Absolute || !near(oval.Style.Left, 10) || !near(oval.Style.Top, 20) || oval.Style.ZIndex.Level >= 0 || paras[1].Style.Position != css.Relative {
 		t.Errorf("oval position %v at %v, %v z %v", oval.Style.Position, oval.Style.Left, oval.Style.Top, oval.Style.ZIndex)
 	}
 	if rr := paras[2].Children[0].Style; rr.Float == css.FloatNone || !rr.WordAnchor.Set || !near(css.Pts(rr.WordAnchor.X), 468-30) {

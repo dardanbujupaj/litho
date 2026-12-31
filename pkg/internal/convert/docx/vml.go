@@ -285,7 +285,7 @@ var vmlWrapDistance = [4]float64{0, 9, 0, 9}
 // line's from the nearer of its end points (Part 4, 14.1.2.12 from and
 // to), its mso-left-percent and mso-top-percent of the area it is placed
 // from in place of them, its mso-position alignments and references, a
-// negative z-index behind the text, and its w10:wrap (none when absent: in
+// negative z-index behind the text ([ooxml.VMLBehind]), and its w10:wrap (none when absent: in
 // front of the text).
 //
 // # Corpus evidence
@@ -326,6 +326,9 @@ func vmlPlacement(k *ooxml.Element, vs ooxml.VMLStyle, w, h float64) placement {
 	p.outOfCell = !ooxml.VMLTrue(in)
 	p.behind = strings.HasPrefix(vs["z-index"], "-")
 	if v, ok := ooxml.Int(vs["z-index"]); ok {
+		if p.behind {
+			v += ooxml.VMLBehind
+		}
 		p.z = max(0, min(v, maxZ))
 	}
 	p.dist = vmlWrapDistance

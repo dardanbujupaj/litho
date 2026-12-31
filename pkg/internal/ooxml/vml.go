@@ -84,6 +84,19 @@ func (s VMLStyle) Length(name string, unit float64) (float64, bool) {
 	return Measure(v, unit)
 }
 
+// VMLBehind is what the z-index of a VML shape behind the text, a negative
+// number, falls short of the relativeHeight of the same drawing in
+// DrawingML (ECMA-376 Part 1, 20.4.2.3 relativeHeight; Part 4, 14.1.2.19
+// z-index).
+//
+// # Corpus evidence
+//
+//   - libreoffice/docx ooxmlexport/behinddoc.docx, layout/tdf116256.docx,
+//     layout/tdf116486.docx: Word writes a drawing of behindDoc 1 and
+//     relativeHeight 251660288, 251694080 and 251672576 with VML fallbacks
+//     of z-index -251656192, -251622400 and -251643904.
+const VMLBehind = 503316480
+
 // Transform returns the turn of a shape in degrees clockwise and its flips
 // about the vertical and the horizontal axis (Part 4, 14.1.2.19), in the
 // order [Transform2D] returns those of DrawingML: the shape is flipped, then

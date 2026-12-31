@@ -41,8 +41,8 @@ type placement struct {
 	extent [4]float64
 	// w and h are the drawing's size in points.
 	w, h float64
-	// z orders the drawings in front of the text (20.4.2.3
-	// relativeHeight), 0 for none.
+	// z orders the drawings in front of the text, and those behind it
+	// (20.4.2.3 relativeHeight), 0 for none.
 	z int
 	// poly is the wrap polygon of a tight or through wrapping (20.4.2.16),
 	// in fractions of the drawing's size, nil for none.
@@ -297,7 +297,7 @@ func (d *document) place(p placement, n *layout.Node, sink *inlineSink) {
 			st.Display = css.Block
 		}
 		if p.behind {
-			st.ZIndex = css.ZIndex{Level: -1}
+			st.ZIndex = css.ZIndex{Level: p.z - maxZ - 1}
 		}
 		if (fromPageV(p.relV) || p.simple) && (d.pageAnchors() || p.outOfCell && d.cellAnchors() && d.settings.compat < 15) {
 			st.PageAnchor = true
