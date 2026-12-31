@@ -569,6 +569,8 @@ type parsedForm struct {
 	ops []content.Operation
 	// size is the bytes of content ops were parsed from.
 	size int64
+	// codes is what [shownCodes] returns for ops.
+	codes int64
 }
 
 // parseFormOps returns the operations of the form XObject stream that target
@@ -590,7 +592,7 @@ func parseFormOps(ctx context.Context, doc *document.Document, machine *graphics
 	}
 	if !isRef {
 		ops, size, err := content.ParsePageContentSize(ctx, doc, stream, content.SplitGluedOperators())
-		return parsedForm{ops: ops, size: size}, err
+		return parsedForm{ops: ops, size: size, codes: shownCodes(ops)}, err
 	}
 	variant := formOpsVariant(ctx)
 	if cached, ok := doc.CachedFormContent(ref.ObjectNum, variant); ok {
@@ -602,7 +604,7 @@ func parseFormOps(ctx context.Context, doc *document.Document, machine *graphics
 	if err != nil {
 		return parsedForm{}, err
 	}
-	parsed := parsedForm{ops: ops, size: size}
+	parsed := parsedForm{ops: ops, size: size, codes: shownCodes(ops)}
 	doc.SetCachedFormContent(ref.ObjectNum, variant, parsed, content.RetainedBytes(ops))
 	return parsed, nil
 }
@@ -746,6 +748,10 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 	if err := chargeForm(ctx, doc, machine, form.size); err != nil {
 		return err
 	}
+	machine.TextCodes += form.codes
+	if err := limits.HoldGlyphs(ctx, machine.TextCodes*machine.GlyphBytes); err != nil {
+		return err
+	}
 
 	// q / cm / recurse / Q. These trivial state operators cannot fail in
 	// practice and the machine doesn't use the return values from
@@ -884,7 +890,8 @@ func extractElements(ctx context.Context, doc *document.Document, machine *graph
 	defer func() { machine.TextPageBox, machine.HasTextPageBox = savedBox, savedHas }()
 
 	shown := shownCodes(ops)
-	if err := limits.HoldGlyphs(ctx, shown*record.glyphBytes()); err != nil {
+	machine.TextCodes, machine.GlyphBytes = shown, record.glyphBytes()
+	if err := limits.HoldGlyphs(ctx, machine.TextCodes*machine.GlyphBytes); err != nil {
 		return extraction{}, err
 	}
 	estimatedCap := elementCapacity(shown)
@@ -973,11 +980,10 @@ const minElementCapacity = 64
 // in a small size; a page past it still extracts, its slices grown by append.
 const maxElementCapacity = 1 << 15
 
-// shownCodes returns the bytes of the strings the page's own text-showing
-// operators show. Each glyph [processText] places takes at least one byte of
-// its string (ISO 32000-1, 9.4.3), so the bytes bound the glyphs the page's
-// operators place. A form XObject's glyphs and an annotation's are not
-// counted.
+// shownCodes returns the bytes of the strings the text-showing operators of ops
+// show. Each glyph [processText] places takes at least one byte of
+// its string (ISO 32000-1, 9.4.3), so the bytes bound the glyphs the
+// operators place. The glyphs of the forms they draw are not counted.
 func shownCodes(ops []content.Operation) int64 {
 	n := 0
 	for _, op := range ops {

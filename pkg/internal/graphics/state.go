@@ -302,6 +302,11 @@ type Machine struct {
 	// page, each counted for every Do that ran it. The caller driving the walk
 	// adds to it and bounds it.
 	FormContent int64
+	// TextCodes sums the bytes of the strings the text shown so far takes, a
+	// form's counted for every Do that ran it, and GlyphBytes is what the
+	// extraction keeps of each glyph. The caller driving the walk sets them, and
+	// waits for the memory they come to.
+	TextCodes, GlyphBytes int64
 	// pathStartOp is the OpIndex of the first construction operator of the path
 	// being built. Bounds alone do not say which bytes drew them, and removing a
 	// paint operator without the construction operators that fed it would leave

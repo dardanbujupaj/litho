@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -66,6 +67,26 @@ func nestOf(levels int, leaf string) []nestForm {
 	}
 	forms[levels-1] = nestForm{content: leaf}
 	return forms
+}
+
+// TestFormGlyphsAreHeld pins that the glyphs a form draws are held in the memory
+// pool as the page's own are, once for each Do that draws it.
+func TestFormGlyphsAreHeld(t *testing.T) {
+	t.Parallel()
+	const glyphs, draws = 4096, 8
+	pool := limits.NewPool(1<<30, 1, nil)
+	ctx, release, err := limits.HoldDocuments(limits.ContextWithPool(t.Context(), pool), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	leaf := "BT /F1 12 Tf 9 9 Td (" + strings.Repeat("A", glyphs) + ") Tj ET"
+	if _, _, err := runNest(ctx, t, nestPDF(strings.Repeat("/F Do ", draws), nestForm{content: leaf}), models.Limits{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if held, want := pool.Stats().Held, draws*glyphs*int64(unsafe.Sizeof(models.TextElement{})); held < want {
+		t.Errorf("held %d bytes for the glyphs, want %d at least", held, want)
+	}
 }
 
 // runNest extracts the text of the page of data with the machine set up by with,
