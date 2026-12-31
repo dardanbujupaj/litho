@@ -193,7 +193,7 @@ func addFormTooltips(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 		// Widget annotations need /Contents on the annotation itself for
 		// PDF/UA-2 §8.10.2.3. When the field IS the widget (merged
 		// field+widget dict), set both /TU and /Contents on the same dict.
-		if subtype, _ := field["Subtype"].(ast.PdfName); subtype == "Widget" {
+		if subtype, _ := liveValue(ctx, alloc, doc, field["Subtype"]).(ast.PdfName); subtype == "Widget" {
 			if _, hasContents := field["Contents"]; !hasContents {
 				// Per ISO 14289-2, 8.9.4.2, /Contents shall equal the /Alt of
 				// the enclosing structure element. Preferring the field name

@@ -71,10 +71,10 @@ func fixTrueTypeEncoding(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 		if fontDict == nil {
 			continue
 		}
-		if typ, _ := fontDict["Type"].(ast.PdfName); typ != "Font" {
+		if typ, _ := liveValue(ctx, alloc, doc, fontDict["Type"]).(ast.PdfName); typ != "Font" {
 			continue
 		}
-		subtype, _ := fontDict["Subtype"].(ast.PdfName)
+		subtype, _ := liveValue(ctx, alloc, doc, fontDict["Subtype"]).(ast.PdfName)
 		if subtype != "TrueType" {
 			continue
 		}

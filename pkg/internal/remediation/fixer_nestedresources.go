@@ -196,7 +196,7 @@ func fixFormXObjectResources(ctx context.Context, alloc *writer.ObjAllocator, do
 		if !ok || stream.Dict == nil {
 			continue
 		}
-		if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype != "Form" {
+		if subtype, _ := liveValue(ctx, alloc, doc, stream.Dict["Subtype"]).(ast.PdfName); subtype != "Form" {
 			continue
 		}
 
@@ -302,7 +302,7 @@ func fixType3FontResources(ctx context.Context, alloc *writer.ObjAllocator, doc 
 		if fd == nil {
 			continue
 		}
-		if subtype, _ := fd["Subtype"].(ast.PdfName); subtype != "Type3" {
+		if subtype, _ := liveValue(ctx, alloc, doc, fd["Subtype"]).(ast.PdfName); subtype != "Type3" {
 			continue
 		}
 		charProcs, err := document.ResolveDict(ctx, doc, fd["CharProcs"])

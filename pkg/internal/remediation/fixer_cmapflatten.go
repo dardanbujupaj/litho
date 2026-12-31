@@ -81,10 +81,10 @@ func fixCMapFlatten(ctx context.Context, alloc *writer.ObjAllocator, doc *docume
 		if !ok {
 			continue
 		}
-		if typ, _ := fontDict["Type"].(ast.PdfName); typ != "Font" {
+		if typ, _ := liveValue(ctx, alloc, doc, fontDict["Type"]).(ast.PdfName); typ != "Font" {
 			continue
 		}
-		if subtype, _ := fontDict["Subtype"].(ast.PdfName); subtype != "Type0" {
+		if subtype, _ := liveValue(ctx, alloc, doc, fontDict["Subtype"]).(ast.PdfName); subtype != "Type0" {
 			continue
 		}
 		if cmapName, ok := embedNamedEncoding(ctx, alloc, doc, ast.PdfIndirectRef{ObjectNum: objNum, GenNum: entry.Generation}, embedded, profile); ok {
@@ -475,7 +475,7 @@ func embedInlineNamedEncodings(ctx context.Context, alloc *writer.ObjAllocator, 
 			break
 		}
 		font := use.site.font(ctx, alloc, doc)
-		if subtype, _ := font["Subtype"].(ast.PdfName); subtype != "Type0" || !use.site.writable(ctx, alloc, doc) {
+		if subtype, _ := liveValue(ctx, alloc, doc, font["Subtype"]).(ast.PdfName); subtype != "Type0" || !use.site.writable(ctx, alloc, doc) {
 			continue
 		}
 		name, encRef, ok := namedEncodingStream(ctx, alloc, doc, font, embedded, profile)

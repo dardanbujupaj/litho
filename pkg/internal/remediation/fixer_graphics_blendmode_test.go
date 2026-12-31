@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/writer"
 )
 
 // TestRepairGraphicsState_KeepsAStandardBlendMode pins that the graphics
@@ -37,7 +38,7 @@ func TestRepairGraphicsState_KeepsAStandardBlendMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			repaired, notes := repairGraphicsState(t.Context(), doc, "GS0", tc.gs)
+			repaired, notes := repairGraphicsState(t.Context(), writer.NewObjAllocator(100), doc, "GS0", tc.gs)
 			if repaired == nil {
 				t.Fatalf("the state was not repaired, notes=%v", notes)
 			}

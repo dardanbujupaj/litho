@@ -66,7 +66,7 @@ func fixFontWidth(ctx context.Context, alloc *writer.ObjAllocator, doc *document
 		if fontDict == nil {
 			continue
 		}
-		if t, _ := fontDict["Type"].(ast.PdfName); t != "Font" {
+		if t, _ := liveValue(ctx, alloc, doc, fontDict["Type"]).(ast.PdfName); t != "Font" {
 			continue
 		}
 

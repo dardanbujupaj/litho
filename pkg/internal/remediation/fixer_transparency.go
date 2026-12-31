@@ -700,7 +700,7 @@ func fixExtGStateDict(ctx context.Context, doc *document.Document, alloc *writer
 
 		// CA (stroke alpha): must be 1.0
 		if caObj, ok := gs["CA"]; ok {
-			if ca := document.Float(caObj); !floatEquals1(ca) {
+			if ca := document.Float(liveValue(ctx, alloc, doc, caObj)); !floatEquals1(ca) {
 				newGS["CA"] = ast.PdfReal(1.0)
 				changed++
 			}
@@ -708,7 +708,7 @@ func fixExtGStateDict(ctx context.Context, doc *document.Document, alloc *writer
 
 		// ca (fill alpha): must be 1.0
 		if caObj, ok := gs["ca"]; ok {
-			if ca := document.Float(caObj); !floatEquals1(ca) {
+			if ca := document.Float(liveValue(ctx, alloc, doc, caObj)); !floatEquals1(ca) {
 				newGS["ca"] = ast.PdfReal(1.0)
 				changed++
 			}
@@ -716,7 +716,7 @@ func fixExtGStateDict(ctx context.Context, doc *document.Document, alloc *writer
 
 		// BM (blend mode): must be Normal or Compatible
 		if bmObj, ok := gs["BM"]; ok {
-			if name, ok := bmObj.(ast.PdfName); ok {
+			if name, ok := liveValue(ctx, alloc, doc, bmObj).(ast.PdfName); ok {
 				bm := string(name)
 				if bm != "Normal" && bm != "Compatible" {
 					newGS["BM"] = ast.PdfName("Normal")
@@ -842,7 +842,7 @@ func fixXObjectTransparency(ctx context.Context, doc *document.Document, alloc *
 		newDict := make(ast.PdfDict, len(stream.Dict))
 		maps.Copy(newDict, stream.Dict)
 
-		subtype, _ := stream.Dict["Subtype"].(ast.PdfName)
+		subtype, _ := liveValue(ctx, alloc, doc, stream.Dict["Subtype"]).(ast.PdfName)
 
 		switch string(subtype) {
 		case "Image":

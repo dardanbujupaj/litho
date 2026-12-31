@@ -143,7 +143,7 @@ func (w *type3ScopeWalk) scope(ctx context.Context, key string, own ast.PdfObjec
 			continue
 		}
 		fd := resolveFromAllocOrDoc(ctx, w.alloc, w.doc, ref)
-		if subtype, _ := fd["Subtype"].(ast.PdfName); subtype != "Type3" {
+		if subtype, _ := liveValue(ctx, w.alloc, w.doc, fd["Subtype"]).(ast.PdfName); subtype != "Type3" {
 			continue
 		}
 		fontRes := fd["Resources"]

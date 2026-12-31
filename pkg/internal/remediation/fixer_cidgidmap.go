@@ -56,7 +56,7 @@ func fixCIDToGIDMap(ctx context.Context, alloc *writer.ObjAllocator, doc *docume
 		if fontDict == nil {
 			continue
 		}
-		if subtype, _ := fontDict["Subtype"].(ast.PdfName); subtype != "CIDFontType2" {
+		if subtype, _ := liveValue(ctx, alloc, doc, fontDict["Subtype"]).(ast.PdfName); subtype != "CIDFontType2" {
 			continue
 		}
 

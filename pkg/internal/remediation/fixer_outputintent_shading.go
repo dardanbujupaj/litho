@@ -267,6 +267,15 @@ func replaceDeviceNAttributes(ctx context.Context, alloc *writer.ObjAllocator, d
 	return newAttrs, true
 }
 
+// liveValue returns what obj, a value or a reference to one, names, as
+// [liveObject] resolves it.
+func liveValue(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject) ast.PdfObject {
+	if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
+		return liveObject(ctx, alloc, doc, ref)
+	}
+	return obj
+}
+
 // liveObject resolves ref as the next fixer should see it: the replacement an
 // earlier fixer queued at its object number, or the document's copy. It
 // returns nil when neither reads.

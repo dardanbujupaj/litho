@@ -451,7 +451,7 @@ func fixExtGStates(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 		if gsEntry == nil {
 			continue
 		}
-		newGS, notes := repairGraphicsState(ctx, doc, name, gsEntry)
+		newGS, notes := repairGraphicsState(ctx, alloc, doc, name, gsEntry)
 		if newGS == nil {
 			continue
 		}
@@ -486,13 +486,13 @@ func fixExtGStates(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 // repairGraphicsState returns a repaired copy of the graphics state parameter
 // dictionary gs, declared under name, and a description of each repair, or nil
 // when gs needs none.
-func repairGraphicsState(ctx context.Context, doc *document.Document, name ast.PdfName, gs ast.PdfDict) (ast.PdfDict, []string) {
+func repairGraphicsState(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name ast.PdfName, gs ast.PdfDict) (ast.PdfDict, []string) {
 	var notes []string
 	newGS := maps.Clone(gs)
 
 	// Fix invalid rendering intent (6.2.9 / 6.2.6).
 	if riObj, ok := newGS["RI"]; ok {
-		if riName, ok := riObj.(ast.PdfName); ok {
+		if riName, ok := liveValue(ctx, alloc, doc, riObj).(ast.PdfName); ok {
 			if !validRenderingIntents[riName] {
 				newGS["RI"] = ast.PdfName("RelativeColorimetric")
 				notes = append(notes, fmt.Sprintf("replaced invalid rendering intent %q in ExtGState %s", string(riName), string(name)))
@@ -502,7 +502,7 @@ func repairGraphicsState(ctx context.Context, doc *document.Document, name ast.P
 
 	// Fix OPM=1 with ICCBased CMYK (6.2.4.2).
 	if opmObj, ok := newGS["OPM"]; ok {
-		if document.Float(opmObj) == 1 {
+		if document.Float(liveValue(ctx, alloc, doc, opmObj)) == 1 {
 			newGS["OPM"] = ast.PdfInt(0)
 			notes = append(notes, fmt.Sprintf("set OPM to 0 in ExtGState %s", string(name)))
 		}
@@ -515,7 +515,7 @@ func repairGraphicsState(ctx context.Context, doc *document.Document, name ast.P
 	// about something else. Part 1 forbids them as transparency (ISO
 	// 19005-1, 6.4), which the transparency repair owns.
 	if bmObj, ok := newGS["BM"]; ok {
-		if bmName, ok := bmObj.(ast.PdfName); ok && !compliance.StandardBlendMode(string(bmName)) {
+		if bmName, ok := liveValue(ctx, alloc, doc, bmObj).(ast.PdfName); ok && !compliance.StandardBlendMode(string(bmName)) {
 			newGS["BM"] = ast.PdfName("Normal")
 			notes = append(notes, fmt.Sprintf("set blend mode to Normal in ExtGState %s", string(name)))
 		}
@@ -528,7 +528,7 @@ func repairGraphicsState(ctx context.Context, doc *document.Document, name ast.P
 		notes = append(notes, fmt.Sprintf("removed /TR from ExtGState %s", string(name)))
 	}
 	if tr2, ok := newGS["TR2"]; ok {
-		if tr2Name, ok := tr2.(ast.PdfName); !ok || tr2Name != "Default" {
+		if tr2Name, ok := liveValue(ctx, alloc, doc, tr2).(ast.PdfName); !ok || tr2Name != "Default" {
 			newGS["TR2"] = ast.PdfName("Default")
 			notes = append(notes, fmt.Sprintf("set /TR2 to /Default in ExtGState %s", string(name)))
 		}
@@ -751,8 +751,8 @@ func fixXObject(ctx context.Context, alloc *writer.ObjAllocator, doc *document.D
 			return nil, err
 		}
 		if stream := unvisitedXObject(ctx, alloc, doc, ref, visited); stream.Dict != nil {
-			if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype == "Image" {
-				images = append(images, repairImageDict(name, ref, stream))
+			if liveValue(ctx, alloc, doc, stream.Dict["Subtype"]) == ast.PdfName("Image") {
+				images = append(images, repairImageDict(ctx, alloc, doc, name, ref, stream))
 			} else {
 				landed, err := fixOtherXObject(ctx, alloc, doc, name, ref, stream, visited, depth)
 				if err != nil {
@@ -801,7 +801,7 @@ func unvisitedXObject(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 
 // repairImageDict returns the repair of the image stream at ref, whose masks
 // are left to repair.
-func repairImageDict(name ast.PdfName, ref ast.PdfIndirectRef, stream ast.PdfStream) imageRepair {
+func repairImageDict(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name ast.PdfName, ref ast.PdfIndirectRef, stream ast.PdfStream) imageRepair {
 	image := imageRepair{name: name, ref: ref, stream: stream, dict: maps.Clone(stream.Dict), masks: []ast.PdfName{"SMask", "Mask"}}
 
 	// Remove /Alternates (6.2.8 / 6.2.7.1).
@@ -821,7 +821,7 @@ func repairImageDict(name ast.PdfName, ref ast.PdfIndirectRef, stream ast.PdfStr
 
 	// Set /Interpolate to false (6.2.4).
 	if interpObj, ok := image.dict["Interpolate"]; ok {
-		if b, ok := interpObj.(ast.PdfBool); ok && bool(b) {
+		if b, ok := liveValue(ctx, alloc, doc, interpObj).(ast.PdfBool); ok && bool(b) {
 			image.dict["Interpolate"] = ast.PdfBool(false)
 			image.notes = append(image.notes, fmt.Sprintf("set /Interpolate to false in image %s", string(image.name)))
 		}
@@ -830,7 +830,7 @@ func repairImageDict(name ast.PdfName, ref ast.PdfIndirectRef, stream ast.PdfStr
 	// Fix invalid image rendering intent (6.2.6), mirroring the
 	// ExtGState /RI repair above.
 	if intentObj, ok := image.dict["Intent"]; ok {
-		if intentName, ok := intentObj.(ast.PdfName); ok && !validRenderingIntents[intentName] {
+		if intentName, ok := liveValue(ctx, alloc, doc, intentObj).(ast.PdfName); ok && !validRenderingIntents[intentName] {
 			image.dict["Intent"] = ast.PdfName("RelativeColorimetric")
 			image.notes = append(image.notes, fmt.Sprintf("replaced invalid rendering intent %q in image %s", string(intentName), string(image.name)))
 		}
@@ -842,7 +842,7 @@ func repairImageDict(name ast.PdfName, ref ast.PdfIndirectRef, stream ast.PdfStr
 // describes the repairs written.
 func fixOtherXObject(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name ast.PdfName, ref ast.PdfIndirectRef, stream ast.PdfStream, visited map[int]bool, depth int) ([]string, error) {
 	newDict := maps.Clone(stream.Dict)
-	switch subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype {
+	switch subtype, _ := liveValue(ctx, alloc, doc, stream.Dict["Subtype"]).(ast.PdfName); subtype {
 	case "PS":
 		// PDF/A-1 §6.2.7 and PDF/A-2+ §6.2.9.3 forbid PostScript XObjects.
 		// Convert to an empty Form XObject so existing Do references still

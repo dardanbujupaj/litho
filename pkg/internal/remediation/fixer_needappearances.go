@@ -380,7 +380,11 @@ func appearanceShowsValue(ctx context.Context, doc *document.Document, annot ast
 func fieldFlags(ctx context.Context, doc *document.Document, annot ast.PdfDict) (int, bool) {
 	flags := 0
 	whole := climbField(ctx, doc, annot, func(dict ast.PdfDict) bool {
-		v, ok := dict["Ff"].(ast.PdfInt)
+		obj, err := document.ResolveObject(ctx, doc, dict["Ff"])
+		if err != nil {
+			return false
+		}
+		v, ok := obj.(ast.PdfInt)
 		flags = intconv.Clamp(v)
 		return ok
 	})
@@ -393,7 +397,7 @@ func fieldValueText(ctx context.Context, doc *document.Document, annot ast.PdfDi
 	text := ""
 	whole := climbField(ctx, doc, annot, func(dict ast.PdfDict) bool {
 		value, ok := dict["V"]
-		if s, isStr := value.(ast.PdfString); isStr {
+		if s, err := document.ResolveString(ctx, doc, value); err == nil {
 			text = document.DecodePdfString(s)
 		}
 		return ok

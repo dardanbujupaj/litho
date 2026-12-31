@@ -178,7 +178,7 @@ func fixFontIssues(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 			return
 		}
 
-		subtype, _ := fd["Subtype"].(ast.PdfName)
+		subtype, _ := liveValue(ctx, alloc, doc, fd["Subtype"]).(ast.PdfName)
 		switch string(subtype) {
 		case "Type0":
 			fixes = append(fixes, fixType0Font(ctx, doc, alloc, fd, fontRef, hasWidthViolation, cidSets, uses.composite[fontRef.ObjectNum])...)
@@ -261,10 +261,8 @@ func fixSimpleFont(ctx context.Context, doc *document.Document, alloc *writer.Ob
 		return nil
 	}
 
-	firstChar := 0
-	if fc, ok := fontDict["FirstChar"].(ast.PdfInt); ok {
-		firstChar = intconv.Clamp(fc)
-	}
+	fc, _ := liveValue(ctx, alloc, doc, fontDict["FirstChar"]).(ast.PdfInt)
+	firstChar := intconv.Clamp(fc)
 
 	// Shared metrics with the width CHECK (compliance.ExpectedSimpleFontWidths):
 	// the remediation must compute the same expected widths the check uses, or
@@ -802,7 +800,7 @@ func (r *cidSetRepair) settle(ctx context.Context, doc *document.Document, alloc
 func cidFontsByDescriptor(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) map[int][]ast.PdfDict {
 	out := make(map[int][]ast.PdfDict)
 	add := func(d ast.PdfDict) {
-		if sub, _ := d["Subtype"].(ast.PdfName); sub != "CIDFontType0" && sub != "CIDFontType2" {
+		if sub, _ := liveValue(ctx, alloc, doc, d["Subtype"]).(ast.PdfName); sub != "CIDFontType0" && sub != "CIDFontType2" {
 			return
 		}
 		if ref, ok := d["FontDescriptor"].(ast.PdfIndirectRef); ok && ref.ObjectNum > 0 {
@@ -821,7 +819,7 @@ func cidFontsByDescriptor(ctx context.Context, alloc *writer.ObjAllocator, doc *
 			continue
 		}
 		add(d)
-		if sub, _ := d["Subtype"].(ast.PdfName); sub == "Type0" {
+		if sub, _ := liveValue(ctx, alloc, doc, d["Subtype"]).(ast.PdfName); sub == "Type0" {
 			for _, desc := range liveArray(ctx, alloc, doc, d["DescendantFonts"]) {
 				if inline, ok := desc.(ast.PdfDict); ok {
 					add(inline)
