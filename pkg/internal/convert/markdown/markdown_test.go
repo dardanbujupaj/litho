@@ -309,6 +309,7 @@ func TestConvert_ReadsMarkdownInAnotherEncoding(t *testing.T) {
 	}{
 		"utf-8":               {"# caf\xc3\xa9\n", "", "café", "café", ""},
 		"utf-8 with bom":      {"\xef\xbb\xbf# caf\xc3\xa9\n", "", "café", "café", ""},
+		"utf-16":              {"#\x00 \x00c\x00a\x00f\x00\xe9\x00\n\x00", "", "café", "café", "the text"},
 		"windows-1252":        {"# caf\xe9\n", "", "café", "café", "the text"},
 		"a windows-1252 file": {"# ok\n", `{{ toHTML "latin.md" }}`, "", "café", "latin.md"},
 		"a file with a bom":   {"", `<title>{{ .Title }}</title>{{ toHTML "bom.md" }}`, "Bom", "Bom", ""},

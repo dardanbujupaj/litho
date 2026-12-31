@@ -17,6 +17,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/html"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/convert/textfile"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -123,13 +124,14 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 }
 
 // decode returns the Markdown data as UTF-8 without a byte order mark, as
-// [html.DecodeText] reads a text that names no encoding, with the warning
-// for one it guessed. Data already so is returned as it is.
+// [textfile.Decode] reads a text that names no encoding, with the warning
+// for one it guessed. Data already so is returned as it is: a zero byte
+// may be half a character of a text in UTF-16.
 func decode(ctx context.Context, data []byte) ([]byte, []typeset.Warning, error) {
-	if utf8.Valid(data) && !bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) {
+	if utf8.Valid(data) && !bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) && bytes.IndexByte(data, 0) < 0 {
 		return data, nil, nil
 	}
-	out, guessed, err := html.DecodeText(ctx, data)
+	out, guessed, err := textfile.Decode(ctx, data, "")
 	if err != nil {
 		return nil, nil, err
 	}
