@@ -30,7 +30,7 @@ func FuzzScanContainer(f *testing.F) {
 	f.Add([]byte{0x1f, 0x8b, 0x08, 0x00})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		doc := copiesDoc(t, copiesObjects(""), nil, "")
-		w := newScanWalk(doc, nil, []string{nestedWord})
+		w := newScanWalk(doc, nil, newTokenMatcher([]string{nestedWord}))
 		w.scanBlob(context.Background(), 6, nil, data)
 		if w.err != nil {
 			t.Fatalf("scan error: %v", w.err)

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -137,11 +136,23 @@ func ScanOutputForTokens(
 	if len(tokens) == 0 {
 		return ScanResult{}, nil
 	}
+	held := 0
+	for _, tok := range tokens {
+		held += len(tok)
+	}
+	if err := limits.HoldMore(ctx, tokenStateBytes*int64(held)); err != nil {
+		return ScanResult{}, err
+	}
+	return scanOutput(ctx, alloc, doc, newTokenMatcher(tokens))
+}
+
+// scanOutput is [ScanOutputForTokens] for the tokens of m.
+func scanOutput(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, m *tokenMatcher) (ScanResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ScanResult{}, err
 	}
 
-	w := newScanWalk(doc, alloc, tokens)
+	w := newScanWalk(doc, alloc, m)
 
 	// Mirrors FullRewrite: the trailer /Root when it resolves to a real
 	// catalog, and the catalog the reader recovers when it does not. Reaching
@@ -207,7 +218,7 @@ func validateScanTokens(tokens []string) error {
 type scanWalk struct {
 	doc    *document.Document
 	alloc  *writer.ObjAllocator
-	tokens []string
+	tokens *tokenMatcher
 
 	hits       map[TokenHit]bool
 	unreadable map[int]error // why each object was not examined, see [scanWalk.unread]
@@ -244,17 +255,13 @@ type scanWalk struct {
 	// the scan skipped (see [scanWalk.matchContentBytes]).
 	inlineSkipped map[int]ast.PdfStream
 
-	// wide holds each token spelled in UTF-16, big-endian then little-endian,
-	// built on first use (see [scanWalk.matchBytes]).
-	wide [][2][]byte
-
 	// err holds a cancellation seen mid-walk. The walk cannot return one, and
 	// abandoning it silently would hand back a short result that reads as a
 	// cleaner document than was examined.
 	err error
 }
 
-func newScanWalk(doc *document.Document, alloc *writer.ObjAllocator, tokens []string) *scanWalk {
+func newScanWalk(doc *document.Document, alloc *writer.ObjAllocator, tokens *tokenMatcher) *scanWalk {
 	return &scanWalk{
 		doc:        doc,
 		alloc:      alloc,
@@ -291,12 +298,7 @@ func (w *scanWalk) walk(ctx context.Context, objNum int, obj ast.PdfObject, dept
 	}
 	switch v := obj.(type) {
 	case ast.PdfString:
-		text := document.DecodePdfString(v)
-		for _, tok := range w.tokens {
-			if strings.Contains(text, tok) {
-				w.hits[TokenHit{ObjectNum: objNum, Token: tok, Where: "string"}] = true
-			}
-		}
+		w.matchText(objNum, document.DecodePdfString(v), "string")
 		// A byte string, such as a signature's /Contents, holds UTF-16 with
 		// no byte order mark, or little-endian, which the decode above does
 		// not read as text.
@@ -577,11 +579,7 @@ func (w *scanWalk) scanFileID(ctx context.Context, id ast.PdfArray) {
 	for _, item := range id {
 		switch v := item.(type) {
 		case ast.PdfString:
-			for _, tok := range w.tokens {
-				if strings.Contains(string(v), tok) {
-					w.hits[TokenHit{ObjectNum: 0, Token: tok, Where: "string"}] = true
-				}
-			}
+			w.matchText(0, string(v), "string")
 		case ast.PdfIndirectRef:
 			w.follow(ctx, v)
 		}
@@ -611,11 +609,7 @@ func (w *scanWalk) scanDestsKeys(ctx context.Context, catalogNum int, catalog as
 	}
 	dests := w.liveDict(ctx, raw)
 	for key := range dests {
-		for _, tok := range w.tokens {
-			if strings.Contains(string(key), tok) {
-				w.hits[TokenHit{ObjectNum: objNum, Token: tok, Where: "name"}] = true
-			}
-		}
+		w.matchText(objNum, string(key), "name")
 	}
 }
 

@@ -184,13 +184,13 @@ func (w *scanWalk) scanContentStrings(ctx context.Context, objNum int, data []by
 	var joined strings.Builder
 	last := 0
 	err := writtenStrings(ctx, runs, func(s ast.PdfString, array int) {
-		w.matchText(objNum, string(s))
-		w.matchText(objNum, document.DecodePdfString(s))
+		w.matchText(objNum, string(s), "stream")
+		w.matchText(objNum, document.DecodePdfString(s), "stream")
 		if array == 0 {
 			return
 		}
 		if array != last {
-			w.matchText(objNum, joined.String())
+			w.matchText(objNum, joined.String(), "stream")
 			joined.Reset()
 			last = array
 		}
@@ -204,7 +204,7 @@ func (w *scanWalk) scanContentStrings(ctx context.Context, objNum int, data []by
 		w.unread(objNum, fmt.Errorf("reading its strings: %w", err))
 		return
 	}
-	w.matchText(objNum, joined.String())
+	w.matchText(objNum, joined.String(), "stream")
 }
 
 // matchContentBytes looks for the tokens in the decoded bytes of a content
@@ -282,11 +282,12 @@ func (w *scanWalk) outsideSamples(ctx context.Context, objNum int, data []byte) 
 	return append(runs, data[from:]), len(spans) > 0
 }
 
-// matchText records a hit in objNum's stream for each token text contains.
-func (w *scanWalk) matchText(objNum int, text string) {
-	for _, tok := range w.tokens {
-		if strings.Contains(text, tok) {
-			w.hits[TokenHit{ObjectNum: objNum, Token: tok, Where: "stream"}] = true
-		}
-	}
+// matchText records a hit at objNum for each token text contains.
+func (w *scanWalk) matchText(objNum int, text, where string) {
+	matchTokens(w.tokens, text, w.hit(objNum, where))
+}
+
+// hit returns what records a hit at objNum.
+func (w *scanWalk) hit(objNum int, where string) func(token string) {
+	return func(token string) { w.hits[TokenHit{ObjectNum: objNum, Token: token, Where: where}] = true }
 }

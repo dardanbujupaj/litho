@@ -415,7 +415,7 @@ func pageContentStreams(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 // stored tail, compared as [ScanOutputForTokens] compares them. It returns
 // nil when the stream cannot be read in full, which proves nothing.
 func streamTokens(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, s pageContentStream, data []byte, tokens []string) (map[string]bool, error) {
-	w := newScanWalk(doc, alloc, tokens)
+	w := newScanWalk(doc, alloc, newTokenMatcher(tokens))
 	w.contents[s.objNum] = true
 	w.matchBytes(s.objNum, data, "stream")
 	w.scanContentStrings(ctx, s.objNum, data)
@@ -448,7 +448,7 @@ func spellingBoxes(
 	tokens []string,
 ) (map[string][][4]float64, error) {
 	out := make(map[string][][4]float64, len(tokens))
-	w := newScanWalk(doc, alloc, tokens)
+	w := newScanWalk(doc, alloc, newTokenMatcher(tokens))
 	for _, op := range slices.Sorted(maps.Keys(visible)) {
 		r := ranges[op]
 		if r.Start < s.start || r.End > s.end {

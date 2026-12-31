@@ -19,7 +19,7 @@ func FuzzMatchContentBytes(f *testing.F) {
 	f.Add([]byte(body[:len(body)/2+20]))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		doc := copiesDoc(t, copiesObjects(""), nil, "")
-		w := newScanWalk(doc, nil, []string{nestedWord})
+		w := newScanWalk(doc, nil, newTokenMatcher([]string{nestedWord}))
 		ctx := context.Background()
 		w.matchContentBytes(ctx, 4, ast.PdfStream{Dict: ast.PdfDict{}}, data)
 		w.scanContentStrings(ctx, 4, data)

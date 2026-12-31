@@ -101,36 +101,9 @@ func (w *scanWalk) holdsNoContainer(ctx context.Context, dict ast.PdfDict) bool 
 // a zero byte, and a comparison of the one-byte spelling never matches it.
 // UTF-32 is not compared: no producer litho has met writes it.
 func (w *scanWalk) matchBytes(objNum int, data []byte, where string) {
-	if w.wide == nil {
-		w.wide = make([][2][]byte, len(w.tokens))
-		for i, tok := range w.tokens {
-			if len(utf16.Encode([]rune(tok))) < minWideTokenUnits {
-				continue
-			}
-			w.wide[i] = [2][]byte{utf16Bytes(tok, false), utf16Bytes(tok, true)}
-		}
-	}
-	hasZero := bytes.IndexByte(data, 0) >= 0
-	for i, tok := range w.tokens {
-		if bytes.Contains(data, []byte(tok)) {
-			w.hits[TokenHit{ObjectNum: objNum, Token: tok, Where: where}] = true
-			continue
-		}
-		for _, form := range w.wide[i] {
-			if form == nil {
-				continue
-			}
-			// A UTF-16 spelling holding a zero byte cannot sit in data that
-			// holds none, which spares most streams the second pass.
-			if !hasZero && bytes.IndexByte(form, 0) >= 0 {
-				continue
-			}
-			if bytes.Contains(data, form) {
-				w.hits[TokenHit{ObjectNum: objNum, Token: tok, Where: where}] = true
-				break
-			}
-		}
-	}
+	hit := w.hit(objNum, where)
+	matchTokens(w.tokens, data, hit)
+	w.tokens.matchWide(data, hit)
 }
 
 // utf16Bytes spells s in UTF-16, big-endian or little-endian, with no byte
@@ -220,7 +193,7 @@ func (w *scanWalk) scanNestedPDF(ctx context.Context, objNum int, data []byte, d
 		return fmt.Errorf("%w: the embedded PDF needs a password: %w", ErrNestedContainerUnread, err)
 	}
 	childCtx := context.WithValue(ctx, nestedScanDepthKey{}, depth+1)
-	result, err := ScanOutputForTokens(childCtx, nil, nested, w.tokens)
+	result, err := scanOutput(childCtx, nil, nested, w.tokens)
 	if err != nil {
 		return fmt.Errorf("scanning the embedded PDF: %w", err)
 	}
