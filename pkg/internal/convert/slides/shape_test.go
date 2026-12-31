@@ -129,7 +129,7 @@ func TestShape_Fills(t *testing.T) {
 	if sh := down[0].(*typeset.Path).Fill.Shading; !near(sh.From.Y, 0, 1e-9) || !near(sh.To.Y, 100, 1e-9) {
 		t.Errorf("downward shading %+v", sh)
 	}
-	rad := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Radial: true, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
+	rad := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Radial: true, CenterX: 0.5, CenterY: 0.5, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
 	// The engine draws a radial gradient as the unit circle mapped onto
 	// the ellipse through the box's corners, centred on the box.
 	if sh := rad[0].(*typeset.Path).Fill.Shading; sh.Kind != typeset.Radial || !near(sh.Transform.E, 100, 1e-9) || !near(sh.Transform.F, 50, 1e-9) ||
@@ -162,10 +162,6 @@ func TestShape_Fills(t *testing.T) {
 		t.Errorf("rect gradient %+v", rect)
 	} else if sh := g.Content[0].(*typeset.Path).Fill.Shading; sh.Kind != typeset.Axial || !near(sh.From.X, 100, 1e-9) || !near(sh.From.Y, 50, 1e-9) {
 		t.Errorf("rect gradient's first triangle %+v", sh)
-	}
-	bordered := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Border: 0.5, Stops: []Stop{{0, red}, {1, css.Color{B: 1, A: 1}}}}}, box, ops, shape.FillNorm)
-	if st := bordered[0].(*typeset.Path).Fill.Shading.Stops; len(st) != 3 || st[1].Offset != 0.5 || st[1].Color != st[0].Color || st[2].Offset != 1 {
-		t.Errorf("bordered stops %+v", st)
 	}
 	// narVert is Impress's hatch of vertical lines 0.5 millimetre apart:
 	// 141 or 142 lines across the 200-point box, over the background.

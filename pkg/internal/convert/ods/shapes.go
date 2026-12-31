@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
@@ -252,9 +253,8 @@ const turnEpsilon = 1e-9
 
 // shapePaint reads the fill of graphic properties p (ODF 1.3, Part 3,
 // 20.118 draw:fill and the properties it selects), nil for none: a fill
-// no style sets is solid, as LibreOffice's item pool gives it. A gradient
-// is drawn linear or axial between its colours, the other kinds radial; a
-// picture fill is drawn as the fill colour, with a warning; a hatch paints
+// no style sets is solid, as LibreOffice's item pool gives it. A picture
+// fill is drawn as the fill colour, with a warning; a hatch paints
 // the fill colour under its lines when draw:fill-hatch-solid is true,
 // nothing else ([reader.shapeHatch] draws the lines).
 func (r *reader) shapePaint(p odf.Props) *shape.Paint {
@@ -288,23 +288,16 @@ func (r *reader) shapePaint(p odf.Props) *shape.Paint {
 		if g == nil {
 			return solid()
 		}
-		// ODF's draw:angle turns counterclockwise from a start colour at
-		// the top (19.112); the paint's angle clockwise from the x axis.
-		pt := &shape.Paint{Kind: shape.PaintGradient, Angle: math.Mod(90-g.Angle+720, 360)}
-		s, e := col(g.Start), col(g.End)
-		switch g.Style {
-		case "", "linear":
-			pt.Stops = []typeset.ColorStop{{Offset: 0, Color: s}, {Offset: 1, Color: e}}
-		case "axial":
-			pt.Stops = []typeset.ColorStop{{Offset: 0, Color: e}, {Offset: 0.5, Color: s}, {Offset: 1, Color: e}}
-		default:
-			if g.Style != "radial" {
-				r.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, warn.Shown(g.Style)+" gradients are drawn radial")
-			}
-			pt.Radial = true
-			pt.Stops = []typeset.ColorStop{{Offset: 0, Color: e}, {Offset: 1, Color: s}}
+		pt, near := g.Paint(alpha)
+		if near != "" {
+			r.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, near)
 		}
-		return pt
+		// Every shape of the style holds its own copy. A refusal stops the
+		// conversion, which reports it.
+		if !limits.BudgetFrom(r.ctx).Take(int64(len(pt.Stops)), int64(unsafe.Sizeof(typeset.ColorStop{})), "gradient stops") {
+			return nil
+		}
+		return &pt
 	case "hatch":
 		// The lines are drawn over this ([reader.shapeHatch]).
 		if p.Get("draw:fill-hatch-solid") == "true" {

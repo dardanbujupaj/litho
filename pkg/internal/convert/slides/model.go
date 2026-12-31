@@ -531,17 +531,15 @@ type Gradient struct {
 	// CenterX and CenterY are the centre of a radial gradient as fractions
 	// of the box's width and height (20.1.8.46 path with fillToRect; ODF
 	// draw:cx and draw:cy), 0.5 each for the middle: the reader resolves
-	// them. Border is the share of the gradient's run, in [0, 1), painted
-	// in the first stop's colour before the stops begin (ODF draw:border);
-	// 0 for none.
+	// them.
 	CenterX, CenterY float64
-	Border           float64
 	// Rect draws a radial gradient along rectangles instead: from that
 	// centre, stop 0, to the box's edges, stop 1, the contours the box
-	// scaled about it (20.1.10.67 ST_PathShadeType rect and shape). Circle draws it as a circle centred on the tile rectangle,
-	// through its corners, CenterX and CenterY ignored (20.1.10.67
-	// circle, as PowerPoint prints it). Neither keeps the ellipse through
-	// the box's corners that Impress draws.
+	// scaled about it (20.1.10.67 ST_PathShadeType rect and shape).
+	// Circle draws it as a circle centred on the tile rectangle, through
+	// its corners, CenterX and CenterY ignored (20.1.10.67 circle, as
+	// PowerPoint prints it). Neither draws ellipses, the outermost of the
+	// size of the one through the box's corners.
 	Rect, Circle bool
 	// Tile is the tile rectangle a Circle gradient is fitted to: its
 	// insets from the box's left, top, right and bottom edges as

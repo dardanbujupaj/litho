@@ -35,33 +35,21 @@ func (b *builder) fill(f *Fill, box typeset.Rect, ops []typeset.PathOp, mode sha
 			return nil
 		}
 		g := f.Gradient
-		p := shape.Paint{Kind: shape.PaintGradient, Angle: g.Angle, Radial: g.Radial}
-		// The border is a band of the first stop's colour the stops start
-		// after (ODF 1.3 Part 3, 20.150 draw:border).
-		border := 0.0
-		if g.Border > 0 && g.Border < 1 {
-			border = g.Border
-			p.Stops = append(p.Stops, typeset.ColorStop{Offset: 0, Color: typeset.Color(g.Stops[0].Color)})
+		p := shape.Paint{
+			Kind: shape.PaintGradient, Angle: g.Angle, Radial: g.Radial, Circle: g.Circle, Tile: g.Tile,
+			Rect: g.Rect, Off: [2]float64{2*g.CenterX - 1, 2*g.CenterY - 1},
 		}
 		stops := g.Stops
 		if g.Blend != nil {
 			stops = g.Blend
 		}
 		for _, st := range stops {
-			p.Stops = append(p.Stops, typeset.ColorStop{Offset: border + float64(st.Position*(1-border)), Color: typeset.Color(st.Color)})
+			p.Stops = append(p.Stops, typeset.ColorStop{Offset: st.Position, Color: typeset.Color(st.Color)})
 		}
 		if len(p.Stops) > typeset.MaxShadingStops {
 			b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops))
 		}
-		p.Rect, p.Off = g.Rect, [2]float64{2*g.CenterX - 1, 2*g.CenterY - 1}
-		out := shape.Fill(ops, box, p)
-		switch {
-		case g.Circle:
-			circleRadial(out, box, g.Tile)
-		case g.Radial && !g.Rect:
-			centreRadial(out, box, g.CenterX, g.CenterY)
-		}
-		return out
+		return shape.Fill(ops, box, p)
 	case FillPicture:
 		content := b.pictureFill(f.Picture, f, box)
 		if len(content) == 0 {
@@ -73,46 +61,6 @@ func (b *builder) fill(f *Fill, box typeset.Rect, ops []typeset.PathOp, mode sha
 	case FillNone:
 	}
 	return nil
-}
-
-// centreRadial moves the radial shadings of frags, which the engine
-// centres on box, to the centre (cx, cy), fractions of the box, keeping
-// their size, as Impress draws a radial gradient whose centre is off the
-// middle (ODF 1.3 Part 3, 20.150 draw:cx and draw:cy; ECMA-376 Part 1,
-// 20.1.8.31 fillToRect). A zero centre is the middle.
-func centreRadial(frags []typeset.Fragment, box typeset.Rect, cx, cy float64) {
-	if cx == 0 && cy == 0 || math.IsNaN(cx) || math.IsNaN(cy) {
-		return
-	}
-	cx, cy = min(max(cx, -1), 2), min(max(cy, -1), 2)
-	for _, f := range frags {
-		if p, ok := f.(*typeset.Path); ok && p.Fill != nil && p.Fill.Shading != nil && p.Fill.Shading.Kind == typeset.Radial {
-			p.Fill.Shading.Transform.E = box.X + float64(cx*box.Width)
-			p.Fill.Shading.Transform.F = box.Y + float64(cy*box.Height)
-		}
-	}
-}
-
-// circleRadial makes the radial shadings of frags, which the engine draws
-// as the ellipse through box's corners, the circle centred on the tile
-// rectangle through its corners ([Gradient.Circle]), tile being its
-// insets from box's left, top, right and bottom edges as fractions of
-// box's size. A tile of no area leaves the shadings as they are.
-func circleRadial(frags []typeset.Fragment, box typeset.Rect, tile [4]float64) {
-	x0 := box.X + float64(tile[0]*box.Width)
-	y0 := box.Y + float64(tile[1]*box.Height)
-	x1 := box.X + box.Width - float64(tile[2]*box.Width)
-	y1 := box.Y + box.Height - float64(tile[3]*box.Height)
-	w, h := x1-x0, y1-y0
-	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
-		return
-	}
-	r := detmath.Hypot(w, h) / 2
-	for _, f := range frags {
-		if p, ok := f.(*typeset.Path); ok && p.Fill != nil && p.Fill.Shading != nil && p.Fill.Shading.Kind == typeset.Radial {
-			p.Fill.Shading.Transform = typeset.Matrix{A: r, D: r, E: x0 + float64(w/2), F: y0 + float64(h/2)}
-		}
-	}
 }
 
 // pictureFill returns the fragments of the picture pic over box:

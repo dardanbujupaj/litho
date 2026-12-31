@@ -1903,7 +1903,7 @@ func (b *builder) textAreaAlign(n *layout.Node, g frameGeom) {
 // shapeSVG returns an SVG drawing of a shape (ODF 1.3, Part 3, 10.3) in
 // its own box: rectangles, ellipses and circles whole or in part, polylines, polygons
 // and paths with their viewBox; "" for a shape it does not draw (a custom
-// shape draws through [customShape]).
+// shape draws through [geometryPicture]).
 func shapeSVG(c *odf.Element, g frameGeom) string {
 	fill := "#729fcf"
 	if g.props.Get("draw:fill") == "none" {
@@ -2136,13 +2136,9 @@ func (b *builder) withText(n, text *layout.Node, g frameGeom) *layout.Node {
 	return b.node(&layout.Node{Kind: layout.Element, Style: st, Role: "Div", Children: []*layout.Node{n, inner}})
 }
 
-// customShape returns the picture of a draw:custom-shape (ODF 1.3, Part
-// 3, 10.6.1): its enhanced geometry drawn by the shape engine with the
-// shape's fill (draw:fill, draw:fill-color) and stroke (draw:stroke,
-// svg:stroke-color, svg:stroke-width), Impress's default blue fill and
-// darker blue line where the style says none; nil for a geometry the
-// engine draws as its box.
-func (b *builder) customShape(c *odf.Element, g frameGeom) *layout.Picture {
+// customGeometry returns the enhanced geometry of a draw:custom-shape (ODF
+// 1.3, Part 3, 10.6.1), nil for one the shape engine draws as its box.
+func (b *builder) customGeometry(c *odf.Element) *shape.Geometry {
 	geom := odf.ParseGeometry(limits.BudgetFrom(b.ctx), c)
 	if geom == nil || !shape.Known(geom) {
 		return nil
@@ -2150,7 +2146,7 @@ func (b *builder) customShape(c *odf.Element, g frameGeom) *layout.Picture {
 	if err := shape.Check(geom); err != nil {
 		b.warn("shape-custom-shape", warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("a custom shape's geometry is drawn in part: %v", err))
 	}
-	return geometryPicture(geom, g)
+	return geom
 }
 
 // basicGeometry returns the geometry of a draw:rect without rounded
@@ -2180,17 +2176,31 @@ func basicGeometry(c *odf.Element) *shape.Geometry {
 	return nil
 }
 
-// geometryPicture returns the picture of the geometry geom drawn with the
-// fill (draw:fill, draw:fill-color) and stroke (draw:stroke,
-// svg:stroke-color, svg:stroke-width) of g, LibreOffice's default blue
-// fill and darker blue line where the style says none.
-func geometryPicture(geom *shape.Geometry, g frameGeom) *layout.Picture {
-	fill := &typeset.Color{R: 0x72 / 255.0, G: 0x9f / 255.0, B: 0xcf / 255.0, A: 1}
-	if g.props.Get("draw:fill") == "none" {
-		fill = nil
-	} else if col, ok := odf.ParseColor(g.props.Get("draw:fill-color")); ok {
-		fill = new(typeset.Color(col.CSS()))
+// geometryFill returns the fill (draw:fill, draw:fill-color,
+// draw:fill-gradient-name) of a shape of the graphic properties p, nil for
+// none, LibreOffice's default blue where the style says none.
+func (b *builder) geometryFill(p odf.Props) *shape.Paint {
+	switch p.Get("draw:fill") {
+	case "none":
+		return nil
+	case "gradient":
+		if g := b.draws().Gradients[p.Get("draw:fill-gradient-name")]; g != nil {
+			fill := b.gradient(g, 1)
+			return &fill
+		}
 	}
+	fill := &shape.Paint{Kind: shape.PaintSolid, Color: typeset.Color{R: 0x72 / 255.0, G: 0x9f / 255.0, B: 0xcf / 255.0, A: 1}}
+	if col, ok := odf.ParseColor(p.Get("draw:fill-color")); ok {
+		fill.Color = typeset.Color(col.CSS())
+	}
+	return fill
+}
+
+// geometryPicture returns the picture of the geometry geom drawn with fill,
+// nil for none, and the stroke (draw:stroke, svg:stroke-color,
+// svg:stroke-width) of g, LibreOffice's darker blue line where the style
+// says none.
+func geometryPicture(geom *shape.Geometry, fill *shape.Paint, g frameGeom) *layout.Picture {
 	line := shape.Line{Width: 0.75, Color: typeset.Color{R: 0x34 / 255.0, G: 0x65 / 255.0, B: 0xa4 / 255.0, A: 1}, Join: typeset.RoundJoin}
 	if g.props.Get("draw:stroke") == "none" {
 		line.Width = 0
@@ -2213,7 +2223,9 @@ func geometryPicture(geom *shape.Geometry, g frameGeom) *layout.Picture {
 		var out, strokes []typeset.Fragment
 		for _, p := range shape.Paths(geom, r) {
 			if p.Fill && fill != nil {
-				out = append(out, shape.Fill(p.Ops, r, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(*fill, p.Mode)})...)
+				paint := *fill
+				paint.Color = shape.Shade(paint.Color, p.Mode)
+				out = append(out, shape.Fill(p.Ops, r, paint)...)
 			}
 			if p.Stroke {
 				strokes = append(strokes, shape.Stroke(p.Ops, line)...)
@@ -2226,15 +2238,16 @@ func geometryPicture(geom *shape.Geometry, g frameGeom) *layout.Picture {
 
 // shapeBody builds the drawing of a shape without its text.
 func (b *builder) shapeBody(c *odf.Element, g frameGeom) *layout.Node {
-	b.warnShapePaint(c, g.props)
+	geom := basicGeometry(c)
 	if c.Is(odf.NSDraw, "custom-shape") {
-		if pic := b.customShape(c, g); pic != nil {
-			return b.shapeNode(c, pic)
-		}
+		geom = b.customGeometry(c)
 	}
-	if geom := basicGeometry(c); geom != nil {
-		return b.shapeNode(c, geometryPicture(geom, g))
+	if geom != nil {
+		fill := b.geometryFill(g.props)
+		b.warnShapePaint(c, g.props, fill != nil && fill.Kind == shape.PaintGradient)
+		return b.shapeNode(c, geometryPicture(geom, fill, g))
 	}
+	b.warnShapePaint(c, g.props, false)
 	if c.Is(odf.NSDraw, "line") {
 		return b.shapeNode(c, b.lineOf(c, g).picture())
 	}
@@ -2263,8 +2276,9 @@ func (b *builder) shapeBody(c *odf.Element, g frameGeom) *layout.Node {
 }
 
 // warnShapePaint reports what the graphic properties p ask of the drawing
-// of the shape c and its picture leaves out.
-func (b *builder) warnShapePaint(c *odf.Element, p odf.Props) {
+// of the shape c and its picture leaves out; filled is whether the picture
+// draws its fill.
+func (b *builder) warnShapePaint(c *odf.Element, p odf.Props, filled bool) {
 	if p.Get("draw:stroke") == "dash" {
 		b.warn("shape-dash", warn.ContentUnsupported, warn.Approximated, "a dashed line is drawn solid")
 	}
@@ -2278,7 +2292,9 @@ func (b *builder) warnShapePaint(c *odf.Element, p odf.Props) {
 	case "none":
 		return
 	case "gradient", "hatch", "bitmap":
-		b.warn("shape-fill", warn.ContentUnsupported, warn.Approximated, "a shape's gradient, hatch or picture is drawn as a plain colour")
+		if !filled {
+			b.warn("shape-fill", warn.ContentUnsupported, warn.Approximated, "a shape's gradient, hatch or picture is drawn as a plain colour")
+		}
 	}
 	if alpha, graded := b.fillAlpha(p); alpha < 1 || graded {
 		b.warn("shape-opacity", warn.ContentUnsupported, warn.Approximated, "a transparent shape is drawn opaque")

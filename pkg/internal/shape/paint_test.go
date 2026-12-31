@@ -172,6 +172,23 @@ func TestFill_Gradient(t *testing.T) {
 	if sh.Kind != typeset.Radial || sh.Transform.E != 100 || sh.Transform.F != 50 {
 		t.Errorf("radial %+v", sh)
 	}
+	// The ellipses keep their size about another centre; the circle goes
+	// through the corners of its tile rectangle, of the box for none.
+	for name, tt := range map[string]struct {
+		p    Paint
+		want typeset.Matrix
+	}{
+		"ellipse off the middle": {Paint{Radial: true, Off: [2]float64{-0.5, 1}}, typeset.Matrix{A: box.Width / math.Sqrt2, D: box.Height / math.Sqrt2, E: box.X + box.Width/4, F: box.Y + box.Height}},
+		"circle":                 {Paint{Radial: true, Circle: true, Off: [2]float64{1, 1}}, typeset.Matrix{A: math.Hypot(box.Width, box.Height) / 2, D: math.Hypot(box.Width, box.Height) / 2, E: 100, F: 50}},
+		"circle of a tile":       {Paint{Radial: true, Circle: true, Tile: [4]float64{-1, -1, 0, 0}}, typeset.Matrix{A: math.Hypot(box.Width, box.Height), D: math.Hypot(box.Width, box.Height), E: box.X, F: box.Y}},
+		"circle of no tile":      {Paint{Radial: true, Circle: true, Tile: [4]float64{0.5, 0, 0.5, 0}}, typeset.Matrix{A: math.Hypot(box.Width, box.Height) / 2, D: math.Hypot(box.Width, box.Height) / 2, E: 100, F: 50}},
+	} {
+		tt.p.Kind, tt.p.Stops = PaintGradient, stops
+		m := Fill(typeset.RectOps(box), box, tt.p)[0].(*typeset.Path).Fill.Shading.Transform
+		if math.Abs(m.A-tt.want.A) > 1e-9 || math.Abs(m.D-tt.want.D) > 1e-9 || math.Abs(m.E-tt.want.E) > 1e-9 || math.Abs(m.F-tt.want.F) > 1e-9 {
+			t.Errorf("%s: %+v, want %+v", name, m, tt.want)
+		}
+	}
 	// A box without a length along the gradient: the first stop, flat.
 	flat := Fill(typeset.RectOps(box), typeset.Rect{Height: 10}, Paint{Kind: PaintGradient, Stops: stops})
 	if p := flat[0].(*typeset.Path); p.Fill.Shading != nil || p.Fill.Color.R != 1 {

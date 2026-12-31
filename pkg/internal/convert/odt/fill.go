@@ -3,9 +3,9 @@ package odt
 import (
 	"context"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
+	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -155,71 +156,41 @@ func (b *builder) draws() *odf.DrawStyles {
 	return b.drawStyles
 }
 
-// cssGradient returns the CSS gradient that paints the draw:gradient g
-// (ODF 1.3, Part 3, 16.42.1) over a box, its colours alpha opaque: a
-// linear gradient from the start colour, draw:border of it unblended, to
-// the end colour along draw:angle; an axial one from the end colour at
-// both edges to the start colour in the middle; a radial one from the end
-// colour at draw:cx, draw:cy to the start colour half the diagonal of
-// the w by h box away, as LibreOffice sizes it.
-// Ellipsoid, square and rectangular gradients are drawn radial, with a
-// warning.
+// gradient returns the paint of the draw:gradient g, its colours alpha
+// opaque ([odf.Gradient.Paint]), with a warning for one drawn as another
+// kind. Every area of the style holds its own copy, which is charged: a
+// refusal stops the conversion, which reports it.
+func (b *builder) gradient(g *odf.Gradient, alpha float64) shape.Paint {
+	p, near := g.Paint(alpha)
+	if near != "" {
+		b.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, near)
+	}
+	if !limits.BudgetFrom(b.ctx).Take(int64(len(p.Stops)), int64(unsafe.Sizeof(css.GradientStop{})), "gradient stops") {
+		p.Stops = nil
+	}
+	return p
+}
+
+// cssGradient returns the CSS gradient that paints the draw:gradient g over
+// a w by h box, h 0 while it waits for its content, its colours alpha opaque
+// ([builder.gradient]).
 func (b *builder) cssGradient(g *odf.Gradient, alpha, w, h float64) *css.Gradient {
-	stops := g.Stops
-	if stops == nil {
-		stops = []odf.GradientStop{{Offset: 0, Color: g.Start}, {Offset: 1, Color: g.End}}
+	p := b.gradient(g, alpha)
+	pct := func(v float64) css.Dimension { return css.Dimension{Kind: css.Percent, Value: v} }
+	out := &css.Gradient{Kind: css.LinearGradient, Angle: p.Angle + 90, Stops: make([]css.GradientStop, len(p.Stops))}
+	for i, st := range p.Stops {
+		out.Stops[i] = css.GradientStop{Color: css.Color(st.Color), Position: pct(st.Offset)}
 	}
-	stop := func(at float64, c odf.Color) css.GradientStop {
-		cc := c.CSS()
-		cc.A *= alpha
-		return css.GradientStop{Color: cc, Position: css.Dimension{Kind: css.Percent, Value: numeric.Unit(at)}}
+	if !p.Radial {
+		return out
 	}
-	bd := numeric.Unit(g.Border)
-	out := &css.Gradient{Kind: css.LinearGradient, Angle: 180 - g.Angle}
-	switch g.Style {
-	case "axial":
-		if bd > 0 {
-			out.Stops = append(out.Stops, stop(0, stops[len(stops)-1].Color))
-		}
-		for _, s := range slices.Backward(stops) {
-			out.Stops = append(out.Stops, stop(float64(bd+float64((1-bd)*(1-s.Offset)))/2, s.Color))
-		}
-		for _, s := range stops[1:] {
-			out.Stops = append(out.Stops, stop(1-float64(float64(bd+float64((1-bd)*(1-s.Offset)))/2), s.Color))
-		}
-		if bd > 0 {
-			out.Stops = append(out.Stops, stop(1, stops[len(stops)-1].Color))
-		}
-	case "radial", "ellipsoid", "square", "rectangular":
-		if g.Style != "radial" {
-			b.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, g.Style+" gradients are drawn radial")
-		}
-		out.Kind = css.RadialGradient
-		out.Circle = true
-		out.Size = css.RadialExplicit
-		if w > 0 && h > 0 {
-			out.Radius[0] = css.Pts(math.Sqrt(float64(w*w)+float64(h*h)) / 2)
-		} else {
-			// The box's height waits for its content: an ellipse half
-			// the diagonal of a square box wide in each direction.
-			out.Circle = false
-			out.Radius = [2]css.Dimension{{Kind: css.Percent, Value: math.Sqrt2 / 2}, {Kind: css.Percent, Value: math.Sqrt2 / 2}}
-		}
-		out.Center = [2]css.Dimension{{Kind: css.Percent, Value: g.CX}, {Kind: css.Percent, Value: g.CY}}
-		out.Stops = nil
-		for _, s := range slices.Backward(stops) {
-			out.Stops = append(out.Stops, stop(float64((1-bd)*(1-s.Offset)), s.Color))
-		}
-		if bd > 0 {
-			out.Stops = append(out.Stops, stop(1, stops[0].Color))
-		}
-	default:
-		if bd > 0 {
-			out.Stops = append(out.Stops, stop(0, stops[0].Color))
-		}
-		for _, s := range stops {
-			out.Stops = append(out.Stops, stop(bd+float64((1-bd)*s.Offset), s.Color))
-		}
+	out.Kind, out.Size, out.Center = css.RadialGradient, css.RadialExplicit, [2]css.Dimension{pct(g.CX), pct(g.CY)}
+	if out.Circle = p.Circle && w > 0 && h > 0; out.Circle {
+		out.Radius[0] = css.Pts(math.Sqrt(float64(w*w)+float64(h*h)) / 2)
+	} else {
+		// The ellipse through the box's corners, which a circle is drawn as
+		// too in a box whose height is not known.
+		out.Radius = [2]css.Dimension{pct(math.Sqrt2 / 2), pct(math.Sqrt2 / 2)}
 	}
 	return out
 }

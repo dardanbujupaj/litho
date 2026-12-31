@@ -35,7 +35,8 @@ type Paint struct {
 	// Stops are a PaintGradient's stops, by position in [0, 1]; Angle
 	// is a linear gradient's direction in degrees, clockwise from the
 	// positive x axis (20.1.8.41 lin ang); Radial makes the gradient run
-	// from the box's centre, stop 0, to its corners, stop 1, instead.
+	// from the box's centre, stop 0, to its corners, stop 1, instead,
+	// along ellipses.
 	Stops  []typeset.ColorStop
 	Angle  float64
 	Radial bool
@@ -43,10 +44,20 @@ type Paint struct {
 	// the box, as if it were drawn in a square stretched to the box: at 45
 	// degrees each colour runs along the parallel to the box's diagonal.
 	Scaled bool
+	// Circle makes a Radial gradient run along circles instead, from the
+	// centre of the rectangle Tile, stop 0, to its corners, stop 1
+	// (20.1.10.67 ST_PathShadeType circle). Tile is that rectangle's
+	// insets from the box's left, top, right and bottom edges as
+	// fractions of the box's width and height, a negative one past the
+	// box (20.1.8.59 tileRect); the zero value, and a rectangle of no
+	// area, is the box.
+	Circle bool
+	Tile   [4]float64
 	// Rect makes the gradient run from a point of the box, stop 0, to its
 	// edges, stop 1, along rectangles (20.1.10.67 ST_PathShadeType rect);
-	// it takes over Radial. Off is where that point lies from the box's
-	// centre, in halves of its width and height, from -1 to 1.
+	// it takes over Radial. Off is where that point, or the centre of the
+	// ellipses of a Radial gradient, which keep their size, lies from the
+	// box's centre, in halves of its width and height, from -1 to 1.
 	Rect bool
 	Off  [2]float64
 	// Picture is a PaintPicture's image, stretched over the box unless
@@ -81,9 +92,8 @@ type Paint struct {
 //   - a gradient as a [typeset.Shading]: linear across the box at the
 //     angle, the axis long enough that the corners of the box, or of the
 //     bounding box an upright one is drawn in, meet stops 0 and 1, or
-//     radial from the centre as an ellipse through the corners (a
-//     DrawingML path gradient of any shape is drawn so); a box with no
-//     area paints its first stop;
+//     radial as an ellipse or a circle; a box with no area paints its first
+//     stop;
 //   - a picture stretched over the box, or tiled, clipped to the outline,
 //     over p.Color when that has any alpha;
 //   - a pattern as its background, then its foreground: the line
@@ -246,14 +256,18 @@ func gradientShading(box typeset.Rect, stops []typeset.ColorStop, p Paint) *type
 	if box.Width < 0 || box.Height < 0 || p.Radial && (box.Width == 0 || box.Height == 0) || !numeric.Finite(p.Angle) {
 		return nil
 	}
-	cx, cy := box.X+float64(box.Width/2), box.Y+float64(box.Height/2)
 	if p.Radial {
-		// The unit circle scaled to the ellipse through the corners.
-		return &typeset.Shading{
-			Kind: typeset.Radial, From: typeset.Point{}, To: typeset.Point{}, ToRadius: 1, Stops: stops,
-			Transform: typeset.Matrix{A: box.Width / math.Sqrt2, D: box.Height / math.Sqrt2, E: cx, F: cy},
+		// The unit circle scaled to the outermost ellipse or circle.
+		m := typeset.Matrix{
+			A: box.Width / math.Sqrt2, D: box.Height / math.Sqrt2,
+			E: placedAt(box.X, box.Width, p.Off[0]), F: placedAt(box.Y, box.Height, p.Off[1]),
 		}
+		if p.Circle {
+			m = circleThrough(box, p.Tile)
+		}
+		return &typeset.Shading{Kind: typeset.Radial, ToRadius: 1, Stops: stops, Transform: m}
 	}
+	cx, cy := box.X+float64(box.Width/2), box.Y+float64(box.Height/2)
 	a := p.Angle * math.Pi / 180
 	dx, dy := detmath.Cos(a), detmath.Sin(a)
 	w, h, sin, cos := box.Width, box.Height, 0.0, 1.0
@@ -279,6 +293,25 @@ func gradientShading(box typeset.Rect, stops []typeset.ColorStop, p Paint) *type
 	}
 }
 
+// placedAt returns the place off halves of size from the middle of the side
+// of a box from start, size long, on the box.
+func placedAt(start, size, off float64) float64 {
+	return start + float64(size/2*(1+max(-1, min(1, off))))
+}
+
+// circleThrough returns the unit circle's map onto the circle through the
+// corners of the rectangle of insets tile in box ([Paint] Tile), of the box
+// for one of no area.
+func circleThrough(box typeset.Rect, tile [4]float64) typeset.Matrix {
+	x, y := box.X+float64(tile[0]*box.Width), box.Y+float64(tile[1]*box.Height)
+	w, h := box.X+box.Width-float64(tile[2]*box.Width)-x, box.Y+box.Height-float64(tile[3]*box.Height)-y
+	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
+		x, y, w, h = box.X, box.Y, box.Width, box.Height
+	}
+	r := detmath.Hypot(w, h) / 2
+	return typeset.Matrix{A: r, D: r, E: x + float64(w/2), F: y + float64(h/2)}
+}
+
 // rectGradient returns a rectangle path gradient over box clipped to ops:
 // the four triangles between the point off of the box ([Paint] Off) and its
 // edges, each shaded from the point, stop 0, to its edge, stop 1. nil when
@@ -299,10 +332,7 @@ func rectGradient(ops []typeset.PathOp, box typeset.Rect, stops []typeset.ColorS
 	if box.Width <= 0 || box.Height <= 0 {
 		return nil
 	}
-	at := func(start, size, off float64) float64 {
-		return start + float64(size/2*(1+max(-1, min(1, off))))
-	}
-	c := typeset.Point{X: at(box.X, box.Width, off[0]), Y: at(box.Y, box.Height, off[1])}
+	c := typeset.Point{X: placedAt(box.X, box.Width, off[0]), Y: placedAt(box.Y, box.Height, off[1])}
 	var content []typeset.Fragment
 	tl, tr := typeset.Point{X: box.X, Y: box.Y}, typeset.Point{X: box.X + box.Width, Y: box.Y}
 	br, bl := typeset.Point{X: tr.X, Y: box.Y + box.Height}, typeset.Point{X: box.X, Y: box.Y + box.Height}

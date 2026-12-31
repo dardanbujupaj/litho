@@ -42,7 +42,7 @@ func TestRead_Fill(t *testing.T) {
 		// Measured on the pinned LibreOffice: a linear gradient at 90
 		// degrees runs left to right, its border in the start colour.
 		{"linear", `draw:fill="gradient" draw:fill-gradient-name="lin"`, slides.Fill{Kind: slides.FillGradient, Gradient: &slides.Gradient{
-			CenterX: 0.5, CenterY: 0.5, Border: 0.4, Stops: []slides.Stop{{Position: 0, Color: red}, {Position: 1, Color: blue}},
+			CenterX: 0.5, CenterY: 0.5, Stops: []slides.Stop{{Position: 0, Color: red}, {Position: 0.4, Color: red}, {Position: 1, Color: blue}},
 		}}},
 		// An axial gradient puts the start colour in the middle and its
 		// border in the end colour at both edges.
@@ -53,7 +53,7 @@ func TestRead_Fill(t *testing.T) {
 		// A radial gradient has the end colour at the centre, its border
 		// in the start colour outside.
 		{"radial", `draw:fill="gradient" draw:fill-gradient-name="rad"`, slides.Fill{Kind: slides.FillGradient, Gradient: &slides.Gradient{
-			Radial: true, CenterX: 0.25, CenterY: 0.75,
+			Radial: true, Circle: true, Tile: [4]float64{-0.25, 0.25, 0.25, -0.25}, CenterX: 0.5, CenterY: 0.5,
 			Stops: []slides.Stop{{Position: 0, Color: blue}, {Position: 0.5, Color: red}, {Position: 1, Color: red}},
 		}}},
 		{"intensity", `draw:fill="gradient" draw:fill-gradient-name="int"`, slides.Fill{Kind: slides.FillGradient, Gradient: &slides.Gradient{
@@ -80,7 +80,7 @@ func TestRead_Fill(t *testing.T) {
 			}
 			if tt.want.Gradient != nil {
 				g, w := got.Gradient, tt.want.Gradient
-				if g.Angle != w.Angle || g.Radial != w.Radial || !near(g.CenterX, w.CenterX) || !near(g.CenterY, w.CenterY) || !near(g.Border, w.Border) || !slices.EqualFunc(g.Stops, w.Stops, func(a, b slides.Stop) bool {
+				if g.Angle != w.Angle || g.Radial != w.Radial || g.Circle != w.Circle || g.Tile != w.Tile || !near(g.CenterX, w.CenterX) || !near(g.CenterY, w.CenterY) || !slices.EqualFunc(g.Stops, w.Stops, func(a, b slides.Stop) bool {
 					return near(a.Position, b.Position) && a.Color == b.Color
 				}) {
 					t.Errorf("gradient = %+v, want %+v", *g, *w)

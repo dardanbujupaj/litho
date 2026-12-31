@@ -3,7 +3,6 @@ package odp
 import (
 	"context"
 	"math"
-	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
@@ -138,84 +137,24 @@ func (r *reader) fill(p odf.Props, def string) slides.Fill {
 	return slides.Fill{}
 }
 
-// gradient maps a draw:gradient onto the model's stops as Impress draws
-// it, measured on the pinned LibreOffice: a linear gradient runs from
-// the start colour to the end colour along draw:angle, its draw:border
-// fraction painted in the start colour first, which Border carries; an
-// axial one has the start colour in the middle and the end colour at
-// both edges, the border in the end colour at the edges; a radial one
-// has the end colour at its centre, draw:cx and draw:cy as CenterX and
-// CenterY, and the start colour at half the box's diagonal, the border
-// in the start colour outside. The border of an axial or radial
-// gradient lies at both edges or outside, where Border, a band before
-// the first stop, cannot say it: the stops carry it. Ellipsoid, square
-// and rectangular gradients are drawn radial, with a warning.
+// gradient returns the model's gradient of the draw:gradient g ([odf.Gradient.Paint]),
+// its colours alpha opaque, with a warning for one drawn as another kind.
 func (r *reader) gradient(g *odf.Gradient, alpha float64) *slides.Gradient {
-	col := func(c odf.Color) css.Color {
-		cc := c.CSS()
-		cc.A = alpha
-		return cc
+	p, near := g.Paint(alpha)
+	if near != "" {
+		r.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, near)
 	}
-	stops := g.Stops
-	if stops == nil {
-		stops = []odf.GradientStop{{Offset: 0, Color: g.Start}, {Offset: 1, Color: g.End}}
-	}
-	b := g.Border
-	out := &slides.Gradient{CenterX: 0.5, CenterY: 0.5}
-	// Every shape of the style holds its own copy, twice the stops for an
-	// axial one. A refusal stops the conversion, which reports it.
-	if !r.model.Take(2*len(stops), slides.StopSize, "gradient stops") {
+	out := &slides.Gradient{Angle: p.Angle, Radial: p.Radial, Circle: p.Circle, Tile: p.Tile, CenterX: (1 + p.Off[0]) / 2, CenterY: (1 + p.Off[1]) / 2}
+	// Every shape of the style holds its own copy. A refusal stops the
+	// conversion, which reports it.
+	if !r.model.Take(len(p.Stops), slides.StopSize, "gradient stops") {
 		return out
 	}
-	switch g.Style {
-	case "axial":
-		// Half the axis from an edge (the end) to the middle (the start).
-		if b > 0 {
-			out.Stops = append(out.Stops, slides.Stop{Position: 0, Color: col(stops[len(stops)-1].Color)})
-		}
-		for _, stop := range slices.Backward(stops) {
-			t := b + float64((1-b)*(1-stop.Offset))
-			out.Stops = append(out.Stops, slides.Stop{Position: t / 2, Color: col(stop.Color)})
-		}
-		for i := 1; i < len(stops); i++ {
-			t := b + float64((1-b)*(1-stops[i].Offset))
-			out.Stops = append(out.Stops, slides.Stop{Position: 1 - float64(t/2), Color: col(stops[i].Color)})
-		}
-		if b > 0 {
-			out.Stops = append(out.Stops, slides.Stop{Position: 1, Color: col(stops[len(stops)-1].Color)})
-		}
-		out.Angle = axisAngle(g.Angle)
-	case "radial", "ellipsoid", "square", "rectangular":
-		if g.Style != "radial" {
-			r.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, g.Style+" gradients are drawn radial")
-		}
-		out.Radial = true
-		out.CenterX, out.CenterY = g.CX, g.CY
-		for _, stop := range slices.Backward(stops) {
-			out.Stops = append(out.Stops, slides.Stop{Position: (1 - b) * (1 - stop.Offset), Color: col(stop.Color)})
-		}
-		if b > 0 {
-			out.Stops = append(out.Stops, slides.Stop{Position: 1, Color: col(stops[0].Color)})
-		}
-	default:
-		for _, s := range stops {
-			out.Stops = append(out.Stops, slides.Stop{Position: s.Offset, Color: col(s.Color)})
-		}
-		out.Border = min(b, 0.999)
-		out.Angle = axisAngle(g.Angle)
+	out.Stops = make([]slides.Stop, len(p.Stops))
+	for i, st := range p.Stops {
+		out.Stops[i] = slides.Stop{Position: st.Offset, Color: css.Color(st.Color)}
 	}
 	return out
-}
-
-// axisAngle converts a draw:angle, counterclockwise from a gradient
-// running top to bottom, into the model's angle, clockwise from one
-// running left to right.
-func axisAngle(a float64) float64 {
-	v := math.Mod(90-a, 360)
-	if v < 0 {
-		v += 360
-	}
-	return v
 }
 
 // hatchPattern maps a draw:hatch (ODF 1.3, Part 3, 16.42.5) onto the
