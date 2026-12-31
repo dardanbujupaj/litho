@@ -287,8 +287,8 @@ func charsetEncoding(name string) encoding.Encoding {
 // decodeCharset returns data, text of the encoding charset names, as UTF-8.
 //
 // Where charset is empty, names US-ASCII for bytes that are not, names
-// UTF-8 for bytes that are not, or is not known, the text is read in UTF-8
-// when it is valid and else in the locale's encoding, with a warning.
+// UTF-8 for bytes that are not, or is not known, the text is read as
+// [textfile.Decode] reads one that names no encoding, with its warning.
 func (r *reading) decodeCharset(data []byte, charset string) string {
 	ascii := true
 	for _, c := range data {
@@ -310,9 +310,6 @@ func (r *reading) decodeCharset(data []byte, charset string) string {
 			if data = bytes.TrimPrefix(data, []byte("\uFEFF")); utf8.Valid(data) {
 				return string(data)
 			}
-			if mostlyUTF8(data) {
-				return strings.ToValidUTF8(string(data), "\uFFFD")
-			}
 		default:
 			if out, err := e.NewDecoder().Bytes(data); err == nil {
 				return string(out)
@@ -329,21 +326,4 @@ func (r *reading) decodeCharset(data []byte, charset string) string {
 		r.warn(w.Code, w.Effect, "%s", w.Message)
 	}
 	return text
-}
-
-// mostlyUTF8 reports text that is UTF-8 but for a few bytes, such as one a
-// server cut: over nine in ten of its characters outside ASCII are valid.
-func mostlyUTF8(data []byte) bool {
-	valid, invalid := 0, 0
-	for len(data) > 0 {
-		c, n := utf8.DecodeRune(data)
-		switch {
-		case c == utf8.RuneError && n == 1:
-			invalid++
-		case n > 1:
-			valid++
-		}
-		data = data[n:]
-	}
-	return valid > 9*invalid
 }

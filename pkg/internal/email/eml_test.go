@@ -164,6 +164,7 @@ Body
 		{"unknown encoding", "Content-Transfer-Encoding: x-odd\n\nText\n", "text \"Text\"\n", []warn.Code{warn.PartMalformed}},
 		{"quoted-printable", "Content-Type: text/plain; charset=iso-8859-1\nContent-Transfer-Encoding: quoted-printable\n\ncaf=E9 =\nau lait =ZZ\n", "text \"café au lait =ZZ\"\n", nil},
 		{"wrong charset", "Content-Type: text/plain; charset=utf-8\n\ncaf\xe9\n", "text \"café\"\n", []warn.Code{warn.EncodingGuessed}},
+		{"damaged utf-8", "Content-Type: text/plain; charset=utf-8\n\nété été été été été caf\xe9\n", "text \"été été été été été caf\ufffd\"\n", []warn.Code{warn.EncodingGuessed}},
 		{"unknown charset", "Content-Type: text/plain; charset=x-none\n\ncafé\n", "text \"café\"\n", []warn.Code{warn.EncodingGuessed}},
 		{"signed", `Content-Type: multipart/signed; boundary=b; protocol="application/pgp-signature"
 
