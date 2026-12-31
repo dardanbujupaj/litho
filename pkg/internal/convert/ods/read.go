@@ -478,10 +478,15 @@ type tableState struct {
 	// rowStyle is the default cell style of the row being read, nil for
 	// none.
 	rowStyle *sheet.Style
-	// matrixEnd is, for each column, the row after the last that the ranges
-	// of the array formulas read reach in it: their cells hold the array's
-	// result.
-	matrixEnd []int
+	// cells is the buffer [reader.rowCells] reads each row into.
+	cells []sheet.Cell
+	// matrixEnd keeps the ranges of the array formulas read, whose cells
+	// hold the array's result, as a tree over the columns of a sheet: node
+	// n covers the columns of nodes 2n and 2n+1, column c being node
+	// maxColumns+c, and holds the row after the last that a range filed
+	// under it reaches. A range writes the few nodes that cover its
+	// columns, however wide it is.
+	matrixEnd map[int]int
 	// forms is the table's office:forms (ODF 1.3, Part 3, 13.2), nil for
 	// none, and formIDs its index by id, made at the first control.
 	forms   *odf.Element
@@ -1239,17 +1244,31 @@ func (r *reader) flushPending(ts *tableState, next int) {
 
 // inMatrix reports a cell inside the range of an array formula read.
 func (ts *tableState) inMatrix(r, c int) bool {
-	return c < len(ts.matrixEnd) && r < ts.matrixEnd[c]
+	for n := maxColumns + c; n > 0; n /= 2 {
+		if r < ts.matrixEnd[n] {
+			return true
+		}
+	}
+	return false
 }
 
 // addMatrix keeps the range of an array formula of the cell at column col of
 // the row being read, columns wide and rows high.
 func (ts *tableState) addMatrix(col, columns, rows int) {
-	if n := col + columns - len(ts.matrixEnd); n > 0 {
-		ts.matrixEnd = append(ts.matrixEnd, make([]int, n)...)
+	if ts.matrixEnd == nil {
+		ts.matrixEnd = map[int]int{}
 	}
-	for i := col; i < col+columns; i++ {
-		ts.matrixEnd[i] = max(ts.matrixEnd[i], ts.row+rows)
+	end := ts.row + rows
+	reach := func(n int) { ts.matrixEnd[n] = max(ts.matrixEnd[n], end) }
+	for lo, hi := maxColumns+col, maxColumns+col+columns; lo < hi; lo, hi = lo/2, hi/2 {
+		if lo%2 == 1 {
+			reach(lo)
+			lo++
+		}
+		if hi%2 == 1 {
+			hi--
+			reach(hi)
+		}
 	}
 }
 
