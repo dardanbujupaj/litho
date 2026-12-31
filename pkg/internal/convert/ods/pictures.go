@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 
-	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -20,7 +19,7 @@ func (r *reader) styledPicture(el *odf.Element, pic *layout.Picture) *layout.Pic
 		return nil
 	}
 	p := r.styles.Resolve(odf.ScopeContent, odf.FamilyGraphic, el.A(odf.NSDraw, "style-name"), odf.GraphicProps)
-	pic = cropped(odf.AdjustPicture(r.ctx, &r.adjusted, pic, p), p.Get("fo:clip"))
+	pic = odf.CropPicture(odf.AdjustPicture(r.ctx, &r.adjusted, pic, p), p.Get("fo:clip"))
 	if msg := r.adjusted.Cut(); msg != "" {
 		r.warn("picture-adjust", warn.LimitReached, warn.Approximated, msg)
 	}
@@ -50,43 +49,6 @@ func (r *reader) styledPicture(el *odf.Element, pic *layout.Picture) *layout.Pic
 			m.D, m.F = -1, float64(2*rect.Y)+rect.Height
 		}
 		return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: opacity, Content: pic.Paint(ctx, rect)}}
-	}
-	return &out
-}
-
-// cropped returns pic cut to fo:clip, "rect(top, right, bottom, left)"
-// (ODF 1.3, Part 3, 20.186; XSL 1.0, 7.21.1): the insets in the
-// picture's natural size; the picture keeps its frame's box and shows
-// the rest. pic itself for no clip, one that does not parse or one that
-// leaves nothing.
-func cropped(pic *layout.Picture, clip string) *layout.Picture {
-	inner, ok := strings.CutPrefix(strings.TrimSpace(clip), "rect(")
-	if !ok {
-		return pic
-	}
-	parts := strings.FieldsFunc(strings.TrimSuffix(inner, ")"), func(r rune) bool { return r == ',' || r == ' ' })
-	if len(parts) != 4 {
-		return pic
-	}
-	var in [4]float64
-	for i, p := range parts {
-		v, ok := odf.Length(p)
-		if !ok && p != "auto" {
-			return pic
-		}
-		in[i] = max(v, 0)
-	}
-	w := pic.Width - in[css.Left] - in[css.Right]
-	h := pic.Height - in[css.Top] - in[css.Bottom]
-	if w <= 0 || h <= 0 || in == [4]float64{} {
-		return pic
-	}
-	out := *pic
-	out.Width, out.Height, out.Source = w, h, nil
-	out.Vector = func(ctx context.Context, rect typeset.Rect) []typeset.Fragment {
-		sx, sy := rect.Width/w, rect.Height/h
-		full := typeset.Rect{X: rect.X - float64(in[css.Left]*sx), Y: rect.Y - float64(in[css.Top]*sy), Width: pic.Width * sx, Height: pic.Height * sy}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(rect)}, Content: pic.Paint(ctx, full)}}
 	}
 	return &out
 }

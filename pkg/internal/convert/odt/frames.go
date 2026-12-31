@@ -1699,9 +1699,7 @@ func (b *builder) chartFrame(obj *odf.Element, g frameGeom, alt string) *layout.
 func (b *builder) imageNode(pic *layout.Picture, g frameGeom, alt string) *layout.Node {
 	st := b.frameBox(g)
 	st.Display = css.Inline
-	if clip := g.props.Get("fo:clip"); clip != "" && clip != "auto" {
-		pic = cropped(pic, clip)
-	}
+	pic = odf.CropPicture(pic, g.props.Get("fo:clip"))
 	switch m := g.props.Get("style:mirror"); {
 	case strings.Contains(m, "horizontal") && m != "none":
 		st.Transform = []css.TransformFunc{{Kind: css.TransformScale, V: [6]float64{-1, 1}}}
@@ -1709,49 +1707,6 @@ func (b *builder) imageNode(pic *layout.Picture, g frameGeom, alt string) *layou
 		st.Transform = []css.TransformFunc{{Kind: css.TransformScale, V: [6]float64{1, -1}}}
 	}
 	return b.node(&layout.Node{Kind: layout.Replaced, Style: st, Picture: pic, Role: "Figure", Alt: alt})
-}
-
-// cropped returns pic cut to fo:clip, "rect(top, right, bottom, left)"
-// (ODF 1.3, Part 3, 20.179; XSL 1.0, 7.21.1): the insets in the picture's
-// natural size; the picture keeps the frame's size and shows the rest.
-func cropped(pic *layout.Picture, clip string) *layout.Picture {
-	inner, ok := strings.CutPrefix(strings.TrimSpace(clip), "rect(")
-	if !ok {
-		return pic
-	}
-	inner = strings.TrimSuffix(inner, ")")
-	parts := strings.FieldsFunc(inner, func(r rune) bool { return r == ',' || r == ' ' })
-	if len(parts) != 4 {
-		return pic
-	}
-	var in [4]float64
-	for i, p := range parts {
-		v, ok := odf.Length(p)
-		if !ok && p != "auto" {
-			return pic
-		}
-		in[i] = max(v, 0)
-	}
-	w := pic.Width - in[css.Left] - in[css.Right]
-	h := pic.Height - in[css.Top] - in[css.Bottom]
-	if w <= 0 || h <= 0 || in == [4]float64{} {
-		return pic
-	}
-	src := pic
-	out := &layout.Picture{Width: w, Height: h}
-	out.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
-		sx, sy := r.Width/w, r.Height/h
-		full := typeset.Rect{X: r.X - float64(in[css.Left]*sx), Y: r.Y - float64(in[css.Top]*sy), Width: src.Width * sx, Height: src.Height * sy}
-		var content []typeset.Fragment
-		if src.Vector != nil {
-			content = src.Vector(ctx, full)
-		} else {
-			content = []typeset.Fragment{&typeset.Image{Rect: full, Source: src.Source}}
-		}
-		clip := &typeset.Path{Ops: typeset.RectOps(r)}
-		return []typeset.Fragment{&typeset.Group{Clip: clip, Content: content}}
-	}
-	return out
 }
 
 // bareFrame returns g, the geometry of the text frame c, with the fill

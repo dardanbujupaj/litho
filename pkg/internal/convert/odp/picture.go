@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
-	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
@@ -114,47 +113,6 @@ func stretchedSVG(doc *svg.Document, w, h float64) *layout.Picture {
 	}}
 }
 
-// cropped returns pic cut to fo:clip, "rect(top, right, bottom, left)"
-// (ODF 1.3, Part 3, 20.186; XSL 1.0, 7.21.1): the insets in the
-// picture's natural size; the picture keeps its frame's box and shows
-// the rest. pic itself for no clip or one that does not parse.
-func (r *reader) cropped(pic *layout.Picture, clip string) *layout.Picture {
-	inner, ok := strings.CutPrefix(strings.TrimSpace(clip), "rect(")
-	if !ok {
-		return pic
-	}
-	inner = strings.TrimSuffix(inner, ")")
-	parts := strings.FieldsFunc(inner, func(r rune) bool { return r == ',' || r == ' ' })
-	if len(parts) != 4 {
-		return pic
-	}
-	var in [4]float64
-	for i, p := range parts {
-		v, ok := odf.Length(p)
-		if !ok && p != "auto" {
-			return pic
-		}
-		in[i] = max(v, 0)
-	}
-	w := pic.Width - in[css.Left] - in[css.Right]
-	h := pic.Height - in[css.Top] - in[css.Bottom]
-	if w <= 0 || h <= 0 || in == [4]float64{} {
-		return pic
-	}
-	src := pic
-	return &layout.Picture{Width: w, Height: h, Vector: func(ctx context.Context, rect typeset.Rect) []typeset.Fragment {
-		sx, sy := rect.Width/w, rect.Height/h
-		full := typeset.Rect{X: rect.X - float64(in[css.Left]*sx), Y: rect.Y - float64(in[css.Top]*sy), Width: src.Width * sx, Height: src.Height * sy}
-		var content []typeset.Fragment
-		if src.Vector != nil {
-			content = src.Vector(ctx, full)
-		} else {
-			content = []typeset.Fragment{&typeset.Image{Rect: full, Source: src.Source}}
-		}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(rect)}, Content: content}}
-	}}
-}
-
 // object returns the chart a draw:object embeds (ODF 1.3, Part 3,
 // 10.4.6.2): the object directory its xlink:href names whose manifest
 // media type is a chart's, or the inline office:document of a flat
@@ -204,12 +162,7 @@ func translucent(pic *layout.Picture, op float64) *layout.Picture {
 	}
 	src := pic
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, Vector: func(ctx context.Context, rect typeset.Rect) []typeset.Fragment {
-		var content []typeset.Fragment
-		if src.Vector != nil {
-			content = src.Vector(ctx, rect)
-		} else {
-			content = []typeset.Fragment{&typeset.Image{Rect: rect, Source: src.Source}}
-		}
+		content := src.Paint(ctx, rect)
 		return []typeset.Fragment{&typeset.Group{Opacity: op, Content: content}}
 	}}
 }
