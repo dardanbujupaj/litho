@@ -61,6 +61,9 @@ var formatCodes = [...]string{
 	kTime: "hh:mm:ss AM/PM", kElapsed: "[hh]:mm:ss", kTimeFraction: "hh:mm:ss.00",
 }
 
+// digits are the ASCII digits.
+const digits = "0123456789"
+
 // detected is a field read as Calc's Standard column type reads it.
 type detected struct {
 	kind  kind
@@ -78,11 +81,16 @@ func detect(field string, year int) detected {
 	if s == "" {
 		return detected{}
 	}
-	switch strings.ToUpper(s) {
-	case "TRUE":
+	switch {
+	case strings.EqualFold(s, "TRUE"):
 		return detected{kind: kBool, value: 1}
-	case "FALSE":
+	case strings.EqualFold(s, "FALSE"):
 		return detected{kind: kBool, value: 0}
+	}
+	// A number, a date and a time all hold a digit: most text does not,
+	// and is told apart without the copies reading it would take.
+	if !strings.ContainsAny(s, digits) {
+		return detected{}
 	}
 	if d, ok := detectNumber(s); ok {
 		return d
@@ -131,19 +139,23 @@ func detectNumber(s string) (detected, bool) {
 	if v, ok := strings.CutSuffix(s, "-"); ok && !neg {
 		neg, s = true, v
 	}
-	mant, exp, hasExp := strings.Cut(strings.ToLower(s), "e")
+	mant, exp, hasExp := cutExponent(s)
 	if hasExp {
 		if k != kGeneral {
 			return detected{}, false
 		}
 		k = kScientific
 		e := strings.TrimPrefix(strings.TrimPrefix(exp, "+"), "-")
-		if e == "" || strings.Trim(e, "0123456789") != "" {
+		if e == "" || strings.Trim(e, digits) != "" {
 			return detected{}, false
 		}
 	}
 	intPart, frac, hasFrac := strings.Cut(mant, ".")
-	if hasFrac && strings.Trim(frac, "0123456789") != "" || intPart == "" && frac == "" {
+	if hasFrac && strings.Trim(frac, digits) != "" || intPart == "" && frac == "" {
+		return detected{}, false
+	}
+	// Text with a comma is refused before its groups are split.
+	if strings.Trim(intPart, digits+",") != "" {
 		return detected{}, false
 	}
 	if strings.Contains(intPart, ",") {
@@ -157,9 +169,6 @@ func detectNumber(s string) (detected, bool) {
 			}
 		}
 		intPart = strings.Join(groups, "")
-	}
-	if strings.Trim(intPart, "0123456789") != "" {
-		return detected{}, false
 	}
 	num := intPart + "." + frac
 	if intPart == "" {
@@ -283,10 +292,23 @@ func atoi(s string, n int) (int, bool) {
 	return v, true
 }
 
+// split3 cuts s at sep into the parts of a date or a time and returns how
+// many there are, 0 when there are more than three.
+func split3(s, sep string) (f [3]string, n int) {
+	for p := range strings.SplitSeq(s, sep) {
+		if n == len(f) {
+			return f, 0
+		}
+		f[n] = p
+		n++
+	}
+	return f, n
+}
+
 // isoDate reads "YYYY-M-D".
 func isoDate(s string, day *float64) bool {
-	f := strings.Split(s, "-")
-	if len(f) != 3 || len(f[0]) != 4 {
+	f, n := split3(s, "-")
+	if n != 3 || len(f[0]) != 4 {
 		return false
 	}
 	y, ok1 := atoi(f[0], 4)
@@ -314,8 +336,8 @@ func fullYear(y, digits int) int {
 
 // usDate reads "M/D/Y" or "M/D", the en-US order.
 func usDate(s string, year int, day *float64) bool {
-	f := strings.Split(s, "/")
-	if len(f) < 2 || len(f) > 3 {
+	f, n := split3(s, "/")
+	if n < 2 {
 		return false
 	}
 	m, ok1 := atoi(f[0], 2)
@@ -324,7 +346,7 @@ func usDate(s string, year int, day *float64) bool {
 		return false
 	}
 	y := year
-	if len(f) == 3 {
+	if n == 3 {
 		v, ok := atoi(f[2], 4)
 		if !ok || len(f[2]) == 3 {
 			return false
@@ -347,8 +369,8 @@ func detectTime(s string) (float64, kind, bool) {
 			break
 		}
 	}
-	f := strings.Split(s, ":")
-	if len(f) < 2 || len(f) > 3 {
+	f, n := split3(s, ":")
+	if n < 2 {
 		return 0, 0, false
 	}
 	h, ok1 := atoi(f[0], 4)
@@ -358,7 +380,7 @@ func detectTime(s string) (float64, kind, bool) {
 	}
 	sec := 0.0
 	frac := false
-	if len(f) == 3 {
+	if n == 3 {
 		whole, fr, hasFr := strings.Cut(f[2], ".")
 		sv, ok := atoi(whole, 2)
 		if !ok || len(whole) != 2 || sv > 59 {
@@ -366,9 +388,10 @@ func detectTime(s string) (float64, kind, bool) {
 		}
 		sec = float64(sv)
 		if hasFr {
-			if fr == "" || strings.Trim(fr, "0123456789") != "" || len(fr) > 9 {
+			if fr == "" || strings.Trim(fr, digits) != "" || len(fr) > 9 {
 				return 0, 0, false
 			}
+			// One to nine digits after "0." always parse.
 			v, _ := strconv.ParseFloat("0."+fr, 64)
 			sec += v
 			frac = true
