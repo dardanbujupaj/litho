@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
+	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -81,6 +82,38 @@ func UndrawnFormat(data []byte) string {
 	case imagefile.Unknown, imagefile.PNG, imagefile.JPEG, imagefile.GIF, imagefile.WebP, imagefile.BMP, imagefile.TIFF, imagefile.SVG:
 	}
 	return ""
+}
+
+// IsStarView reports whether data is a StarView metafile by its signature,
+// which litho does not draw. Package metafile draws the Windows metafiles,
+// EMF and WMF.
+func IsStarView(data []byte) bool {
+	return bytes.HasPrefix(data, []byte("VCLMTF"))
+}
+
+// ReducedPicture reads the picture data reduced into pic
+// ([imagefile.ReducedPicture]): one past the pixel cap, which tooLarge
+// reports, or else one the memory budget cannot hold decoded. It returns
+// pic, reported, or nil when the picture does not decode, reported, or when
+// stop says the error ends the conversion; done is false only for a picture
+// the budget cannot hold that cannot be read reduced, which the caller
+// decodes as before, so that the budget refuses it. report takes the
+// construct a warning is given once for, its code, its effect and its
+// message.
+func ReducedPicture(ctx context.Context, pic *layout.Picture, data []byte, tooLarge error, report func(construct string, code warn.Code, effect warn.Effect, msg string), stop func(error) bool) (_ *layout.Picture, done bool) {
+	src, note, err := imagefile.ReducedPicture(ctx, data, tooLarge != nil)
+	switch {
+	case err == nil:
+		pic.Source = src
+		report("picture-reduced", warn.LimitReached, warn.Approximated, note)
+		return pic, true
+	case stop(err):
+	case tooLarge == nil && errors.Is(err, imagefile.ErrUnreducible):
+		return nil, false
+	default:
+		report("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture does not decode: %v", err))
+	}
+	return nil, true
 }
 
 // IsPDF reports whether data is a PDF file by its header (ISO 32000-1,

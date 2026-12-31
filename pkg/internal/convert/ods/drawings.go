@@ -1,7 +1,6 @@
 package ods
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	imgcolor "image/color"
@@ -543,7 +542,7 @@ func (r *reader) decodePicture(img *odf.Element) *layout.Picture {
 		svg.Collect(r.ctx, mf, metafile.Label(data, img.A(odf.NSXLink, "href")))
 		return &layout.Picture{Width: max(mf.Width, minMetafileSide), Height: max(mf.Height, minMetafileSide), Vector: mf.Draw, Held: &mf.Held}
 	}
-	if vectorFormat(data) == "SVM" {
+	if odf.IsStarView(data) {
 		r.warn("picture-svm", warn.PictureFormatUnsupported, warn.Omitted, "SVM pictures are not drawn")
 		return nil
 	}
@@ -584,7 +583,7 @@ func (r *reader) decodePicture(img *odf.Element) *layout.Picture {
 		return nil
 	}
 	if tooLarge != nil {
-		pic, _ = r.reducedPicture(pic, data, tooLarge)
+		pic, _ = odf.ReducedPicture(r.ctx, pic, data, tooLarge, r.warn, r.stop)
 		return pic
 	}
 	if format == "jpeg" && (cfg.ColorModel == imgcolor.GrayModel || cfg.ColorModel == imgcolor.YCbCrModel || cfg.ColorModel == imgcolor.CMYKModel) {
@@ -614,7 +613,7 @@ func (r *reader) decodePicture(img *odf.Element) *layout.Picture {
 		}
 	}
 	if !imagefile.DecodeFits(r.ctx, data, cfg) {
-		if pic, done := r.reducedPicture(pic, data, nil); done {
+		if pic, done := odf.ReducedPicture(r.ctx, pic, data, nil, r.warn, r.stop); done {
 			return pic
 		}
 	}
@@ -649,16 +648,6 @@ const (
 // minMetafileSide is the smallest side a metafile picture takes, in
 // points: the layout refuses a picture without a positive size.
 const minMetafileSide = 1e-3
-
-// vectorFormat names the StarView metafile, which is not drawn: "SVM", ""
-// for anything else. The Windows metafiles, EMF and WMF, are drawn by
-// package metafile.
-func vectorFormat(d []byte) string {
-	if bytes.HasPrefix(d, []byte("VCLMTF")) {
-		return "SVM"
-	}
-	return ""
-}
 
 // ref is a cell address, 0-based.
 type ref struct {
@@ -793,28 +782,4 @@ func splitRanges(v string) []string {
 // marks it as carrying no meaning ([odf.Decorative]).
 func (r *reader) decorative(el *odf.Element) bool {
 	return odf.Decorative(r.styles.Resolve(odf.ScopeContent, odf.FamilyGraphic, el.A(odf.NSDraw, "style-name"), odf.GraphicProps))
-}
-
-// reducedPicture reads the picture data reduced into pic
-// (imagefile.ReducedPicture): one past the pixel cap, which tooLarge
-// reports, or else one the memory budget cannot hold decoded. It returns
-// pic with a warning, or nil when the picture does not decode, with a
-// warning, or stops the conversion, as one past the pixel cap that cannot be
-// read reduced does; done is false only for a picture the budget
-// cannot hold that cannot be read reduced, which the caller decodes as
-// before, so that the budget refuses it.
-func (r *reader) reducedPicture(pic *layout.Picture, data []byte, tooLarge error) (_ *layout.Picture, done bool) {
-	src, note, err := imagefile.ReducedPicture(r.ctx, data, tooLarge != nil)
-	switch {
-	case err == nil:
-		pic.Source = src
-		r.warn("picture-reduced", warn.LimitReached, warn.Approximated, note)
-		return pic, true
-	case r.stop(err):
-	case tooLarge == nil && errors.Is(err, imagefile.ErrUnreducible):
-		return nil, false
-	default:
-		r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture does not decode: %v", err))
-	}
-	return nil, true
 }

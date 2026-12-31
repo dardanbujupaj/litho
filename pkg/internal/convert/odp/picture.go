@@ -1,7 +1,6 @@
 package odp
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -103,8 +102,8 @@ func (r *reader) decodePicture(el *odf.Element) *layout.Picture {
 		svg.Collect(r.ctx, mf, metafile.Label(data, el.A(odf.NSXLink, "href")))
 		return &layout.Picture{Width: max(mf.Width, minMetafileSide), Height: max(mf.Height, minMetafileSide), Vector: mf.Draw, Held: &mf.Held}
 	}
-	if name := vectorFormat(data); name != "" {
-		r.warn("picture-"+strings.ToLower(name), warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("%s pictures are not drawn", name))
+	if odf.IsStarView(data) {
+		r.warn("picture-svm", warn.PictureFormatUnsupported, warn.Omitted, "SVM pictures are not drawn")
 		return nil
 	}
 	if imagefile.Sniff(data) == imagefile.SVG {
@@ -151,7 +150,7 @@ func (r *reader) decodePicture(el *odf.Element) *layout.Picture {
 		return nil
 	}
 	if tooLarge != nil {
-		pic, _ = r.reducedPicture(pic, data, tooLarge)
+		pic, _ = odf.ReducedPicture(r.ctx, pic, data, tooLarge, r.warn, r.stop)
 		return pic
 	}
 	if format == "jpeg" && (cfg.ColorModel == imgcolor.GrayModel || cfg.ColorModel == imgcolor.YCbCrModel || cfg.ColorModel == imgcolor.CMYKModel) {
@@ -181,7 +180,7 @@ func (r *reader) decodePicture(el *odf.Element) *layout.Picture {
 		}
 	}
 	if !imagefile.DecodeFits(r.ctx, data, cfg) {
-		if pic, done := r.reducedPicture(pic, data, nil); done {
+		if pic, done := odf.ReducedPicture(r.ctx, pic, data, nil, r.warn, r.stop); done {
 			return pic
 		}
 	}
@@ -227,16 +226,6 @@ func stretchedSVG(doc *svg.Document, w, h float64) *layout.Picture {
 // minMetafileSide is the smallest side a metafile picture takes, in
 // points: the layout refuses a picture without a positive size.
 const minMetafileSide = 1e-3
-
-// vectorFormat names the StarView metafile, which is not drawn: "SVM", ""
-// for anything else. The Windows metafiles, EMF and WMF, are drawn by
-// package metafile.
-func vectorFormat(d []byte) string {
-	if bytes.HasPrefix(d, []byte("VCLMTF")) {
-		return "SVM"
-	}
-	return ""
-}
 
 // cropped returns pic cut to fo:clip, "rect(top, right, bottom, left)"
 // (ODF 1.3, Part 3, 20.186; XSL 1.0, 7.21.1): the insets in the
@@ -336,28 +325,4 @@ func translucent(pic *layout.Picture, op float64) *layout.Picture {
 		}
 		return []typeset.Fragment{&typeset.Group{Opacity: op, Content: content}}
 	}}
-}
-
-// reducedPicture reads the picture data reduced into pic
-// (imagefile.ReducedPicture): one past the pixel cap, which tooLarge
-// reports, or else one the memory budget cannot hold decoded. It returns
-// pic with a warning, or nil when the picture does not decode, with a
-// warning, or stops the conversion, as one past the pixel cap that cannot be
-// read reduced does; done is false only for a picture the budget
-// cannot hold that cannot be read reduced, which the caller decodes as
-// before, so that the budget refuses it.
-func (r *reader) reducedPicture(pic *layout.Picture, data []byte, tooLarge error) (_ *layout.Picture, done bool) {
-	src, note, err := imagefile.ReducedPicture(r.ctx, data, tooLarge != nil)
-	switch {
-	case err == nil:
-		pic.Source = src
-		r.warn("picture-reduced", warn.LimitReached, warn.Approximated, note)
-		return pic, true
-	case r.stop(err):
-	case tooLarge == nil && errors.Is(err, imagefile.ErrUnreducible):
-		return nil, false
-	default:
-		r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture does not decode: %v", err))
-	}
-	return nil, true
 }

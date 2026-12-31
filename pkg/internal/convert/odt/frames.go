@@ -1,11 +1,9 @@
 package odt
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"image/color"
 	"math"
@@ -151,8 +149,8 @@ func (b *builder) decodePicture(href string, bin *odf.Element) *layout.Picture {
 		svg.Collect(b.ctx, mf, metafile.Label(data, href))
 		return &layout.Picture{Width: max(mf.Width, minMetafileSide), Height: max(mf.Height, minMetafileSide), Vector: mf.Draw, Held: &mf.Held}
 	}
-	if name := vectorFormat(data); name != "" {
-		b.warn("picture-"+strings.ToLower(name), warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("%s pictures are not drawn", name))
+	if odf.IsStarView(data) {
+		b.warn("picture-svm", warn.PictureFormatUnsupported, warn.Omitted, "SVM pictures are not drawn")
 		return nil
 	}
 	if imagefile.Sniff(data) == imagefile.SVG {
@@ -193,7 +191,7 @@ func (b *builder) decodePicture(href string, bin *odf.Element) *layout.Picture {
 		return nil
 	}
 	if tooLarge != nil {
-		pic, _ = b.reducedPicture(pic, data, tooLarge)
+		pic, _ = odf.ReducedPicture(b.ctx, pic, data, tooLarge, b.warn, b.stop)
 		return pic
 	}
 	if format == "jpeg" && dctModel(cfg.ColorModel) {
@@ -223,7 +221,7 @@ func (b *builder) decodePicture(href string, bin *odf.Element) *layout.Picture {
 		}
 	}
 	if !imagefile.DecodeFits(b.ctx, data, cfg) {
-		if pic, done := b.reducedPicture(pic, data, nil); done {
+		if pic, done := odf.ReducedPicture(b.ctx, pic, data, nil, b.warn, b.stop); done {
 			return pic
 		}
 	}
@@ -255,16 +253,6 @@ func dctModel(m color.Model) bool {
 // minMetafileSide is the smallest side a metafile picture takes, in
 // points: the layout refuses a picture without a positive size.
 const minMetafileSide = 1e-3
-
-// vectorFormat names the StarView metafile, which is not drawn: "SVM", ""
-// for anything else. The Windows metafiles, EMF and WMF, are drawn by
-// package metafile.
-func vectorFormat(d []byte) string {
-	if bytes.HasPrefix(d, []byte("VCLMTF")) {
-		return "SVM"
-	}
-	return ""
-}
 
 // frameGeom is a frame's size, offsets and anchoring as its attributes
 // and graphic style give them (ODF 1.3, Part 3, 10.4 and 20.296 to 20.300).
@@ -2511,27 +2499,4 @@ func (b *builder) shapeNode(c *odf.Element, pic *layout.Picture) *layout.Node {
 		b.warn("shape-transform", warn.ContentUnsupported, warn.Approximated, "a shape's draw:transform is not applied")
 	}
 	return b.node(&layout.Node{Kind: layout.Replaced, Style: st, Picture: pic, Role: "Figure"})
-}
-
-// reducedPicture reads the picture data reduced into pic
-// (imagefile.ReducedPicture): one past the pixel cap, which tooLarge
-// reports, or else one the memory budget cannot hold decoded. It returns
-// pic with a warning, or nil when the picture is left out with a warning
-// or stops the conversion; done is false only for a picture the budget
-// cannot hold that cannot be read reduced, which the caller decodes as
-// before, so that the budget refuses it.
-func (b *builder) reducedPicture(pic *layout.Picture, data []byte, tooLarge error) (_ *layout.Picture, done bool) {
-	src, note, err := imagefile.ReducedPicture(b.ctx, data, tooLarge != nil)
-	switch {
-	case err == nil:
-		pic.Source = src
-		b.warn("picture-reduced", warn.LimitReached, warn.Approximated, note)
-		return pic, true
-	case b.stop(err):
-	case tooLarge == nil && errors.Is(err, imagefile.ErrUnreducible):
-		return nil, false
-	default:
-		b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture does not decode: %v", err))
-	}
-	return nil, true
 }
