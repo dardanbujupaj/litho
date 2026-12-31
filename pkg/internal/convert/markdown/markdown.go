@@ -287,6 +287,17 @@ func (r *rendered) warnings() []typeset.Warning {
 	}}
 }
 
+// newParser returns gomarkdown's parser with the extensions the package
+// documentation lists: its common ones, ordered lists that keep their first
+// number, and no math inside a line. Nothing draws the math, and two prices
+// in one sentence read as one formula. Math between $$ is kept: that rule is
+// a block's, and it keeps the backslashes and the line breaks of its source.
+func newParser() *parser.Parser {
+	p := parser.NewWithExtensions(parser.CommonExtensions | parser.OrderedListStart)
+	p.RegisterInline('$', nil)
+	return p
+}
+
 // render returns the HTML the Markdown src renders to, the renderer's
 // output at its defaults, and the text of its first heading. It charges
 // the conversion's budget what the parser copies of deeply nested content
@@ -300,7 +311,7 @@ func render(ctx context.Context, src []byte) (rendered, error) {
 		return rendered{}, err
 	}
 	var out rendered
-	p := parser.New()
+	p := newParser()
 	p.Opts.ParserHook = out.cut.block
 	doc := md.Parse(src, p)
 	mem.Release(copies)
@@ -319,7 +330,7 @@ func render(ctx context.Context, src []byte) (rendered, error) {
 		return rendered{}, err
 	}
 	defer mem.Release(nodes * astNodeCost)
-	// The renderer markdown.ToHTML(src, nil, nil) builds.
+	// The renderer markdown.ToHTML(src, p, nil) builds.
 	opts := mdhtml.RendererOptions{Flags: mdhtml.CommonFlags}
 	if root, ok := doc.(*ast.Document); ok && root.CommonMark {
 		opts.Flags = mdhtml.UseXHTML
