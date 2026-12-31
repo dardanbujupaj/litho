@@ -228,12 +228,14 @@ func (o *glyphOmitter) misranked(i int) bool {
 
 // glyphDrawing is what the drawings of one [textScene.judgeOwnInk] share: the
 // places of the scene's glyphs, the count of glyphs the drawing of the whole
-// page showed at each, the decoded resources, and the pixel budget.
+// page showed at each, the decoded resources, the pixel budget, and the work of
+// the drawings so far.
 type glyphDrawing struct {
 	places *glyphPlaces
 	drawn  []int
 	shared *page.Shared
 	budget int64
+	spent  *int64
 }
 
 // showsOwnInk reports, parallel to runs, whether each run of pg's glyphs
@@ -276,7 +278,8 @@ func (s *textScene) showsOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 // there ([glyphPlaces]), so another glyph drawn at its origin, the dark
 // shape under a white sign or a visible word over a hidden copy, stays in.
 // region frames the drawing as [textScene.frame] frames it. It
-// fails when the page cannot be drawn.
+// fails when the page cannot be drawn, or when its drawings together take more
+// work than one render may ([page.Options.Spent]).
 func (s *textScene) judgeOwnInk(ctx context.Context, r *Reader, pg *document.Page, region [4]float64, runs [][]int, o ownInkOptions) ([]inkVerdict, error) {
 	verdicts := make([]inkVerdict, len(runs))
 	judged := make([]bool, len(s.elements))
@@ -308,10 +311,10 @@ func (s *textScene) judgeOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 	if err != nil {
 		return nil, err
 	}
-	shared := page.NewShared(budget)
+	shared, spent := page.NewShared(budget), new(int64)
 	places := s.places()
 	drawn := make([]int, len(places.members))
-	if s.with, err = s.render(ctx, r, pg, box, page.Options{Omit: o.omit, Within: within, Shared: shared, OmitGlyph: places.counter(drawn)}); err != nil {
+	if s.with, err = s.render(ctx, r, pg, box, page.Options{Omit: o.omit, Within: within, Shared: shared, Spent: spent, OmitGlyph: places.counter(drawn)}); err != nil {
 		return nil, fmt.Errorf("drawing the page: %w", err)
 	}
 	if b := s.with.Bounds(); b.Dx() != s.geo.Width || b.Dy() != s.geo.Height {
@@ -322,7 +325,7 @@ func (s *textScene) judgeOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 	hits := make([]bool, len(s.elements))
 	omitter := newGlyphOmitter(places, drawn, all, hits)
 	without, err := s.render(ctx, r, pg, box, page.Options{
-		Omit: o.omit, Within: within, Shared: shared, OmitGlyphClip: o.omitClip,
+		Omit: o.omit, Within: within, Shared: shared, Spent: spent, OmitGlyphClip: o.omitClip,
 		OmitGlyph: omitter.omitGlyph,
 	})
 	if err != nil {
@@ -358,7 +361,7 @@ func (s *textScene) judgeOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 		verdicts[k] = inkUnjudged
 	}
 	for _, group := range groups {
-		if err := s.groupDrawing(ctx, r, pg, box, runs, group, o, glyphDrawing{places, drawn, shared, budget}, verdicts); err != nil {
+		if err := s.groupDrawing(ctx, r, pg, box, runs, group, o, glyphDrawing{places, drawn, shared, budget, spent}, verdicts); err != nil {
 			return nil, err
 		}
 	}
@@ -524,7 +527,7 @@ func (s *textScene) groupDrawing(ctx context.Context, r *Reader, pg *document.Pa
 	}
 	omitter := newGlyphOmitter(d.places, d.drawn, inked, nil)
 	without, err := s.render(ctx, r, pg, box, page.Options{
-		Omit: o.omit, Within: within, Shared: d.shared, OmitGlyphClip: o.omitClip,
+		Omit: o.omit, Within: within, Shared: d.shared, Spent: d.spent, OmitGlyphClip: o.omitClip,
 		OmitGlyph: omitter.omitGlyph,
 	})
 	if err != nil {

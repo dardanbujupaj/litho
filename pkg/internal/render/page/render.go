@@ -247,6 +247,12 @@ type Options struct {
 	// clip, kept out. A caller judging whether a clipping glyph shows, by
 	// what its clip lets through, draws the page with and without it.
 	OmitGlyphClip bool
+	// Spent, when not nil, counts the work of the render with that of the
+	// renders given it before, which together may take what one does
+	// ([maxRenderOperators]): a caller that draws a page many times over to
+	// answer one question then costs no more than drawing it. Not safe for
+	// renders at the same time.
+	Spent *int64
 	// SolidPlaceholders fills the whole box of each glyph drawn as a
 	// placeholder ([PlaceholderGlyph]) rather than its hollow frame: the
 	// area a reader holding the font's program may ink, which a caller
@@ -496,6 +502,10 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 	m := graphics.NewMachine([4]float64{})
 	m.Doc = doc
 	spent := newWork(cmp.Or(opts.operators, maxRenderOperators), budget)
+	if opts.Spent != nil {
+		spent.spent = *opts.Spent
+		defer func() { *opts.Spent = spent.spent }()
+	}
 	r := &renderer{
 		ctx:         ctx,
 		doc:         doc,

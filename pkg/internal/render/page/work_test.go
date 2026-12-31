@@ -231,6 +231,24 @@ func TestWorkEndsWithinAString(t *testing.T) {
 	}
 }
 
+// TestRendersOfOneCountShareTheirWork ends the render that takes the work counted
+// with it ([Options.Spent]) past what one may, and none of those before it.
+func TestRendersOfOneCountShareTheirWork(t *testing.T) {
+	t.Parallel()
+	doc, pg := open(t, fixture{
+		page:    "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
+		content: "BT /F 1 Tf (" + strings.Repeat(" ", 1000) + ") Tj",
+		objs:    []string{"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+	}.bytes(), models.Limits{})
+	var spent int64
+	for n := range 4 {
+		_, _, err := Render(context.Background(), doc, pg, Options{DPI: 72, operators: 3500, Spent: &spent})
+		if past := n == 3; past != errors.Is(err, ErrTooMuchWork) {
+			t.Errorf("render %d of 1000 glyphs within 3500 operators in all: %v", n+1, err)
+		}
+	}
+}
+
 // TestWorkFollowsThePixelBudget checks that a caller that raises the render pixel
 // budget raises the work with it, and that one that lowers it keeps the default.
 func TestWorkFollowsThePixelBudget(t *testing.T) {
