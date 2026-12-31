@@ -64,7 +64,7 @@ func unbroken(ctx context.Context, root *layout.Node, first string) error {
 			c, ok := done[st]
 			if !ok || c.Page != name {
 				cp := *st
-				cp.BreakBefore, cp.BreakAfter = unpaged(cp.BreakBefore), unpaged(cp.BreakAfter)
+				cp.BreakBefore, cp.BreakAfter = layout.Unpaged(cp.BreakBefore), layout.Unpaged(cp.BreakAfter)
 				if cp.BreakInside == css.InsideAvoidPage {
 					cp.BreakInside = css.InsideAuto
 				}
@@ -90,20 +90,8 @@ func unbroken(ctx context.Context, root *layout.Node, first string) error {
 // paged reports a style that names something [unbroken] undoes, name being
 // the page name it takes.
 func paged(st *css.Style, name string) bool {
-	return unpaged(st.BreakBefore) != st.BreakBefore || unpaged(st.BreakAfter) != st.BreakAfter ||
+	return layout.Unpaged(st.BreakBefore) != st.BreakBefore || layout.Unpaged(st.BreakAfter) != st.BreakAfter ||
 		st.BreakInside == css.InsideAvoidPage || st.Page != name
-}
-
-// unpaged returns the break value b takes on a page nothing ends: auto for
-// a forced or avoided page break, b otherwise.
-func unpaged(b css.Break) css.Break {
-	switch b {
-	case css.Page, css.LeftPage, css.RightPage, css.BreakAvoidPage:
-		return css.BreakAuto
-	case css.BreakAuto, css.BreakAvoid, css.Column, css.BreakAvoidColumn:
-		return b
-	}
-	return b
 }
 
 // verticalRoot reports a document whose principal writing mode is

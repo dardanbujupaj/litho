@@ -39,7 +39,7 @@ func OnePage(ctx context.Context, root *Node) error {
 			c, ok := done[st]
 			if !ok {
 				cp := *st
-				cp.BreakBefore, cp.BreakAfter = unpaged(cp.BreakBefore), unpaged(cp.BreakAfter)
+				cp.BreakBefore, cp.BreakAfter = Unpaged(cp.BreakBefore), Unpaged(cp.BreakAfter)
 				if cp.BreakInside == css.InsideAvoidPage {
 					cp.BreakInside = css.InsideAuto
 				}
@@ -66,13 +66,13 @@ func OnePage(ctx context.Context, root *Node) error {
 
 // paged reports a style that names something [OnePage] undoes.
 func paged(st *css.Style) bool {
-	return unpaged(st.BreakBefore) != st.BreakBefore || unpaged(st.BreakAfter) != st.BreakAfter ||
+	return Unpaged(st.BreakBefore) != st.BreakBefore || Unpaged(st.BreakAfter) != st.BreakAfter ||
 		st.BreakInside == css.InsideAvoidPage || st.Page != "" || st.Columns.Fill == css.FillAuto || st.AnchorPage != 0
 }
 
-// unpaged returns the break value b takes on a page nothing ends: auto for
+// Unpaged returns the break value b takes on a page nothing ends: auto for
 // a forced or avoided page break, b for a column break or auto.
-func unpaged(b css.Break) css.Break {
+func Unpaged(b css.Break) css.Break {
 	switch b {
 	case css.Page, css.LeftPage, css.RightPage, css.BreakAvoidPage:
 		return css.BreakAuto
