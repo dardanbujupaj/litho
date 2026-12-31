@@ -276,8 +276,7 @@ func (s *textScene) showsOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 // there ([glyphPlaces]), so another glyph drawn at its origin, the dark
 // shape under a white sign or a visible word over a hidden copy, stays in.
 // region frames the drawing as [textScene.frame] frames it. It
-// fails when the page cannot be drawn, or when the runs' glyph boxes pass
-// [maxSceneCoverWork].
+// fails when the page cannot be drawn.
 func (s *textScene) judgeOwnInk(ctx context.Context, r *Reader, pg *document.Page, region [4]float64, runs [][]int, o ownInkOptions) ([]inkVerdict, error) {
 	verdicts := make([]inkVerdict, len(runs))
 	judged := make([]bool, len(s.elements))
@@ -300,11 +299,12 @@ func (s *textScene) judgeOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 	if err != nil {
 		return nil, err
 	}
-	if err := s.countCover(ctx, func(i int) bool { return judged[i] }); err != nil {
-		return nil, err
+	s.rects = make([]image.Rectangle, len(s.elements))
+	for _, i := range all {
+		s.rects[i] = s.pixelRect(s.elements[i].InkBox)
 	}
 	budget := limits.WithDefaults(r.doc.Limits()).MaxRenderPixels
-	within, err := s.inkMask(all, budget)
+	within, err := s.inkMask(ctx, all, budget)
 	if err != nil {
 		return nil, err
 	}
@@ -331,19 +331,24 @@ func (s *textScene) judgeOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 	if without.Bounds() != s.with.Bounds() {
 		return nil, fmt.Errorf("drawings of %v and %v", s.with.Bounds(), without.Bounds())
 	}
-	var pending []int
+	var compared []int
 	for k, run := range runs {
 		if !slices.ContainsFunc(run, func(i int) bool { return hits[i] }) || slices.ContainsFunc(run, omitter.misranked) {
 			verdicts[k] = inkUnjudged
 			continue
 		}
-		alone, shared2 := s.ownChange(run, without, o.underRun(k))
-		switch {
-		case alone:
-			verdicts[k] = inkSeen
-		case shared2:
-			pending = append(pending, k)
-		}
+		compared = append(compared, k)
+	}
+	if err := s.markSeen(ctx, all, runs, compared, without, o.under, verdicts); err != nil {
+		return nil, err
+	}
+	// A run left whose boxes hold a pixel that changed shares it with others.
+	pending := slices.DeleteFunc(compared, func(k int) bool { return verdicts[k] == inkSeen })
+	if len(pending) > 0 {
+		changed := s.changesOf(without)
+		pending = slices.DeleteFunc(pending, func(k int) bool {
+			return !slices.ContainsFunc(runs[k], func(i int) bool { return changed.in(s.rects[i]) })
+		})
 	}
 	groups, left, err := s.groupRuns(ctx, runs, pending)
 	if err != nil {
@@ -360,108 +365,88 @@ func (s *textScene) judgeOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 	return verdicts, nil
 }
 
-// maxOwnBoxShare is how many times the pixels of its glyph boxes the box
-// holding a run may count for [textScene.ownPixels] to go through that box. Not
-// spec-mandated. Two glyphs of a turned line can lie at two corners of the
-// page, and a page can show thousands of such runs: past this share the pixels
-// of the glyph boxes alone are gone through and put in order, which costs more
-// for each of them.
-const maxOwnBoxShare = 16
-
-// ownPixels calls visit with each pixel run's glyph boxes hold, at its place in
-// the raster read row by row and in that order, and how many of them hold it,
-// until visit returns false.
-func (s *textScene) ownPixels(run []int, visit func(at int, boxes uint32) bool) {
-	var box image.Rectangle
-	var area int64
-	for _, i := range run {
-		r := s.rects[i]
-		box = box.Union(r)
-		area += int64(r.Dx()) * int64(r.Dy())
+// markSeen marks seen, in verdicts, each run which names whose removal changes
+// a pixel its glyph boxes hold and those of no other glyph of judged do:
+// without is the page drawn without the glyphs of judged, those of every run
+// among them. under, when not nil, is told the colours at each such pixel, row
+// by row.
+func (s *textScene) markSeen(ctx context.Context, judged []int, runs [][]int, which []int, without *image.NRGBA, under func(k int, with, without []byte), verdicts []inkVerdict) error {
+	rects := make([]image.Rectangle, len(judged))
+	for n, i := range judged {
+		rects[n] = s.rects[i]
 	}
-	w, size := s.geo.Width, box.Dx()*box.Dy() // fits int: box within the raster; w*h <= MaxRenderPixels, inkMask's NewMask
-	if int64(size)/maxOwnBoxShare > area {
-		s.ownPlaces(run, visit)
-		return
+	owners := make([]int, len(judged))
+	at := make([]int, len(s.elements)) // where each glyph is in judged, from 1
+	for n, i := range judged {
+		at[i] = n + 1
 	}
-	s.own = slices.Grow(s.own[:0], size)[:size]
-	clear(s.own)
-	for _, i := range run {
-		r := s.rects[i].Sub(box.Min)
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			row := s.own[y*box.Dx()+r.Min.X : y*box.Dx()+r.Max.X]
-			for x := range row {
-				row[x]++
+	// Runs that share a glyph both own it, so each takes a turn.
+	for len(which) > 0 {
+		for n := range owners {
+			owners[n] = len(runs) // no run of this turn
+		}
+		var later []int
+		for _, k := range which {
+			if slices.ContainsFunc(runs[k], func(i int) bool { return at[i] > 0 && owners[at[i]-1] < len(runs) }) {
+				later = append(later, k)
+				continue
+			}
+			for _, i := range runs[k] {
+				if at[i] > 0 {
+					owners[at[i]-1] = k
+				}
 			}
 		}
-	}
-	for y := range box.Dy() {
-		at := (box.Min.Y+y)*w + box.Min.X
-		for x, n := range s.own[y*box.Dx() : (y+1)*box.Dx()] {
-			if n != 0 && !visit(at+x, n) {
+		err := sweepBoxes(ctx, rects, owners, func(y, left, right, k int) {
+			if k < 0 || k == len(runs) || under == nil && verdicts[k] == inkSeen {
 				return
 			}
-		}
-	}
-}
-
-// ownPlaces is [textScene.ownPixels] for a run whose glyph boxes hold little of
-// the box holding them.
-func (s *textScene) ownPlaces(run []int, visit func(at int, boxes uint32) bool) {
-	var places []int
-	for _, i := range run {
-		r := s.rects[i]
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			for x := r.Min.X; x < r.Max.X; x++ {
-				places = append(places, y*s.geo.Width+x)
+			for p := 4 * (y*s.geo.Width + left); p < 4*(y*s.geo.Width+right); p += 4 { // fits int: a pixel of the raster drawn
+				if a, b := s.with.Pix[p:p+3:p+3], without.Pix[p:p+3:p+3]; inkChanged(a, b) {
+					verdicts[k] = inkSeen
+					if under != nil {
+						under(k, a, b)
+					}
+				}
 			}
+		})
+		if err != nil {
+			return err
 		}
+		which = later
 	}
-	slices.Sort(places)
-	var boxes uint32
-	for k, at := range places {
-		boxes++
-		if k+1 < len(places) && places[k+1] == at {
-			continue
-		}
-		if boxes != 0 && !visit(at, boxes) {
-			return
-		}
-		boxes = 0
-	}
+	return nil
 }
 
-// ownChange compares the page drawn whole with without over the pixels of
-// run's glyph boxes: alone reports a changed pixel no other glyph box counted
-// holds, shared one other boxes hold too. under, when not nil, is told the
-// colours the page drawn whole and without show at each changed pixel of the
-// first kind, and the comparison then visits them all.
-func (s *textScene) ownChange(run []int, without *image.NRGBA, under func(with, without []byte)) (alone, shared bool) {
-	s.ownPixels(run, func(at int, boxes uint32) bool {
-		a, b := s.with.Pix[4*at:4*at+3:4*at+3], without.Pix[4*at:4*at+3:4*at+3]
-		if !inkChanged(a, b) {
-			return true
-		}
-		shared = true
-		if s.cover[at] != boxes {
-			return true
-		}
-		alone = true
-		if under == nil {
-			return false
-		}
-		under(a, b)
-		return true
-	})
-	return alone, shared
+// changes counts the pixels of a page that differ between two drawings of it.
+type changes struct {
+	width int
+	// before holds, for each corner of the pixels, how many of those above it
+	// and to its left differ.
+	before []uint32
 }
 
-// underRun returns [ownInkOptions.under] for run k, nil when o sets none.
-func (o ownInkOptions) underRun(k int) func(with, without []byte) {
-	if o.under == nil {
-		return nil
+// changesOf compares the page drawn whole with without.
+func (s *textScene) changesOf(without *image.NRGBA) changes {
+	w, h := s.geo.Width, s.geo.Height
+	c := changes{width: w + 1, before: make([]uint32, (w+1)*(h+1))} // fits int: about w*h <= MaxRenderPixels, inkMask's NewMask
+	for y := range h {
+		var row uint32
+		for x := range w {
+			p := 4 * (y*w + x)
+			if inkChanged(s.with.Pix[p:p+3:p+3], without.Pix[p:p+3:p+3]) {
+				row++
+			}
+			c.before[(y+1)*c.width+x+1] = c.before[y*c.width+x+1] + row
+		}
 	}
-	return func(with, without []byte) { o.under(k, with, without) }
+	return c
+}
+
+// in reports a pixel of r that differs.
+func (c changes) in(r image.Rectangle) bool {
+	top, bottom := c.before[r.Min.Y*c.width:], c.before[r.Max.Y*c.width:] // fits int: corners of the raster drawn
+	return bottom[r.Max.X]-bottom[r.Min.X] != top[r.Max.X]-top[r.Min.X]
 }
 
 // groupRuns parts the runs pending names into groups no two runs of which
@@ -527,7 +512,7 @@ func (s *textScene) groupDrawing(ctx context.Context, r *Reader, pg *document.Pa
 	for _, k := range group {
 		idx = append(idx, runs[k]...)
 	}
-	within, err := s.inkMask(idx, d.budget)
+	within, err := s.inkMask(ctx, idx, d.budget)
 	if err != nil {
 		return err
 	}
@@ -548,54 +533,33 @@ func (s *textScene) groupDrawing(ctx context.Context, r *Reader, pg *document.Pa
 	if without.Bounds() != s.with.Bounds() {
 		return fmt.Errorf("drawings of %v and %v", s.with.Bounds(), without.Bounds())
 	}
+	var compared []int
 	for _, k := range group {
 		if slices.ContainsFunc(runs[k], omitter.misranked) {
 			verdicts[k] = inkUnjudged
 			continue
 		}
-		if s.ownDiffers(runs[k], without, o.underRun(k)) {
-			verdicts[k] = inkSeen
-		}
+		compared = append(compared, k)
 	}
-	return nil
-}
-
-// ownDiffers reports whether without differs from the page drawn whole at a
-// pixel of run's glyph boxes. under, when not nil, is told the colours the
-// page drawn whole and without show at each pixel that differs, and the
-// comparison then visits them all.
-func (s *textScene) ownDiffers(run []int, without *image.NRGBA, under func(with, without []byte)) bool {
-	seen := false
-	s.ownPixels(run, func(at int, _ uint32) bool {
-		a, b := s.with.Pix[4*at:4*at+3:4*at+3], without.Pix[4*at:4*at+3:4*at+3]
-		if !inkChanged(a, b) {
-			return true
-		}
-		seen = true
-		if under == nil {
-			return false
-		}
-		under(a, b)
-		return true
-	})
-	return seen
+	return s.markSeen(ctx, inked, runs, compared, without, o.under, verdicts)
 }
 
 // inkMask marks the pixels of the glyph boxes of the glyphs idx names, for
 // [page.Options.Within].
-func (s *textScene) inkMask(idx []int, budget int64) (*surface.Mask, error) {
+func (s *textScene) inkMask(ctx context.Context, idx []int, budget int64) (*surface.Mask, error) {
 	m, err := surface.NewMask(s.geo.Width, s.geo.Height, budget)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", page.ErrTooLarge, err)
 	}
-	for _, i := range idx {
-		r := s.rects[i]
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			row := m.A[y*m.Width : (y+1)*m.Width]
-			for x := r.Min.X; x < r.Max.X; x++ {
-				row[x] = 1
-			}
-		}
+	rects := make([]image.Rectangle, len(idx))
+	for n, i := range idx {
+		rects[n] = s.rects[i]
 	}
-	return m, nil
+	err = sweepBoxes(ctx, rects, make([]int, len(idx)), func(y, left, right, _ int) {
+		row := m.A[y*m.Width+left : y*m.Width+right] // fits int: a row of the mask made
+		for x := range row {
+			row[x] = 1
+		}
+	})
+	return m, err
 }

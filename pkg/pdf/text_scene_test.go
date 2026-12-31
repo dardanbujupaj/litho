@@ -103,46 +103,6 @@ func TestPaintedUnderEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// TestOwnPixelsAreThoseOfTheGlyphBoxes goes through the pixels of runs whose
-// glyph boxes lie close together and of others whose boxes lie far apart, and
-// expects each pixel once, in the order of the raster, with its count.
-func TestOwnPixelsAreThoseOfTheGlyphBoxes(t *testing.T) {
-	t.Parallel()
-	r := rand.New(rand.NewPCG(6, 6))
-	const w, h = 90, 70
-	for range 200 {
-		s := &textScene{}
-		s.geo.Width, s.geo.Height = w, h
-		spread := []int{4, w - 8}[r.IntN(2)]
-		counts := make([]uint32, w*h)
-		var run []int
-		for i := range 1 + r.IntN(6) {
-			x, y := r.IntN(spread), r.IntN(min(spread, h-8))
-			rect := image.Rect(x, y, x+r.IntN(8), y+r.IntN(8))
-			if rect.Empty() {
-				rect = image.Rectangle{}
-			}
-			s.rects, run = append(s.rects, rect), append(run, i)
-			for y := rect.Min.Y; y < rect.Max.Y; y++ {
-				for x := rect.Min.X; x < rect.Max.X; x++ {
-					counts[y*w+x]++
-				}
-			}
-		}
-		last := -1
-		s.ownPixels(run, func(at int, boxes uint32) bool {
-			if at <= last || boxes == 0 || counts[at] != boxes {
-				t.Fatalf("pixel %d after %d is held by %d boxes, want %d: %v", at, last, boxes, counts[at], s.rects)
-			}
-			last, counts[at] = at, 0
-			return true
-		})
-		if at := slices.IndexFunc(counts, func(n uint32) bool { return n != 0 }); at >= 0 {
-			t.Fatalf("pixel %d is left out: %v", at, s.rects)
-		}
-	}
-}
-
 // randomRects adds to s, a scene of a raster of w by h, runs of glyphs whose
 // boxes are small and lie close together or anywhere, some of them empty.
 func randomRects(r *rand.Rand, s *textScene, w, h, count int) [][]int {
@@ -218,6 +178,92 @@ func TestGroupedRunsHoldNoPixelTogether(t *testing.T) {
 	}
 }
 
+// randomDrawing returns a drawing of w by h pixels, black where changed says so.
+func randomDrawing(w, h int, changed func() bool) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for p := range w * h {
+		// The blue of a pixel tells its place.
+		copy(img.Pix[4*p:], []byte{255, 255, byte(p), 255})
+		if changed() {
+			img.Pix[4*p] = 0
+		}
+	}
+	return img
+}
+
+// TestARunIsSeenByThePixelsItHoldsAlone compares the runs seen, the colours told
+// of each and the boxes that hold a change with a count of the boxes over each
+// pixel, for runs that lie over one another and share glyphs.
+func TestARunIsSeenByThePixelsItHoldsAlone(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(6, 6))
+	const w, h = 60, 40
+	answers := map[inkVerdict]int{}
+	for range 300 {
+		s := &textScene{with: randomDrawing(w, h, func() bool { return false })}
+		runs := randomRects(r, s, w, h, 1+r.IntN(12))
+		without := randomDrawing(w, h, func() bool { return r.IntN(30) == 0 })
+		judged := make([]int, len(s.rects))
+		for i := range judged {
+			judged[i] = i
+		}
+		s.elements = make([]models.TextElement, len(judged))
+		for k := range runs {
+			if i := r.IntN(len(judged)); r.IntN(3) == 0 && !slices.Contains(runs[k], i) {
+				runs[k] = append(runs[k], i)
+			}
+		}
+		var which []int
+		want, wantColours := make([]inkVerdict, len(runs)), make([][]byte, len(runs))
+		for k, run := range runs {
+			if r.IntN(6) == 0 {
+				continue
+			}
+			which = append(which, k)
+			changedIn := map[int]bool{}
+			for p := range w * h {
+				at, all, own := image.Pt(p%w, p/w), 0, 0
+				changed := without.Pix[4*p] == 0
+				for i, rect := range s.rects {
+					if at.In(rect) {
+						all++
+						changedIn[i] = changedIn[i] || changed
+						if slices.Contains(run, i) {
+							own++
+						}
+					}
+				}
+				if changed && own > 0 && own == all {
+					want[k] = inkSeen
+					wantColours[k] = append(wantColours[k], without.Pix[4*p:4*p+3]...)
+				}
+			}
+			answers[want[k]]++
+			changed := s.changesOf(without)
+			for i, rect := range s.rects {
+				if got := changed.in(rect); got != changedIn[i] {
+					t.Fatalf("%v holds a change: %v, want %v", rect, got, changedIn[i])
+				}
+			}
+		}
+		got, colours := make([]inkVerdict, len(runs)), make([][]byte, len(runs))
+		told := func(k int, _, without []byte) { colours[k] = append(colours[k], without...) }
+		if err := s.markSeen(t.Context(), judged, runs, which, without, told, got); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) || !slices.EqualFunc(colours, wantColours, slices.Equal) {
+			t.Fatalf("runs %v of %v: %v, want %v", runs, s.rects, got, want)
+		}
+		clear(got)
+		if err := s.markSeen(t.Context(), judged, runs, which, without, nil, got); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("runs %v of %v, no colours told: %v, %v, want %v", runs, s.rects, got, err, want)
+		}
+	}
+	if answers[inkSeen] < 100 || answers[inkUnseen] < 100 {
+		t.Errorf("%d runs seen and %d not, too few of one", answers[inkSeen], answers[inkUnseen])
+	}
+}
+
 // TestARunOfGlyphsAtOnePlaceShows measures the contrast of 65,536 letters drawn
 // at one place, whose glyph boxes all hold the same pixels.
 func TestARunOfGlyphsAtOnePlaceShows(t *testing.T) {
@@ -225,6 +271,23 @@ func TestARunOfGlyphsAtOnePlaceShows(t *testing.T) {
 	r := openLimited(t, layeredPDF("BT 0.8 g /F1 12 Tf -6.672 Tc 10 100 Td ("+strings.Repeat("a", 1<<16)+") Tj ET"), models.Limits{})
 	if rep, err := r.CheckTextContrast(t.Context(), 1); err != nil || rep.Judged != 1 || len(rep.Failures) != 1 {
 		t.Errorf("CheckTextContrast judges %d runs, %d of them short, %v, want one and one", rep.Judged, len(rep.Failures), err)
+	}
+}
+
+// TestLettersAsLargeAsThePageAreRead reads the white letters of a page whose
+// glyph boxes hold most of its pixels a hundred times over, drawn on black.
+func TestLettersAsLargeAsThePageAreRead(t *testing.T) {
+	t.Parallel()
+	letters := strings.Repeat("abdeghnopq", 15) // each as wide as the others
+	r := openLimited(t, layeredPDF("0 g 0 0 400 400 re f BT 1 g /F1 600 Tf 30 50 Td -333.5 Tc ("+letters+") Tj ET"), models.Limits{})
+	if text, err := r.ExtractText(t.Context(), 1); err != nil || !strings.HasPrefix(text, "abd") {
+		t.Errorf("ExtractText = %.40q, %v, want the letters", text, err)
+	}
+	if rep, err := r.CheckTextContrast(t.Context(), 1); err != nil || rep.Judged != 1 {
+		t.Errorf("CheckTextContrast judges %d runs, %v, want one", rep.Judged, err)
+	}
+	if _, err := r.ExtractUnseenText(t.Context(), 1); err != nil {
+		t.Errorf("ExtractUnseenText: %v", err)
 	}
 }
 
@@ -287,15 +350,26 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 				t.Error("the glyph marked is not the one left out")
 			}
 		},
-		"runs from one corner of the page to the other": func(t *testing.T) {
-			s := &textScene{rects: []image.Rectangle{image.Rect(0, 0, 2, 2), image.Rect(4998, 4998, 5000, 5000)}}
-			s.geo.Width, s.geo.Height = 5000, 5000
-			held := 0
-			for range n / 100 {
-				s.ownPixels([]int{0, 1}, func(int, uint32) bool { held++; return true })
+		"glyphs as large as the page": func(t *testing.T) {
+			s := &textScene{elements: make([]models.TextElement, n), rects: make([]image.Rectangle, n)}
+			s.geo.Width, s.geo.Height = 1000, 1000
+			s.with = image.NewNRGBA(image.Rect(0, 0, 1000, 1000))
+			without := image.NewNRGBA(s.with.Rect)
+			without.Pix[0] = 255
+			runs := make([][]int, n)
+			for i := range n {
+				s.rects[i], runs[i] = image.Rect(min(i, 1), 0, 1000, 1000), all[i:i+1]
 			}
-			if held != 8*n/100 {
-				t.Errorf("%d pixels held, want 8 a run", held)
+			if _, err := s.inkMask(t.Context(), all, 1<<20); err != nil {
+				t.Error(err)
+			}
+			verdicts := make([]inkVerdict, n)
+			if err := s.markSeen(t.Context(), all, runs, all, without, nil, verdicts); err != nil || verdicts[0] != inkSeen || verdicts[1] == inkSeen {
+				t.Errorf("runs judged %v, %v, want the first alone seen", verdicts[:2], err)
+			}
+			changed := s.changesOf(without)
+			if !changed.in(s.rects[0]) || slices.ContainsFunc(s.rects[1:], changed.in) {
+				t.Error("the pixel that changed is not in the first box alone")
 			}
 		},
 		"runs that each hold every pixel": func(t *testing.T) {

@@ -12,7 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
-	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/annot"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
@@ -34,17 +33,6 @@ const sceneDPI = 72
 // differ only where text paints, so the threshold only leaves out the faint
 // edge of a glyph that covers under a tenth of a pixel, too faint to read.
 const sceneInkThreshold = 24
-
-// maxSceneCoverWork bounds, as a multiple of the page's pixels, the pixels a
-// text scene visits to count where glyph boxes overlap. Anti-DoS guard, not
-// spec-mandated: a crafted page can show many glyphs each as large as the
-// page, and counting their boxes pixel by pixel costs the product. A page of
-// running text covers each pixel a few times at most, so 64 leaves room for
-// dense, overlapping text, and a page past it is left unjudged.
-const maxSceneCoverWork = 64
-
-// errSceneTooCostly reports a page whose glyph boxes pass [maxSceneCoverWork].
-var errSceneTooCostly = fmt.Errorf("glyph boxes past %d times the page's pixels", maxSceneCoverWork)
 
 // errSceneOutsidePage reports a region to draw that lies outside the page.
 var errSceneOutsidePage = errors.New("region outside the page")
@@ -68,13 +56,8 @@ type textScene struct {
 	paints  []*graphics.TextPaint
 	painted [3][][4]float64
 	// rects is each element's ink box in pixels, empty when it has none or
-	// is not counted, and cover counts, per pixel, the rects covering it.
-	// Both are nil until [textScene.judgeOwnInk].
+	// is not judged by the last [textScene.judgeOwnInk].
 	rects []image.Rectangle
-	cover []uint32
-	// own is what [textScene.ownPixels] counts the boxes of one run in, kept
-	// from one run to the next.
-	own []uint32
 	// copies is, parallel to elements, the earlier glyph each draws again
 	// over itself ([typography.OverdrawCopies]), nil until
 	// [textScene.stackRuns].
@@ -293,44 +276,6 @@ func (s *textScene) render(ctx context.Context, r *Reader, pg *document.Page, bo
 		return nil
 	})
 	return out, err
-}
-
-// countCover fills rects and cover with the glyphs counted selects, the
-// others keeping an empty rectangle.
-func (s *textScene) countCover(ctx context.Context, counted func(i int) bool) error {
-	w, h := s.geo.Width, s.geo.Height
-	budget := int64(w) * int64(h) * maxSceneCoverWork
-	s.rects = make([]image.Rectangle, len(s.elements))
-	cells, ok := intconv.Mul(w, h)
-	if !ok {
-		// Past int the page cannot be drawn either, which is what a
-		// 64-bit int learns from the raster drawn after.
-		return fmt.Errorf("%w: a %dx%d page", ErrRenderTooLarge, w, h)
-	}
-	s.cover = make([]uint32, cells) // no page shows 1<<32 glyphs ([limits.MaxPageGlyphs])
-	for i := range s.elements {
-		if i%100 == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-		}
-		if !counted(i) {
-			continue
-		}
-		r := s.pixelRect(s.elements[i].InkBox)
-		budget -= int64(r.Dx()) * int64(r.Dy())
-		if budget < 0 {
-			return errSceneTooCostly
-		}
-		s.rects[i] = r
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			row := s.cover[y*w : (y+1)*w]
-			for x := r.Min.X; x < r.Max.X; x++ {
-				row[x]++
-			}
-		}
-	}
-	return nil
 }
 
 // pixelRect maps a box in default user space to the pixels it covers,

@@ -124,8 +124,8 @@ func WithEnhancedContrast() ContrastOption {
 // It returns [ErrInvalidPageNumber] for a page outside the document,
 // [ErrFontMissing] when the page's text cannot be read, and
 // [ErrRenderTooLarge] when the page cannot be drawn within
-// [models.Limits.MaxRenderPixels] or its glyph boxes cover the page past 64
-// times. It is safe for concurrent use with every other read of the [Reader].
+// [models.Limits.MaxRenderPixels]. It is safe for concurrent use with every
+// other read of the [Reader].
 func (r *Reader) CheckTextContrast(ctx context.Context, pageNum int, opts ...ContrastOption) (_ models.ContrastReport, err error) {
 	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.CheckTextContrast", &err)
