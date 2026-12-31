@@ -57,3 +57,14 @@ func MapOps(ops []PathOp, m Matrix) []PathOp {
 	}
 	return out
 }
+
+// CubicAt returns the point at the parameter t of the cubic Bézier curve p0
+// to p3.
+func CubicAt(p0, p1, p2, p3 Point, t float64) Point {
+	s := 1 - t
+	a, b, c, d := float64(s*s)*s, float64(3*s*s)*t, float64(3*s*t)*t, float64(t*t)*t
+	return Point{
+		X: float64(a*p0.X) + float64(b*p1.X) + float64(c*p2.X) + float64(d*p3.X),
+		Y: float64(a*p0.Y) + float64(b*p1.Y) + float64(c*p2.Y) + float64(d*p3.Y),
+	}
+}

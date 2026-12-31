@@ -213,7 +213,7 @@ func flattenSubpaths(ops []typeset.PathOp) ([]polyline, bool) {
 			}
 			p0 := cur.pts[len(cur.pts)-1]
 			for i := 1; i <= compoundSteps; i++ {
-				if !add(cubicAt(p0, op.P[0], op.P[1], op.P[2], float64(i)/compoundSteps)) {
+				if !add(typeset.CubicAt(p0, op.P[0], op.P[1], op.P[2], float64(i)/compoundSteps)) {
 					return nil, false
 				}
 			}

@@ -316,7 +316,7 @@ func outlineLoops(paths []Path, p *projector) ([]loop, bool) {
 			case typeset.CurveTo:
 				p0 := at
 				for k := 1; k <= solidCurveSteps; k++ {
-					if !add(cubicAt(p0, op.P[0], op.P[1], op.P[2], float64(k)/solidCurveSteps), k == solidCurveSteps) {
+					if !add(typeset.CubicAt(p0, op.P[0], op.P[1], op.P[2], float64(k)/solidCurveSteps), k == solidCurveSteps) {
 						ok = false
 						break
 					}

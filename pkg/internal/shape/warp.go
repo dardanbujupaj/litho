@@ -367,7 +367,7 @@ func flatten(ops []typeset.PathOp, limit int) WarpCurve {
 		case typeset.CurveTo:
 			p0, p1, p2, p3 := cur, op.P[0], op.P[1], op.P[2]
 			for k := 1; k <= curveSteps; k++ {
-				if !add(cubicAt(p0, p1, p2, p3, float64(k)/curveSteps)) {
+				if !add(typeset.CubicAt(p0, p1, p2, p3, float64(k)/curveSteps)) {
 					return c
 				}
 			}
@@ -380,16 +380,6 @@ func flatten(ops []typeset.PathOp, limit int) WarpCurve {
 		}
 	}
 	return c
-}
-
-// cubicAt returns the point at parameter t of the cubic Bézier p0..p3.
-func cubicAt(p0, p1, p2, p3 typeset.Point, t float64) typeset.Point {
-	s := 1 - t
-	a, b, c, d := float64(s*s)*s, float64(3*s*s)*t, float64(3*s*t)*t, float64(t*t)*t
-	return typeset.Point{
-		X: float64(a*p0.X) + float64(b*p1.X) + float64(c*p2.X) + float64(d*p3.X),
-		Y: float64(a*p0.Y) + float64(b*p1.Y) + float64(c*p2.Y) + float64(d*p3.Y),
-	}
 }
 
 // squareBox returns the box a warp's geometry is evaluated in: for a

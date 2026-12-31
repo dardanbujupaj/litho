@@ -246,8 +246,8 @@ func (pr *projection) curve(out []typeset.PathOp, m typeset.Matrix, p0, p1, p2, 
 	q1, q2, q3 := pr.at(m, p1), pr.at(m, p2), pr.at(m, p3)
 	if depth < maxCurveDepth {
 		q0 := pr.at(m, p0)
-		mid := pr.at(m, cubicAt(p0, p1, p2, p3, 0.5))
-		if got := cubicAt(q0, q1, q2, q3, 0.5); detmath.Hypot(got.X-mid.X, got.Y-mid.Y) > curveTolerance {
+		mid := pr.at(m, typeset.CubicAt(p0, p1, p2, p3, 0.5))
+		if got := typeset.CubicAt(q0, q1, q2, q3, 0.5); detmath.Hypot(got.X-mid.X, got.Y-mid.Y) > curveTolerance {
 			a1, a2, mm, b1, b2 := splitCubic(p0, p1, p2, p3)
 			out = pr.curve(out, m, p0, a1, a2, mm, depth+1)
 			return pr.curve(out, m, mm, b1, b2, p3, depth+1)

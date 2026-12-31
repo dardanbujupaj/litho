@@ -184,7 +184,7 @@ func walkPath(ops []typeset.PathOp, seg func(a, b typeset.Point, tan func(f floa
 		case typeset.CurveTo:
 			prev := cur
 			for i := 1; i <= motionChords; i++ {
-				q := bezier(cur, op.P[0], op.P[1], op.P[2], float64(i)/motionChords)
+				q := typeset.CubicAt(cur, op.P[0], op.P[1], op.P[2], float64(i)/motionChords)
 				p0, i0, fallback := cur, float64(i-1), chord(prev, q)
 				tan := func(f float64) float64 {
 					t := (i0 + f) / motionChords
@@ -206,16 +206,6 @@ func walkPath(ops []typeset.PathOp, seg func(a, b typeset.Point, tan func(f floa
 			}
 			cur = start
 		}
-	}
-}
-
-// bezier returns the point at t of the cubic Bézier curve p0 to p3.
-func bezier(p0, p1, p2, p3 typeset.Point, t float64) typeset.Point {
-	u := 1 - t
-	a, b, c, d := float64(u*u)*u, float64(3*u*u)*t, float64(3*u*t)*t, float64(t*t)*t
-	return typeset.Point{
-		X: float64(a*p0.X) + float64(b*p1.X) + float64(c*p2.X) + float64(d*p3.X),
-		Y: float64(a*p0.Y) + float64(b*p1.Y) + float64(c*p2.Y) + float64(d*p3.Y),
 	}
 }
 
