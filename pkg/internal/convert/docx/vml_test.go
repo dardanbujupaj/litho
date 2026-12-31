@@ -1,7 +1,10 @@
 package docx
 
 import (
+	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -661,6 +664,92 @@ func TestVMLWrapDistance(t *testing.T) {
 		}
 		if got := figs[0].Style.WrapGap; got != tc.want {
 			t.Errorf("%s: wrap gap %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestVML_ConnectorAsDrawingML draws each VML connector, turned and flipped
+// every way, as the DrawingML connector of the same bends, flips and, under
+// one flip, opposite turn ([ooxml.VMLStyle.Transform],
+// [ooxml.VMLConnectorAdjust]).
+func TestVML_ConnectorAsDrawingML(t *testing.T) {
+	t.Parallel()
+	drawn := func(shape string) *layout.Node {
+		ns := find(build(t, `<w:p><w:r>`+shape+`</w:r></w:p>`, nil).root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+		if len(ns) != 1 {
+			t.Fatalf("%d shapes in %s", len(ns), shape)
+		}
+		return ns[0]
+	}
+	lines := func(n *layout.Node) (ops []typeset.PathOp) {
+		for _, f := range n.Picture.Vector(t.Context(), typeset.Rect{Width: 36, Height: 20}) {
+			ops = append(ops, f.(*typeset.Path).Ops...)
+		}
+		return ops
+	}
+	same := func(a, b typeset.PathOp) bool {
+		for i := range a.P {
+			if math.Abs(a.P[i].X-b.P[i].X) > 1e-6 || math.Abs(a.P[i].Y-b.P[i].Y) > 1e-6 {
+				return false
+			}
+		}
+		return a.Kind == b.Kind
+	}
+	matrix := func(n *layout.Node) [4]float64 {
+		m := [4]float64{1, 0, 0, 1}
+		for _, f := range n.Style.Transform {
+			a := [4]float64{f.V[0], 0, 0, f.V[1]}
+			if f.Kind == css.TransformRotate {
+				a = [4]float64{math.Cos(f.V[0]), -math.Sin(f.V[0]), math.Sin(f.V[0]), math.Cos(f.V[0])}
+			}
+			m = [4]float64{m[0]*a[0] + m[1]*a[2], m[0]*a[1] + m[1]*a[3], m[2]*a[0] + m[3]*a[2], m[2]*a[1] + m[3]*a[3]}
+		}
+		return m
+	}
+	for spt, tc := range map[int]struct {
+		preset, adj string
+		bends       []string
+	}{
+		32: {"straightConnector1", "", nil},
+		33: {"bentConnector2", "", nil},
+		34: {"bentConnector3", "5400", []string{"25000"}},
+		35: {"bentConnector4", "5400,16200", []string{"25000", "75000"}},
+		36: {"bentConnector5", "5400,8100,27000", []string{"25000", "37500", "125000"}},
+		37: {"curvedConnector2", "", nil},
+		38: {"curvedConnector3", "5400", []string{"25000"}},
+		39: {"curvedConnector4", "5400,16200", []string{"25000", "75000"}},
+		40: {"curvedConnector5", "5400,8100,27000", []string{"25000", "37500", "125000"}},
+	} {
+		var bends strings.Builder
+		for i, v := range tc.bends {
+			fmt.Fprintf(&bends, `<a:gd name="adj%d" fmla="val %s"/>`, i+1, v)
+		}
+		for _, flip := range []string{"", "x", "y", "x y"} {
+			for _, rot := range []int{0, 20, 90, 180, 270} {
+				attrs, turn := "", rot
+				if flip == "x" || flip == "y" {
+					turn = -rot
+				}
+				if strings.Contains(flip, "x") {
+					attrs += ` flipH="1"`
+				}
+				if strings.Contains(flip, "y") {
+					attrs += ` flipV="1"`
+				}
+				vml := drawn(fmt.Sprintf(`<w:pict><v:shape o:spt="%d" style="width:36pt;height:20pt;rotation:%d;flip:%s" filled="f" adj="%s"/></w:pict>`, spt, rot, flip, tc.adj))
+				dml := drawn(fmt.Sprintf(`<w:drawing><wp:inline><wp:extent cx="457200" cy="254000"/><wp:docPr id="1" name="c"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:xfrm rot="%d"%s><a:off x="0" y="0"/><a:ext cx="457200" cy="254000"/></a:xfrm><a:prstGeom prst="%s"><a:avLst>%s</a:avLst></a:prstGeom><a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>`, turn*60000, attrs, tc.preset, bends.String()))
+				got, want := lines(vml), lines(dml)
+				if len(got) == 0 || !slices.EqualFunc(got, want, same) {
+					t.Errorf("%d, flip %q, rotation %d: draws %v, want %v", spt, flip, rot, got, want)
+				}
+				gm, wm := matrix(vml), matrix(dml)
+				for i := range gm {
+					if math.Abs(gm[i]-wm[i]) > 1e-9 {
+						t.Errorf("%d, flip %q, rotation %d: turned by %v, want %v", spt, flip, rot, gm, wm)
+						break
+					}
+				}
+			}
 		}
 	}
 }

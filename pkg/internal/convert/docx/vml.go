@@ -428,10 +428,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 				// rectangle only anchors its text.
 				g := &shape.Geometry{Preset: "rect"}
 				if drawn {
-					g.Preset = geom
-				}
-				if k.Local == "roundrect" {
-					g.Adjust = []shape.Adjust{{Name: "adj", Value: arcSize(k)}}
+					g = d.vmlPreset(k, geom)
 				}
 				d.shapeTextBox(n, g, ss, nil, w, h, vmlAnchor(vs["v-text-anchor"]), fit)
 			}
@@ -469,12 +466,10 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 			return n
 		}
 	}
-	geom := d.vmlGeometry(k)
-	g := &shape.Geometry{Preset: geom}
-	if k.Local == "roundrect" {
-		g.Adjust = []shape.Adjust{{Name: "adj", Value: arcSize(k)}}
-	}
-	if geom == "" {
+	var g *shape.Geometry
+	if geom := d.vmlGeometry(k); geom != "" {
+		g = d.vmlPreset(k, geom)
+	} else {
 		g = d.vmlCustom(k)
 	}
 	if g == nil {
@@ -589,6 +584,21 @@ func (d *document) vmlGeometry(k *ooxml.Element) string {
 	}
 	p, _ := ooxml.VMLPreset(spt)
 	return p
+}
+
+// vmlPreset returns the preset geometry geom of the VML shape k
+// ([document.vmlGeometry]) with the adjustments k states for it: the corners
+// of a v:roundrect ([arcSize]) and the bends of a connector
+// ([ooxml.VMLConnectorAdjust]). Another shape's adj counts from other sides
+// than its preset's, and leaves the preset as it is.
+func (d *document) vmlPreset(k *ooxml.Element, geom string) *shape.Geometry {
+	g := &shape.Geometry{Preset: geom}
+	if k.Local == "roundrect" {
+		g.Adjust = []shape.Adjust{{Name: "adj", Value: arcSize(k)}}
+	} else {
+		g.Adjust = ooxml.VMLConnectorAdjust(geom, k, d.vmlTypeOf(k))
+	}
+	return g
 }
 
 // ownPath reports a VML shape k that spells out a path of its own.
