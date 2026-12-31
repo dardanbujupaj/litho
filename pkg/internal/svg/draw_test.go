@@ -382,6 +382,10 @@ func TestDraw_RootAndEdgeCases(t *testing.T) {
 			[]probe{{50, 50, black}},
 		},
 		{
+			"collapsed-groups", `<svg width="100" height="100"><g transform="scale(0)" opacity=".5"><rect width="40" height="40"/></g><svg x="60" transform="scale(1 0)" width="40" height="40"><rect width="40" height="40"/></svg><symbol id="s" transform="scale(0)"><rect width="40" height="40"/></symbol><use href="#s" y="60"/></svg>`,
+			[]probe{{20, 20, white}, {80, 20, white}, {20, 80, white}},
+		},
+		{
 			"negative-ry-auto", `<svg width="100" height="100"><ellipse cx="50" cy="50" rx="40" ry="-1" fill="lime"/></svg>`,
 			[]probe{{50, 15, lime}},
 		},

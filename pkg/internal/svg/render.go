@@ -496,7 +496,8 @@ func (r *renderer) openGroup(s sink, op float64, clip *typeset.Path, fx effects)
 	c := &container{}
 	inner := sink{c: c, pending: identity, nest: s.nest + 1, alpha: s.alpha, ctm: s.ctm}
 	return inner, func() {
-		if len(c.out) == 0 {
+		// A transform that collapses the group leaves nothing of it to see.
+		if len(c.out) == 0 || !invertible(g.Transform) {
 			return
 		}
 		r.hold(1, groupHeld(clip))
