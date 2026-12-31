@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -241,5 +242,18 @@ func TestDiffBaseline_NewCorpus(t *testing.T) {
 	regs, imps, missing := diffBaseline(want, got)
 	if len(regs) != 0 || len(imps) != 0 || len(missing) != 0 {
 		t.Errorf("new corpus should be silent: regs=%v imps=%v missing=%v", regs, imps, missing)
+	}
+}
+
+// TestLoadErrors_NameTheCellAndItsReason lists the cells that could not be
+// scored, and no other.
+func TestLoadErrors_NameTheCellAndItsReason(t *testing.T) {
+	t.Parallel()
+	board := &Scoreboard{Corpora: []*CorpusReport{
+		{Name: "litho/html", Features: []*FeatureReport{{Name: "diff", LoadError: "stale references"}, {Name: "targets", Matched: 3}}},
+		{Name: "litho/pdf", Features: []*FeatureReport{{Name: "text", NoGolden: true}}},
+	}}
+	if got, want := loadErrors(board), []string{"litho/html / diff: stale references"}; !slices.Equal(got, want) {
+		t.Errorf("loadErrors = %q, want %q", got, want)
 	}
 }
