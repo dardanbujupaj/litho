@@ -135,10 +135,9 @@ func TestCheckTextContrastInsideNeighbourBox(t *testing.T) {
 	}
 }
 
-// TestCheckTextContrastManyApart judges more runs set inside other glyphs'
-// boxes than [maxSceneOwnDrawings] allows drawings: twenty grey words, each
-// inside the box of its own large "L" and apart from the others, share one
-// drawing, and each is judged and reported short of 4.5:1.
+// TestCheckTextContrastManyApart judges runs set inside other glyphs' boxes:
+// twenty grey words, each inside the box of its own large "L" and apart from the
+// others, share one drawing, and each is judged and reported short of 4.5:1.
 func TestCheckTextContrastManyApart(t *testing.T) {
 	t.Parallel()
 	var content strings.Builder

@@ -56,7 +56,8 @@ func newBoxIndex(boxes [][4]float64) *boxIndex {
 	for size := n; size > boxIndexLeaf; size = (size + 1) / 2 {
 		levels++
 	}
-	x := &boxIndex{boxes: boxes, order: make([]int, n), leaf: make([]int, n), parts: emptyParts(2<<levels-1, n), has: make([]bool, n)}
+	x := &boxIndex{boxes: boxes, order: make([]int, n), leaf: make([]int, n), parts: make([]boxPart, 2<<levels-1), has: make([]bool, n)}
+	x.empty()
 	for i := range x.order {
 		x.order[i] = i
 	}
@@ -64,20 +65,13 @@ func newBoxIndex(boxes [][4]float64) *boxIndex {
 	return x
 }
 
-// emptied returns an index of the boxes of x, none of them added, that shares
-// the layout of its tree.
-func (x *boxIndex) emptied() *boxIndex {
-	n := len(x.boxes)
-	return &boxIndex{boxes: x.boxes, order: x.order, leaf: x.leaf, parts: emptyParts(len(x.parts), n), has: make([]bool, n)}
-}
-
-// emptyParts returns count parts of a tree of n boxes, none of them added.
-func emptyParts(count, n int) []boxPart {
-	parts := make([]boxPart, count)
-	for k := range parts {
-		parts[k] = boxPart{bounds: emptyBounds, first: n}
+// empty takes out the boxes added.
+func (x *boxIndex) empty() {
+	for k := range x.parts {
+		x.parts[k] = boxPart{bounds: emptyBounds, first: len(x.boxes)}
 	}
-	return parts
+	clear(x.has)
+	x.first = 0
 }
 
 // halve orders the boxes from lo to hi, those of part k, so that the first half

@@ -3,8 +3,8 @@ package pdf
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
-	"math/bits"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -125,11 +125,11 @@ func randomRects(r *rand.Rand, s *textScene, w, h, count int) [][]int {
 }
 
 // TestGroupedRunsHoldNoPixelTogether expects each run in the first group none
-// of whose runs holds one of its pixels, and left out when there is none.
+// of whose runs holds one of its pixels.
 func TestGroupedRunsHoldNoPixelTogether(t *testing.T) {
 	t.Parallel()
 	r := rand.New(rand.NewPCG(7, 7))
-	leftOut := 0
+	most := 0
 	for _, count := range []int{0, 1, 2, 10, 60, 200} {
 		s := &textScene{}
 		runs := randomRects(r, s, 60, 40, count)
@@ -140,42 +140,50 @@ func TestGroupedRunsHoldNoPixelTogether(t *testing.T) {
 			}
 		}
 		var groups [][]int
-		var left []int
-		held := map[image.Point]int{} // the groups that hold each pixel, a bit each
+		held := map[image.Point][]int{} // the groups that hold each pixel
 		for _, k := range pending {
-			pixels, taken := map[image.Point]bool{}, 0
+			pixels, taken := map[image.Point]bool{}, map[int]bool{}
 			for _, i := range runs[k] {
 				for y := s.rects[i].Min.Y; y < s.rects[i].Max.Y; y++ {
 					for x := s.rects[i].Min.X; x < s.rects[i].Max.X; x++ {
 						pixels[image.Pt(x, y)] = true
-						taken |= held[image.Pt(x, y)]
+						for _, g := range held[image.Pt(x, y)] {
+							taken[g] = true
+						}
 					}
 				}
 			}
-			g := bits.TrailingZeros(^uint(taken))
-			if g >= maxSceneOwnDrawings {
-				left = append(left, k)
-				continue
+			g := 0
+			for taken[g] {
+				g++
 			}
 			if g == len(groups) {
 				groups = append(groups, nil)
 			}
 			groups[g] = append(groups[g], k)
 			for p := range pixels {
-				held[p] |= 1 << g
+				held[p] = append(held[p], g)
 			}
 		}
-		gotGroups, gotLeft, err := s.groupRuns(t.Context(), runs, pending)
+		found, err := s.newRunGroups(t.Context(), runs, pending)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.EqualFunc(gotGroups, groups, slices.Equal) || !slices.Equal(gotLeft, left) {
-			t.Fatalf("%d runs: groups %v, left %v, want %v and %v", count, gotGroups, gotLeft, groups, left)
+		var got [][]int
+		for len(found.left) > 0 {
+			group, err := found.next(t.Context())
+			if err != nil || len(group) == 0 {
+				t.Fatalf("%d runs: group %d is %v, %v", count, len(got), group, err)
+			}
+			got = append(got, group)
 		}
-		leftOut += len(left)
+		if !slices.EqualFunc(got, groups, slices.Equal) {
+			t.Fatalf("%d runs: groups %v, want %v", count, got, groups)
+		}
+		most = max(most, len(groups))
 	}
-	if leftOut == 0 {
-		t.Error("no run is left out")
+	if most < 20 {
+		t.Errorf("%d groups at the most, want a pile of many runs", most)
 	}
 }
 
@@ -375,6 +383,26 @@ func TestARunOfGlyphsAtOnePlaceShows(t *testing.T) {
 	}
 }
 
+// TestWhiteMarksPiledOnOneAnotherAreRead reads 81 white full stops on black, each
+// a run of its own and none on another's ink, though more than sixteen of their
+// glyph boxes hold one place.
+func TestWhiteMarksPiledOnOneAnotherAreRead(t *testing.T) {
+	t.Parallel()
+	var content strings.Builder
+	content.WriteString("0 g 0 0 400 400 re f\n")
+	for i := range 81 {
+		fmt.Fprintf(&content, "BT 1 g /F1 %d Tf %d %d Td (.) Tj ET BT 0 g /F1 9 Tf 5 5 Td (x) Tj ET\n", 100+3*i%81, 50+20*(i%9), 50+20*(i/9))
+	}
+	data := layeredPDF(content.String())
+	text, err := openLimited(t, data, models.Limits{}).ExtractText(t.Context(), 1)
+	if n := strings.Count(text, "."); err != nil || n != 81 {
+		t.Errorf("%d full stops read, %v, want 81", n, err)
+	}
+	if rep, err := openLimited(t, data, models.Limits{}).CheckTextContrast(t.Context(), 1); err != nil || rep.Judged != 81 {
+		t.Errorf("CheckTextContrast judges %d runs, %v, want 81", rep.Judged, err)
+	}
+}
+
 // TestLettersAsLargeAsThePageAreRead reads the white letters of a page whose
 // glyph boxes hold most of its pixels a hundred times over, drawn on black.
 func TestLettersAsLargeAsThePageAreRead(t *testing.T) {
@@ -520,9 +548,14 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 			for i := range n {
 				s.rects[i], runs[i] = image.Rect(0, 0, 1000, 1000), all[i:i+1]
 			}
-			groups, left, err := s.groupRuns(t.Context(), runs, all)
-			if err != nil || len(groups) != maxSceneOwnDrawings || len(left) != n-len(groups) {
-				t.Errorf("%d groups, %d runs left, %v", len(groups), len(left), err)
+			groups, err := s.newRunGroups(t.Context(), runs, all)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range 16 {
+				if group, err := groups.next(t.Context()); err != nil || !slices.Equal(group, all[i:i+1]) {
+					t.Fatalf("group %v, %v, want run %d alone", group, err, i)
+				}
 			}
 		},
 		"a run many runs copy a glyph of": func(t *testing.T) {

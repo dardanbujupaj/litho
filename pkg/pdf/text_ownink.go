@@ -14,18 +14,6 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// maxSceneOwnDrawings bounds the drawings [textScene.judgeOwnInk] makes of a
-// page beyond its first two, each without a group of the runs whose glyph
-// boxes overlap another judged run's wherever their removal changes the
-// page, no two runs of a group holding one pixel. Anti-DoS guard, not
-// spec-mandated: a crafted page can pile many judged runs on one another,
-// each group costing a drawing of the page. Runs set apart share a drawing,
-// so a page needs as many as the runs piled on one pixel: a few where a
-// heading crosses a large initial or copies of a word lie over one another,
-// so 16 leaves room for every real page, and a run past it is left
-// unjudged.
-const maxSceneOwnDrawings = 16
-
 // sceneOriginSlack is how far apart, in device pixels, the origin the
 // renderer shows a glyph at and the one text extraction reads for it may lie
 // and still name one glyph. Not spec-mandated: both carry the text position
@@ -43,9 +31,9 @@ const (
 	inkUnseen inkVerdict = iota
 	// inkSeen is a run whose own ink marks the page.
 	inkSeen
-	// inkUnjudged is a run the judgement cannot settle: one past
-	// [maxSceneOwnDrawings], one with no glyph box, and one none of whose
-	// glyphs the renderer shows where text extraction places them.
+	// inkUnjudged is a run the judgement cannot settle: one with no glyph
+	// box, and one none of whose glyphs the renderer shows where text
+	// extraction places them.
 	inkUnjudged
 )
 
@@ -271,10 +259,9 @@ func (s *textScene) showsOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 // out what o omits; a run whose removal changes a pixel no other judged
 // run's box holds shows. A run whose changed pixels all lie under another
 // judged run's box is drawn without it and the runs that share no pixel
-// with it alone, in up to [maxSceneOwnDrawings] such drawings
-// ([textScene.groupRuns]); one past the bound, and one none of whose
-// glyphs the renderer shows where text extraction places them, is left
-// unjudged. A glyph leaves a drawing as itself, by its place and its rank
+// with it alone, in as many such drawings as the runs take ([runGroups]). One
+// none of whose glyphs the renderer shows where text extraction places them is
+// left unjudged. A glyph leaves a drawing as itself, by its place and its rank
 // there ([glyphPlaces]), so another glyph drawn at its origin, the dark
 // shape under a white sign or a visible word over a hidden copy, stays in.
 // region frames the drawing as [textScene.frame] frames it. It
@@ -353,14 +340,15 @@ func (s *textScene) judgeOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 			return !slices.ContainsFunc(runs[k], func(i int) bool { return changed.in(s.rects[i]) })
 		})
 	}
-	groups, left, err := s.groupRuns(ctx, runs, pending)
+	groups, err := s.newRunGroups(ctx, runs, pending)
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range left {
-		verdicts[k] = inkUnjudged
-	}
-	for _, group := range groups {
+	for len(groups.left) > 0 {
+		group, err := groups.next(ctx)
+		if err != nil {
+			return nil, err
+		}
 		if err := s.groupDrawing(ctx, r, pg, box, runs, group, o, glyphDrawing{places, drawn, shared, budget, spent}, verdicts); err != nil {
 			return nil, err
 		}
@@ -452,57 +440,65 @@ func (c changes) in(r image.Rectangle) bool {
 	return bottom[r.Max.X]-bottom[r.Min.X] != top[r.Max.X]-top[r.Min.X]
 }
 
-// groupRuns parts the runs pending names into groups no two runs of which
-// hold one pixel, each judged by a drawing of its own
-// ([textScene.groupDrawing]), at most [maxSceneOwnDrawings] of them; left
-// holds the runs that join none.
-func (s *textScene) groupRuns(ctx context.Context, runs [][]int, pending []int) (groups [][]int, left []int, err error) {
-	if len(pending) == 0 {
-		return nil, nil, nil
-	}
-	// The boxes of the n-th run pending go from starts[n] to starts[n+1]. Two
-	// boxes of whole pixels share one when they share area.
+// runGroups parts runs into groups no two runs of which hold one pixel, so
+// that one drawing without a group judges each of its runs
+// ([textScene.groupDrawing]). It finds a group at a time: a page whose runs
+// are piled on one another takes as many as the pile is high, and no more of
+// them are found than are drawn.
+type runGroups struct {
+	left  []runBoxes // the runs in no group yet
+	index *boxIndex  // the boxes of those runs, of which it holds the group's
+}
+
+// runBoxes is a run, and where its glyph boxes are among those of the index.
+type runBoxes struct{ run, from, to int }
+
+// newRunGroups returns the groups of the runs pending names, none found yet.
+func (s *textScene) newRunGroups(ctx context.Context, runs [][]int, pending []int) (*runGroups, error) {
+	g := &runGroups{}
+	// Two boxes of whole pixels share one when they share area.
 	var boxes [][4]float64
-	starts := make([]int, 1, len(pending)+1)
 	for _, k := range pending {
+		from := len(boxes)
 		for _, i := range runs[k] {
 			if r := s.rects[i]; !r.Empty() {
 				boxes = append(boxes, [4]float64{float64(r.Min.X), float64(r.Min.Y), float64(r.Max.X), float64(r.Max.Y)})
 			}
 		}
-		starts = append(starts, len(boxes))
+		g.left = append(g.left, runBoxes{k, from, len(boxes)})
 	}
-	layout := newBoxIndex(boxes)
-	var held []*boxIndex // the boxes of each group
-	for n, k := range pending {
+	if err := limits.HoldMore(ctx, int64(len(boxes))*boxIndexBytes); err != nil {
+		return nil, err
+	}
+	g.index = newBoxIndex(boxes)
+	return g, nil
+}
+
+// next returns the next group: each run left that holds no pixel of those
+// before it in the group.
+func (g *runGroups) next(ctx context.Context) ([]int, error) {
+	g.index.empty()
+	var group []int
+	later := g.left[:0]
+	for n, r := range g.left {
 		if n%100 == 0 {
 			if err := ctx.Err(); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
-		own := boxes[starts[n]:starts[n+1]]
-		// A run joins the first group it fits in, so few groups are drawn.
-		g := slices.IndexFunc(held, func(x *boxIndex) bool {
-			return !slices.ContainsFunc(own, func(box [4]float64) bool {
-				return x.any(func(b [4]float64) bool { return boxesMeet(box, b) })
-			})
-		})
-		if g < 0 {
-			if g = len(held); g == maxSceneOwnDrawings {
-				left = append(left, k)
-				continue
-			}
-			if err := limits.HoldMore(ctx, int64(len(boxes))*boxIndexBytes); err != nil {
-				return nil, nil, err
-			}
-			held, groups = append(held, layout.emptied()), append(groups, nil)
+		if slices.ContainsFunc(g.index.boxes[r.from:r.to], func(box [4]float64) bool {
+			return g.index.any(func(b [4]float64) bool { return boxesMeet(box, b) })
+		}) {
+			later = append(later, r)
+			continue
 		}
-		groups[g] = append(groups[g], k)
-		for i := starts[n]; i < starts[n+1]; i++ {
-			held[g].add(i)
+		group = append(group, r.run)
+		for i := r.from; i < r.to; i++ {
+			g.index.add(i)
 		}
 	}
-	return groups, left, nil
+	g.left = later
+	return group, nil
 }
 
 // groupDrawing draws the page without the runs group names over their glyph

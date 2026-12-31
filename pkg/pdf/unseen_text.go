@@ -205,8 +205,8 @@ func (s *textScene) judgeUnseen(ctx context.Context, r *Reader, pg *document.Pag
 		case inkUnseen:
 			reasons[k] = models.UnseenPaintsNothing
 		case inkUnjudged:
-			// Unseen on the page, but past the bound drawn alone: no reason
-			// stands, and an advisory report claims none.
+			// Not told apart on the page: no reason stands, and an advisory
+			// report claims none.
 		}
 	}
 	return seen, nil
