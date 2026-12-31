@@ -157,12 +157,18 @@ const maxFloats = 1024
 // boxes that each avoid breaks would otherwise double the work per level.
 const maxRelayouts = 10_000
 
-// maxFitPasses bounds the attempts to fit one line or one block formatting
-// context root beside floats (CSS 2.1, 9.5) before the root is placed below
-// all of them. Anti-DoS guard, not spec-mandated: each attempt lays the
-// content out again, and past the first ones, which find how narrow it
-// gets, only a box whose height depends on its width takes more than a few.
-const maxFitPasses = 16
+// freeFitPasses is how many attempts to fit a block formatting context root
+// beside floats (CSS 2.1, 9.5) cost nothing of [maxFitWork]: the first ones
+// find how narrow its content gets, and few boxes take more.
+const freeFitPasses = 16
+
+// maxFitWork bounds the boxes and paragraphs ([engine.ticks]) that the
+// attempts past [freeFitPasses] lay out again in one Layout call: 250,000,
+// a second or two. Past it a box goes below all the floats beside it with a
+// warning. Anti-DoS guard, not spec-mandated: each attempt goes past a float
+// and lays the content out again, so many floats beside a large box would
+// cost their product.
+const maxFitWork = 250_000
 
 // maxFragmentationPasses bounds the passes one inline formatting context
 // takes to honour orphans and widows. Anti-DoS guard, not spec-mandated:

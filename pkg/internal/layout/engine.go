@@ -48,6 +48,9 @@ type engine struct {
 	// searched by halves ([engine.sortedStops]).
 	stopLists map[*css.TabStop]bool
 	relayouts int
+	// fitWork counts what the attempts to fit boxes beside floats laid out
+	// again, in ticks ([maxFitWork]).
+	fitWork int
 	// ticks counts the boxes generated and laid out, for the context
 	// check of [engine.tick].
 	ticks int

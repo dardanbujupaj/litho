@@ -1658,13 +1658,17 @@ func (e *engine) cloneEdges(b *box, hSet bool) {
 		return
 	}
 	base, edges := b.h, vEdges(b)
-	for range maxFitPasses {
-		k := e.pageOf(b.y+b.borderH()-1e-3) - e.pageOf(b.y)
-		want := base + float64(float64(k)*edges)
-		if k <= 0 || want <= b.h+eps {
-			return
-		}
-		b.h = want
+	if edges <= eps {
+		return
+	}
+	first := e.pageOf(b.y)
+	// over is what the edges take past the columns that they fill, each of
+	// which still holds [minColumnHeight] of the content.
+	over := 0.0
+	for last := first; e.err == nil && e.pageOf(b.y+b.borderH()-1e-3) > last; {
+		last++
+		over += max(edges-max(e.areaH(last)-minColumnHeight, 0), 0)
+		b.h = base + float64(float64(last-first)*edges) - over
 	}
 }
 

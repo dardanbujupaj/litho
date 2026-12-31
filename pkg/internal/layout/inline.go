@@ -1817,7 +1817,9 @@ func (s *inlineState) fitLine(p *ifcPara, w []float64, pos int, indent, top, h f
 		// Each float of css.FrameWrapBoth adds a piece to try.
 		tries *= 2
 	}
-	for range maxFitPasses {
+	// A line that grows here has gone down past a float that left too little
+	// room, to a wider band: the floats bound the times it does.
+	for {
 		for range tries {
 			left, right = s.band(top, h)
 			org := left - cb.x

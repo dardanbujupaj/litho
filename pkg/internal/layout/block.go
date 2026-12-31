@@ -1,11 +1,13 @@
 package layout
 
 import (
+	"fmt"
 	"math"
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // cblock is a containing block: the content box edges a box resolves its
@@ -1162,6 +1164,7 @@ func (e *engine) layoutBFCRoot(b *box, cb cblock, bc *bfc, top float64) {
 	rtl := cb.rtl(b)
 	l, r := bc.band(top, 0, left, right)
 	for pass := 0; ; pass++ {
+		work := e.ticks
 		resolveEdges(b, cb.w)
 		// The sizing keywords resolve in the space the margin box is laid
 		// out in, a stretch fit included (CSS Sizing 4, 6.1).
@@ -1193,7 +1196,11 @@ func (e *engine) layoutBFCRoot(b *box, cb cblock, bc *bfc, top float64) {
 		if fitsBeside(b, l2, r2, left, right) {
 			return
 		}
-		if (l2 > l+eps || r2 < r-eps) && !bc.crossed(top, h, left, right) {
+		if pass >= freeFitPasses {
+			e.fitWork += e.ticks - work
+		}
+		spent := pass >= freeFitPasses && e.fitWork > maxFitWork
+		if (l2 > l+eps || r2 < r-eps) && !spent && !bc.crossed(top, h, left, right) {
 			// Laid out in the space beside the floats at its top, the box
 			// grows down beside a float that narrows it further: try the
 			// narrower space at the same top before moving down, as a box
@@ -1211,7 +1218,8 @@ func (e *engine) layoutBFCRoot(b *box, cb cblock, bc *bfc, top float64) {
 			return
 		}
 		top = next
-		if pass >= maxFitPasses {
+		if spent {
+			e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("more than %d boxes laid out again to fit beside floats: later ones go below them", maxFitWork), top)
 			top = max(top, bc.clearTo(css.ClearBoth))
 		}
 		l, r = bc.band(top, 0, left, right)
