@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"unsafe"
@@ -194,7 +195,7 @@ func extractTextRecursive(ctx context.Context, doc *document.Document, machine *
 			currentFontRef = FontUnattributable
 			return
 		}
-		if font, objNum := resolveFontFromResources(ctx, doc, resources, ast.PdfName(state.Text.Tf)); font != nil {
+		if font, objNum := resolveFontFromResources(ctx, doc, machine, resources, ast.PdfName(state.Text.Tf)); font != nil {
 			currentFont = font
 			currentFontRef = objNum
 			return
@@ -273,7 +274,7 @@ func extractTextRecursive(ctx context.Context, doc *document.Document, machine *
 			// does not fire. Capturing again keeps the reference from drifting
 			// away from currentFont if either path changes, and both resolve
 			// through the same cache, so the second lookup costs nothing.
-			currentFont, currentFontRef = handleTfOp(ctx, doc, resources, op, currentFont, currentFontRef)
+			currentFont, currentFontRef = handleTfOp(ctx, doc, machine, resources, op, currentFont, currentFontRef)
 			// A malformed content stream can carry a Tf with no operands;
 			// guard the operand access so a crafted page cannot panic.
 			if len(op.Operands) > 0 {
@@ -394,6 +395,7 @@ func extractTextRecursive(ctx context.Context, doc *document.Document, machine *
 func handleTfOp(
 	ctx context.Context,
 	doc *document.Document,
+	machine *graphics.Machine,
 	resources ast.PdfDict,
 	op content.Operation,
 	prev *Font,
@@ -407,7 +409,7 @@ func handleTfOp(
 		return prev, prevRef
 	}
 
-	if font, objNum := resolveFontFromResources(ctx, doc, resources, fontName); font != nil {
+	if font, objNum := resolveFontFromResources(ctx, doc, machine, resources, fontName); font != nil {
 		return font, objNum
 	}
 
@@ -427,7 +429,8 @@ func handleTfOp(
 // resolveFontFromResources returns the font a resource name binds, and the
 // object number of the font dictionary behind it. It looks the name up in the
 // resource dict's /Font sub-dict, consulting the document's font cache first
-// and populating it on cache miss.
+// and populating it on cache miss. A dictionary the resources hold directly is
+// kept by machine, or read at every call when machine is nil.
 //
 // The object number is what identifies a font across the document: a resource
 // name is scoped to one page's resources, so two pages may bind /F1 to
@@ -437,7 +440,7 @@ func handleTfOp(
 // resources hold the font dictionary directly rather than referencing it, the
 // name is absent, or the font could not be read at all. The last two return a
 // nil font as well, so a caller that checks the font first never sees them.
-func resolveFontFromResources(ctx context.Context, doc *document.Document, resources ast.PdfDict, fontName ast.PdfName) (*Font, int) {
+func resolveFontFromResources(ctx context.Context, doc *document.Document, machine *graphics.Machine, resources ast.PdfDict, fontName ast.PdfName) (*Font, int) {
 	resObj, ok := resources["Font"]
 	if !ok {
 		return nil, FontUnattributable
@@ -468,6 +471,14 @@ func resolveFontFromResources(ctx context.Context, doc *document.Document, resou
 		}
 	}
 
+	direct, isDirect := fontRefObj.(ast.PdfDict)
+	isDirect = isDirect && machine != nil
+	if isDirect {
+		if f, ok := machine.DirectFonts[reflect.ValueOf(direct).Pointer()].Font.(*Font); ok {
+			return f, objNum
+		}
+	}
+
 	// Cache miss: parse the font dict and store it back.
 	fontDict, err := document.ResolveDict(ctx, doc, fontRefObj)
 	if err != nil || fontDict == nil {
@@ -481,8 +492,21 @@ func resolveFontFromResources(ctx context.Context, doc *document.Document, resou
 	if ref, ok := fontRefObj.(ast.PdfIndirectRef); ok && doc != nil && ctx.Err() == nil {
 		doc.SetCachedFont(ref.ObjectNum, font)
 	}
+	if isDirect && ctx.Err() == nil {
+		if machine.DirectFonts == nil || len(machine.DirectFonts) >= maxDirectFonts {
+			machine.DirectFonts = make(map[uintptr]graphics.DirectFont)
+		}
+		machine.DirectFonts[reflect.ValueOf(direct).Pointer()] = graphics.DirectFont{Dict: direct, Font: font}
+	}
 	return font, objNum
 }
+
+// maxDirectFonts caps the fonts [graphics.Machine.DirectFonts] keeps for one
+// page. Anti-DoS guard, not spec-mandated: a form read again makes new
+// dictionaries of the fonts it holds. Past the cap the fonts are let go and read
+// again as they are selected, which costs time and no correctness. A page
+// selects a few dozen fonts.
+const maxDirectFonts = 256
 
 // handleShowTextOp processes the Tj, ' and " operators. strIndex selects the
 // operand that holds the PdfString: 0 for Tj and ', 2 for the

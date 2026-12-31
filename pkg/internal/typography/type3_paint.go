@@ -217,7 +217,7 @@ func (p type3Painter) cachedFont(ctx context.Context, chain type3Chain, name ast
 		return false
 	}
 	inner := context.WithValue(ctx, type3ChainKey{}, chain.descend(ref.ObjectNum))
-	if font, _ := resolveFontFromResources(inner, p.doc, p.resources, key); font == nil {
+	if font, _ := resolveFontFromResources(inner, p.doc, nil, p.resources, key); font == nil {
 		return false
 	}
 	_, ok = p.doc.CachedFont(ref.ObjectNum)

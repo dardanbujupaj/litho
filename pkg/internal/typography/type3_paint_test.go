@@ -228,7 +228,7 @@ func TestType3ScopeCachePastItsCap(t *testing.T) {
 			t.Parallel()
 			doc := nestedType3(t, 3, true)
 			page := ast.PdfDict{"Font": ast.PdfDict{"F1": ast.PdfIndirectRef{ObjectNum: 6}}}
-			font, _ := resolveFontFromResources(t.Context(), doc, page, "F1")
+			font, _ := resolveFontFromResources(t.Context(), doc, nil, page, "F1")
 			if font == nil || font.type3ScopeInk == nil {
 				t.Fatal("the second font has no glyph to bound where it is shown")
 			}

@@ -89,6 +89,41 @@ func TestFormGlyphsAreHeld(t *testing.T) {
 	}
 }
 
+// TestDirectFontIsReadOnce pins that a font dictionary the resources hold
+// directly is read once for a page, however often Tf selects it, and that no more
+// than maxDirectFonts are kept.
+func TestDirectFontIsReadOnce(t *testing.T) {
+	t.Parallel()
+	doc, err := document.NewDocument(t.Context(), bytes.NewReader(nestPDF("")), int64(len(nestPDF(""))), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := graphics.NewMachine([4]float64{})
+	font := func() ast.PdfDict {
+		return ast.PdfDict{"Subtype": ast.PdfName("Type1"), "BaseFont": ast.PdfName("Helvetica")}
+	}
+	resources := ast.PdfDict{"Font": ast.PdfDict{"F1": font(), "F2": font()}}
+	first, ref := resolveFontFromResources(t.Context(), doc, machine, resources, "F1")
+	if first == nil || ref != FontUnattributable {
+		t.Fatalf("font %v, object %d", first, ref)
+	}
+	if again, _ := resolveFontFromResources(t.Context(), doc, machine, resources, "F1"); again != first {
+		t.Error("the font was read again")
+	}
+	if other, _ := resolveFontFromResources(t.Context(), doc, machine, resources, "F2"); other == nil || other == first {
+		t.Error("two dictionaries gave one font")
+	}
+	for range 2 * maxDirectFonts {
+		resources := ast.PdfDict{"Font": ast.PdfDict{"F1": font()}}
+		if f, _ := resolveFontFromResources(t.Context(), doc, machine, resources, "F1"); f == nil {
+			t.Fatal("no font")
+		}
+	}
+	if n := len(machine.DirectFonts); n > maxDirectFonts {
+		t.Errorf("%d fonts kept, want %d at the most", n, maxDirectFonts)
+	}
+}
+
 // runNest extracts the text of the page of data with the machine set up by with,
 // and returns the machine as the walk left it.
 func runNest(ctx context.Context, t *testing.T, data []byte, l models.Limits, with func(m *graphics.Machine)) (string, *graphics.Machine, error) {

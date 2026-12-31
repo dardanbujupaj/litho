@@ -172,6 +172,10 @@ type Machine struct {
 	// has read, by object number, while Staged holds objects: what a form draws
 	// is then the edit's and not the document's, which keeps it otherwise.
 	StagedForms map[int]FormUse
+	// DirectFonts keeps the fonts the caller driving the walk has read from
+	// dictionaries a /Font resource holds directly, by the address of the
+	// dictionary: no object number names them, so the document keeps none.
+	DirectFonts map[uintptr]DirectFont
 	// Chunk is a monotonically increasing counter bumped by text
 	// operators that start or reposition a new show-text chain
 	// (BT, ET, Td, TD, Tm, Tf, T*). Glyphs produced while it is
@@ -321,6 +325,13 @@ type Machine struct {
 	// After d1 the machine ignores the description's colour operators, as ISO
 	// 32000-1, 9.6.5, Table 113 requires of an uncoloured glyph.
 	Glyph *Type3Glyph
+}
+
+// DirectFont is a font read from a dictionary no indirect object holds.
+type DirectFont struct {
+	// Dict is the dictionary, held so that no other takes its address.
+	Dict ast.PdfDict
+	Font any
 }
 
 // NewMachine returns a [Machine] in the initial graphics state, its clipping
