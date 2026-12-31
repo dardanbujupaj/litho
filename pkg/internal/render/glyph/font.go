@@ -250,7 +250,7 @@ func Load(ctx context.Context, doc *document.Document, fontObj ast.PdfObject, op
 // loadSimple reads a Type 1, MMType1 or TrueType font.
 func (f *Font) loadSimple(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, opts Options) error {
 	desc := document.ResolveFontDescriptor(ctx, doc, fontDict)
-	flags := fontFlags(desc)
+	flags := fontFlags(ctx, doc, desc)
 	f.symbolic = flags&flagSymbolic != 0
 	baseFont := nameOf(ctx, doc, fontDict["BaseFont"])
 
@@ -358,7 +358,7 @@ func (f *Font) loadType0(ctx context.Context, doc *document.Document, fontDict a
 	req := models.FontRequest{
 		BaseFont: nameOf(ctx, doc, cidFont["BaseFont"]),
 		Subtype:  f.subtype,
-		Flags:    fontFlags(desc),
+		Flags:    fontFlags(ctx, doc, desc),
 		Encoding: nameOf(ctx, doc, fontDict["Encoding"]),
 		Ordering: ordering,
 	}
@@ -697,8 +697,8 @@ const (
 
 // fontFlags returns a font descriptor's /Flags, an unsigned 32-bit integer
 // (ISO 32000-1, 9.8.2), and 0 when it holds none.
-func fontFlags(desc ast.PdfDict) int {
-	v := document.Float(desc["Flags"])
+func fontFlags(ctx context.Context, doc *document.Document, desc ast.PdfDict) int {
+	v, _ := document.ResolveNumber(ctx, doc, desc["Flags"])
 	// Go leaves the conversion of a float past the int64 range to the platform:
 	// arm64 sets every flag, amd64 none.
 	if math.IsNaN(v) || v < math.MinInt64 || v >= math.MaxInt64 {

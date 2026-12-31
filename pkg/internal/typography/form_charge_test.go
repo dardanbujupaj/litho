@@ -207,3 +207,40 @@ func TestExtractFormTextOfRepeatedForms(t *testing.T) {
 		}
 	}
 }
+
+// openWith opens data, a file of [nestPDF], with objects written before its
+// trailer. The file loses its startxref, so its objects are found by a scan.
+func openWith(t *testing.T, data []byte, objects string) *document.Document {
+	t.Helper()
+	data = bytes.Replace(data, []byte("trailer\n"), []byte(objects+"trailer\n"), 1)
+	data = data[:bytes.LastIndex(data, []byte("startxref"))]
+	doc, err := document.NewDocument(t.Context(), bytes.NewReader(data), int64(len(data)), nil)
+	if err != nil {
+		t.Fatalf("NewDocument: %v", err)
+	}
+	return doc
+}
+
+// TestResolveFontReadsIndirectNumbers checks the numbers of a font written as
+// references (ISO 32000-1, 7.3.10): the first code its widths speak of, the
+// width of the codes they do not, and the flags of its descriptor.
+func TestResolveFontReadsIndirectNumbers(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	data := bytes.Replace(nestPDF("", nestForm{}), []byte("/BaseFont /Helvetica"),
+		[]byte("/BaseFont /Other /FirstChar 90 0 R /LastChar 90 0 R /Widths [700] /FontDescriptor "+
+			"<< /Type /FontDescriptor /FontName /Other /Flags 91 0 R /MissingWidth 92 0 R >>"), 1)
+	doc := openWith(t, data, "90 0 obj\n65\nendobj\n91 0 obj\n4\nendobj\n92 0 obj\n300\nendobj\n")
+	dict, err := document.ResolveDict(ctx, doc, ast.PdfIndirectRef{ObjectNum: 4})
+	if err != nil {
+		t.Fatalf("ResolveDict: %v", err)
+	}
+	var font Font
+	resolveSimpleFontMetrics(ctx, doc, dict, &font)
+	if font.FirstChar != 65 || font.LastChar != 65 || font.MissingWidth != 300 {
+		t.Errorf("codes %d to %d, missing width %v; want 65 to 65 and 300", font.FirstChar, font.LastChar, font.MissingWidth)
+	}
+	if !fontIsSymbolicByFlags(ctx, doc, dict) {
+		t.Error("the font was not read as symbolic")
+	}
+}

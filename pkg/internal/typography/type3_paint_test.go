@@ -240,3 +240,15 @@ func TestType3ScopeCachePastItsCap(t *testing.T) {
 		})
 	}
 }
+
+// TestType3PaintsAnIndirectSubtype places the image a glyph paints when its
+// /Subtype is written as a reference (ISO 32000-1, 7.3.10).
+func TestType3PaintsAnIndirectSubtype(t *testing.T) {
+	t.Parallel()
+	doc := openWith(t, nestPDF("", nestForm{}), "90 0 obj\n/Image\nendobj\n")
+	image := ast.NewStream(ast.PdfDict{"Subtype": ast.PdfIndirectRef{ObjectNum: 90}}, nil)
+	painter := type3Painter{doc: doc, resources: ast.PdfDict{"XObject": ast.PdfDict{"I0": image}}}
+	if box, ok := painter.xobjectBox(t.Context(), ast.PdfName("I0")); !ok || box != rectCorners(0, 0, 1, 1) {
+		t.Errorf("box %v, %t; want the unit square", box, ok)
+	}
+}

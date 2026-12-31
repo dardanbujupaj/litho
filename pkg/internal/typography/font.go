@@ -1467,7 +1467,7 @@ func resolveType0Metrics(ctx context.Context, doc *document.Document, fontDict a
 				// /DW is the default glyph width for CIDFonts (default 1000 per spec).
 				font.MissingWidth = 1000.0
 				if dwObj, ok := cidDict["DW"]; ok {
-					font.MissingWidth = document.Float(dwObj)
+					font.MissingWidth, _ = document.ResolveNumber(ctx, doc, dwObj)
 					font.DWStated = true
 				}
 				// /W encodes per-CID or range widths.
@@ -1482,7 +1482,8 @@ func resolveType0Metrics(ctx context.Context, doc *document.Document, fontDict a
 				}
 				// /WMode: 0 = horizontal, 1 = vertical.
 				if wmObj, ok := cidDict["WMode"]; ok {
-					font.WMode = int(document.Float(wmObj))
+					mode, _ := document.ResolveNumber(ctx, doc, wmObj)
+					font.WMode = int(mode)
 				}
 				// /DW2: default vertical displacement [vY w1].
 				if dw2Obj, ok := cidDict["DW2"]; ok {
@@ -1511,7 +1512,8 @@ func resolveType0Metrics(ctx context.Context, doc *document.Document, fontDict a
 	// Also check /WMode on the font dictionary itself (some producers put it here).
 	if font.WMode == 0 {
 		if wmObj, ok := fontDict["WMode"]; ok {
-			font.WMode = int(document.Float(wmObj))
+			mode, _ := document.ResolveNumber(ctx, doc, wmObj)
+			font.WMode = int(mode)
 		}
 	}
 
@@ -1555,7 +1557,7 @@ func cmapWritingMode(ctx context.Context, doc *document.Document, fontDict ast.P
 			return m.WMode()
 		}
 	case ast.PdfStream:
-		if wm, ok := enc.Dict["WMode"]; ok && document.Float(wm) == 1 {
+		if wm, _ := document.ResolveNumber(ctx, doc, enc.Dict["WMode"]); wm == 1 {
 			return 1
 		}
 	}
@@ -1566,10 +1568,12 @@ func cmapWritingMode(ctx context.Context, doc *document.Document, fontDict ast.P
 // font, a Type 3 one included, and which entries /Widths states as numbers.
 func resolveWidthsArray(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, font *Font) {
 	if fcObj, ok := fontDict["FirstChar"]; ok {
-		font.FirstChar = int(document.Float(fcObj))
+		first, _ := document.ResolveNumber(ctx, doc, fcObj)
+		font.FirstChar = int(first)
 	}
 	if lcObj, ok := fontDict["LastChar"]; ok {
-		font.LastChar = int(document.Float(lcObj))
+		last, _ := document.ResolveNumber(ctx, doc, lcObj)
+		font.LastChar = int(last)
 	}
 	if wObj, ok := fontDict["Widths"]; ok {
 		wArr, err := document.ResolveArray(ctx, doc, wObj)
@@ -1599,7 +1603,7 @@ func resolveSimpleFontMetrics(ctx context.Context, doc *document.Document, fontD
 		}
 		if fdDict != nil {
 			if mwObj, ok := fdDict["MissingWidth"]; ok {
-				font.MissingWidth = document.Float(mwObj)
+				font.MissingWidth, _ = document.ResolveNumber(ctx, doc, mwObj)
 			}
 		}
 	}
@@ -3148,16 +3152,9 @@ func fontIsSymbolicByFlags(ctx context.Context, doc *document.Document, fontDict
 	if fdDict == nil {
 		return false
 	}
-	flagsObj, ok := fdDict["Flags"]
-	if !ok {
-		return false
-	}
-	flagsInt, ok := flagsObj.(ast.PdfInt)
-	if !ok {
-		return false
-	}
+	flags, err := document.ResolveInt(ctx, doc, fdDict["Flags"])
 	const symbolicBit = 1 << 2 // bit 3 in Adobe's 1-indexed numbering
-	return intconv.Clamp(flagsInt)&symbolicBit != 0
+	return err == nil && intconv.Clamp(flags)&symbolicBit != 0
 }
 
 // trueTypeTakesStandardEncoding reports whether a TrueType font that states
@@ -3197,9 +3194,9 @@ func trueTypeTakesStandardEncoding(ctx context.Context, doc *document.Document, 
 	if fdDict == nil {
 		return false
 	}
-	flags, ok := fdDict["Flags"].(ast.PdfInt)
+	flags, err := document.ResolveInt(ctx, doc, fdDict["Flags"])
 	const nonsymbolicBit = 1 << 5 // bit 6 in Adobe's 1-indexed numbering
-	return ok && intconv.Clamp(flags)&nonsymbolicBit != 0
+	return err == nil && intconv.Clamp(flags)&nonsymbolicBit != 0
 }
 
 // applyTrueTypeBuiltinEncoding switches font.Encoding to the Mac OS standard

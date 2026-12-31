@@ -107,7 +107,10 @@ func (p type3Painter) xobjectBox(ctx context.Context, name ast.PdfObject) ([4][2
 	if !ok {
 		return [4][2]float64{}, false
 	}
-	subtype, _ := stream.Dict["Subtype"].(ast.PdfName)
+	subtype, err := document.ResolveName(ctx, p.doc, stream.Dict["Subtype"])
+	if err != nil {
+		return [4][2]float64{}, false
+	}
 	switch subtype {
 	case "Image":
 		return rectCorners(0, 0, 1, 1), true
