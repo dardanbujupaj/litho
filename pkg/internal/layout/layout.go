@@ -556,44 +556,10 @@ func (e *engine) clipPerPage(ops []typeset.PathOp) map[int][]typeset.PathOp {
 func groupOf(it *ditem, content []typeset.Fragment) *typeset.Group {
 	fx := it.effects()
 	g := &typeset.Group{Transform: groupTransform(it), Clip: fx.clip, Opacity: fx.opacity, Blend: fx.blend, Content: content}
-	if fx.isolate || fx.mask != nil || (fx.opacity < 1 || fx.blend != typeset.BlendNormal) && !oneObject(content) {
+	if fx.isolate || fx.mask != nil || (fx.opacity < 1 || fx.blend != typeset.BlendNormal) && !typeset.OneObject(content) {
 		g.Transparency = &typeset.TransparencyGroup{Isolated: true, Mask: fx.mask}
 	}
 	return g
-}
-
-// oneObject reports content that paints one object: a path that fills or
-// strokes, or an image, alone or in groups that move or clip it and
-// composite it plainly. Constant alpha applied to it equals that alpha
-// applied to a group of it. A path filled and stroked paints its stroke
-// over its fill, and the glyphs of a text run can overlap: viewers
-// composite each on its own.
-//
-// # Corpus evidence
-//
-//   - probe, html: poppler shows the overlap of the fill and the stroke of
-//     one B operator at alpha 0.5 as (127, 63, 191), blue over red over
-//     white, and two overlapping glyphs of one text object at alpha 0.5
-//     as (63, 63, 255): neither as one object.
-func oneObject(content []typeset.Fragment) bool {
-	// TODO: one copy with oneObject in pkg/internal/svg/render.go; typeset could hold it.
-	for len(content) == 1 {
-		g, ok := content[0].(*typeset.Group)
-		if !ok {
-			switch v := content[0].(type) {
-			case *typeset.Path:
-				return v.Fill == nil || v.Stroke == nil
-			case *typeset.Image:
-				return true
-			}
-			return false
-		}
-		if g.Transparency != nil || g.Blend != typeset.BlendNormal {
-			return false
-		}
-		content = g.Content
-	}
-	return false
 }
 
 // groupTransform returns the transform of the group it: none for a fixed
@@ -870,7 +836,7 @@ func (e *engine) pageLayer(l *css.BackgroundLayer, area, whole typeset.Rect, ble
 	if len(g.Content) == 0 {
 		return nil
 	}
-	if blend != typeset.BlendNormal && !oneObject(g.Content) {
+	if blend != typeset.BlendNormal && !typeset.OneObject(g.Content) {
 		g.Transparency = &typeset.TransparencyGroup{Isolated: true}
 	}
 	return g

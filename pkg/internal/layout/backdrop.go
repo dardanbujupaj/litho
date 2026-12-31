@@ -186,7 +186,7 @@ func (e *engine) backdropped(it *ditem, frags []typeset.Fragment, page int) []ty
 		// The element's rendering blends with its filtered backdrop as a
 		// stacking context does with its backdrop (CSS Compositing 1, 3.2).
 		g := &typeset.Group{Transform: typeset.Identity, Opacity: 1, Blend: bd.blend, Content: kept}
-		if !oneObject(kept) {
+		if !typeset.OneObject(kept) {
 			g.Transparency = &typeset.TransparencyGroup{Isolated: true}
 		}
 		kept = []typeset.Fragment{g}
