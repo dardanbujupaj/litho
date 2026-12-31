@@ -688,7 +688,9 @@ func (r *renderer) nativeImage(s *scope, name ast.PdfName, stream ast.PdfStream,
 // [renderer.nativeImage] describes, of a blending colour space of n
 // components, nil when they do not decode at width by height in that many.
 func (r *renderer) nativePlanes(s *scope, name ast.PdfName, stream ast.PdfStream, n, width, height int) []image.Image {
-	native, ok, err := pdfimage.DecodeStreamNative(r.ctx, r.doc, &document.Page{Dict: r.page.Dict, Resources: s.resources}, name, stream)
+	page := &document.Page{Dict: r.page.Dict}
+	page.SetResources(s.resources)
+	native, ok, err := pdfimage.DecodeStreamNative(r.ctx, r.doc, page, name, stream)
 	if err != nil {
 		r.doc.Logger.Debug("render: reading an image's own components", slog.String("image", string(name)), slog.Any("err", err))
 		return nil

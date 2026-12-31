@@ -263,7 +263,7 @@ func (m *templateMatch) copies(ctx context.Context, page *document.Page, t *temp
 // its resources (ISO 32000-1, 7.8.2, 7.8.3).
 func (m *templateMatch) paints(ctx context.Context, page *document.Page, t *templatePage, attrs pageAttributes) bool {
 	if m.budget.same(ctx, m.doc, page.Dict["Contents"], m.rev, t.dict["Contents"]) &&
-		m.budget.same(ctx, m.doc, dictObject(page.Resources), m.rev, dictObject(attrs.resources)) {
+		m.budget.same(ctx, m.doc, dictObject(page.MergedResources(ctx, m.doc)), m.rev, dictObject(attrs.resources)) {
 		return true
 	}
 	return !m.budget.exhausted && m.wraps(ctx, page, t, attrs)
@@ -300,7 +300,7 @@ func (m *templateMatch) attributes(ctx context.Context, t *templatePage) pageAtt
 	}
 	var attrs pageAttributes
 	if p := m.signed[t.num]; t.num > 0 && p != nil {
-		attrs = pageAttributes{resources: p.Resources, mediaBox: p.MediaBox, cropBox: p.DeclaredCropBox, rotate: p.Rotate}
+		attrs = pageAttributes{resources: p.MergedResources(ctx, m.rev), mediaBox: p.MediaBox, cropBox: p.DeclaredCropBox, rotate: p.Rotate}
 		m.attrs[t] = attrs
 		return attrs
 	}

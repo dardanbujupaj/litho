@@ -122,7 +122,7 @@ func TestTextBearingXObjects_SharedFormsDecodedOnce(t *testing.T) {
 	// parse as streams answers instantly and would pass this test while
 	// exercising nothing: the first version of it closed one brace too few, so
 	// /Length landed inside /Resources and every form resolved to a plain dict.
-	top, err := document.ResolveDict(ctx, doc, pages[0].Resources["XObject"])
+	top, err := document.ResolveDict(ctx, doc, pages[0].DrawResources["XObject"])
 	if err != nil || len(top) != 4 {
 		t.Fatalf("fixture is wrong: page names %d form resources (err %v), want 4", len(top), err)
 	}

@@ -108,7 +108,7 @@ func TestNativeBlack(t *testing.T) {
 			if bytes.Equal(got, make([]byte, tc.components)) {
 				t.Fatal("NativeBlack returned zero samples, which the space shows blue")
 			}
-			sc, err := NewSampleColor(ctx, doc, stream.Dict["ColorSpace"], page.Resources, page.Dict, icc.RelativeColorimetric)
+			sc, err := NewSampleColor(ctx, doc, stream.Dict["ColorSpace"], page.DrawResources, page.Dict, icc.RelativeColorimetric)
 			if err != nil {
 				t.Fatalf("NewSampleColor: %v", err)
 			}

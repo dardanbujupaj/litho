@@ -629,7 +629,7 @@ func TestColorTransform_SRGBOutputIntentReadsAsIs(t *testing.T) {
 
 	ctx, doc, page := managedPDF(t, "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1 /DestOutputProfile 5 0 R >>]",
 		"/DeviceRGB", "", 1, []byte{0, 175, 255}, profileObj(3, icc.SRGBProfile()))
-	cc := colorContext{resources: page.Resources, page: page.Dict}
+	cc := colorContext{resources: page.DrawResources, page: page.Dict}
 	if tr := colorTransform(ctx, doc, ast.PdfName("DeviceRGB"), "DeviceRGB", 3, icc.RelativeColorimetric, cc); tr != nil {
 		t.Errorf("an sRGB output intent gave a transform, want none")
 	}

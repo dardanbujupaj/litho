@@ -26,7 +26,7 @@ import (
 func ExtractImages(ctx context.Context, doc *document.Document, page *document.Page) (_ []models.ImageMeta, err error) {
 	ctx, end := limits.Whole(ctx)
 	defer end(&err)
-	xobjObj, ok := page.Resources["XObject"]
+	xobjObj, ok := page.MergedResources(ctx, doc)["XObject"]
 	if !ok {
 		return nil, nil
 	}
@@ -162,7 +162,7 @@ type imageVisitor func(name string, objNum int, stream ast.PdfStream, resources 
 // normal appearances. It reports whether it left out resources nested too deep.
 func walkPageImages(ctx context.Context, doc *document.Document, page *document.Page, visit imageVisitor) (deeper bool) {
 	walk := &imageWalk{seen: make(map[int]bool)}
-	if walkImages(ctx, doc, page.Resources, walk, 0, visit) {
+	if walkImages(ctx, doc, page.MergedResources(ctx, doc), walk, 0, visit) {
 		walkAnnotationImages(ctx, doc, page, walk, visit)
 	}
 	return walk.deeper

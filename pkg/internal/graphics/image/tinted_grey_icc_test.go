@@ -112,7 +112,7 @@ func TestSampleColor_TintedGreyProfile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lookupImage: %v", err)
 	}
-	sc, err := NewSampleColor(ctx, doc, stream.Dict["ColorSpace"], page.Resources, page.Dict, icc.RelativeColorimetric)
+	sc, err := NewSampleColor(ctx, doc, stream.Dict["ColorSpace"], page.DrawResources, page.Dict, icc.RelativeColorimetric)
 	if err != nil {
 		t.Fatalf("NewSampleColor: %v", err)
 	}

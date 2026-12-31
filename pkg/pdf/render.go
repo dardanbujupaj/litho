@@ -503,7 +503,7 @@ func renderImage(ctx context.Context, doc *document.Document, pg *document.Page,
 func largestPicture(ctx context.Context, doc *document.Document, pg *document.Page) int64 {
 	var most int64
 	limit := limits.WithDefaults(doc.Limits()).MaxImagePixels
-	xobjects, _ := document.ResolveDict(ctx, doc, pg.Resources["XObject"])
+	xobjects, _ := document.ResolveDict(ctx, doc, pg.MergedResources(ctx, doc)["XObject"])
 	for _, o := range xobjects {
 		s, err := document.ResolveStream(ctx, doc, o)
 		if err != nil || s.Dict["Subtype"] != ast.PdfName("Image") {

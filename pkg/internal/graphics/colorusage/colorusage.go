@@ -131,7 +131,7 @@ func Page(ctx context.Context, doc *document.Document, page *document.Page) (_ [
 	if err != nil {
 		return nil, fmt.Errorf("parsing page content: %w", err)
 	}
-	if err := w.walk(ctx, ops, page.Resources, 0, 0); err != nil {
+	if err := w.walk(ctx, ops, page.MergedResources(ctx, doc), 0, 0); err != nil {
 		return nil, err
 	}
 	if err := w.annotations(ctx, page); err != nil {
@@ -561,6 +561,7 @@ func (w *walker) annotations(ctx context.Context, page *document.Page) error {
 	if err != nil {
 		return nil //nolint:nilerr // a page whose /Annots does not resolve shows no annotation
 	}
+	resources := page.MergedResources(ctx, w.doc)
 	for _, a := range annots {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -574,7 +575,7 @@ func (w *walker) annotations(ctx context.Context, page *document.Page) error {
 			continue
 		}
 		for _, kind := range []ast.PdfName{"N", "R", "D"} {
-			if err := w.appearance(ctx, ap[kind], page.Resources); err != nil {
+			if err := w.appearance(ctx, ap[kind], resources); err != nil {
 				return err
 			}
 		}

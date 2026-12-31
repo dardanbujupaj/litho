@@ -881,7 +881,7 @@ func pageMaxMCID(ctx context.Context, alloc *writer.ObjAllocator, doc *document.
 		case ast.PdfName:
 			if !propertiesRead {
 				propertiesRead = true
-				resources := latestPage(ctx, alloc, doc, page).Resources
+				resources := latestPage(ctx, alloc, doc, page).MergedResources(ctx, doc)
 				properties, _ = resolveDictAllocFirst(ctx, alloc, doc, resources["Properties"])
 			}
 			props, _ = resolveDictAllocFirst(ctx, alloc, doc, properties[v])

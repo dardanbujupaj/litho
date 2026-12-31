@@ -1476,7 +1476,7 @@ func DecodeImageSamples(ctx context.Context, doc *document.Document, page *docum
 // through the document would miss: it would return the original, and the
 // second edit would silently undo the first.
 func DecodeStreamSamples(ctx context.Context, doc *document.Document, page *document.Page, name ast.PdfName, stream ast.PdfStream) (image.Image, error) {
-	return decodeImagePixels(ctx, doc, name, stream, pageColorContext(page))
+	return decodeImagePixels(ctx, doc, name, stream, pageColorContext(ctx, doc, page))
 }
 
 // NativeSamples are the samples of an image in its own colour space: one byte
@@ -1511,13 +1511,13 @@ func DecodeImageNative(ctx context.Context, doc *document.Document, page *docume
 // already holds, read against page's own resources. See [DecodeStreamSamples]
 // for why a caller needs it.
 func DecodeStreamNative(ctx context.Context, doc *document.Document, page *document.Page, name ast.PdfName, stream ast.PdfStream) (NativeSamples, bool, error) {
-	return decodeNative(ctx, doc, name, stream, pageColorContext(page))
+	return decodeNative(ctx, doc, name, stream, pageColorContext(ctx, doc, page))
 }
 
 // pageColorContext reads an image against the resources and dictionary of the
 // page that paints it.
-func pageColorContext(page *document.Page) colorContext {
-	return colorContext{resources: page.Resources, page: page.Dict}
+func pageColorContext(ctx context.Context, doc *document.Document, page *document.Page) colorContext {
+	return colorContext{resources: page.MergedResources(ctx, doc), page: page.Dict}
 }
 
 func decodeNative(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cc colorContext) (NativeSamples, bool, error) {
@@ -1607,7 +1607,7 @@ func captureNative(native *NativeSamples, data []byte, decode []float64, compone
 
 // lookupImage finds the image stream DecodeImage decodes.
 func lookupImage(ctx context.Context, doc *document.Document, page *document.Page, name ast.PdfName) (ast.PdfStream, colorContext, error) {
-	xobjDict, err := document.ResolveDict(ctx, doc, page.Resources["XObject"])
+	xobjDict, err := document.ResolveDict(ctx, doc, page.MergedResources(ctx, doc)["XObject"])
 	if err != nil {
 		doc.Logger.Debug("resolving the page's /XObject resources", slog.Any("err", err))
 	} else if obj, ok := xobjDict[name]; ok {
@@ -1618,7 +1618,7 @@ func lookupImage(ctx context.Context, doc *document.Document, page *document.Pag
 		if stream.Dict == nil {
 			return ast.PdfStream{}, colorContext{}, fmt.Errorf("image %q is not a stream", string(name))
 		}
-		return stream, pageColorContext(page), nil
+		return stream, pageColorContext(ctx, doc, page), nil
 	}
 	stream, resources, err := findImage(ctx, doc, page, string(name))
 	if err != nil {

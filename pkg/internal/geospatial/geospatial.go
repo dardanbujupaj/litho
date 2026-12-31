@@ -47,8 +47,8 @@ func ExtractGeoData(ctx context.Context, doc *document.Document, page *document.
 	}
 
 	// Check Image XObjects for /Measure dictionaries.
-	if page.Resources != nil {
-		if xobjObj, ok := page.Resources["XObject"]; ok {
+	if resources := page.MergedResources(ctx, doc); resources != nil {
+		if xobjObj, ok := resources["XObject"]; ok {
 			xobjDict, err := document.ResolveDict(ctx, doc, xobjObj)
 			if err == nil {
 				for _, name := range slices.Sorted(maps.Keys(xobjDict)) {

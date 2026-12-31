@@ -87,7 +87,7 @@ func StagedPages(ctx context.Context, alloc *writer.ObjAllocator, doc *document.
 func stagedPage(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, ref ast.PdfIndirectRef, dict ast.PdfDict) *document.Page {
 	page := &document.Page{Ref: ref, Dict: dict, UserUnit: 1}
 	if res, err := resolveDictAllocFirst(ctx, alloc, doc, dict["Resources"]); err == nil {
-		page.Resources, page.DrawResources = res, res
+		page.SetResources(res)
 	}
 	box := func(key ast.PdfName) ast.PdfArray {
 		return stagedRectangle(ctx, alloc, doc, dict[key])
@@ -195,8 +195,8 @@ func WriteStagedPages(ctx context.Context, dst io.Writer, alloc *writer.ObjAlloc
 			if err := copyEntry("Resources", resources); err != nil {
 				return err
 			}
-		} else if page.Resources != nil {
-			if err := copyEntry("Resources", page.Resources); err != nil {
+		} else if resources := page.MergedResources(ctx, doc); resources != nil {
+			if err := copyEntry("Resources", resources); err != nil {
 				return err
 			}
 		}

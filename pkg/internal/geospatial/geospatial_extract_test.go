@@ -119,18 +119,18 @@ func TestExtractGeoData_EPSGFromWKT(t *testing.T) {
 func TestExtractGeoData_XObjectMeasure(t *testing.T) {
 	page := &document.Page{
 		Dict: ast.PdfDict{"Type": ast.PdfName("Page")},
-		Resources: ast.PdfDict{
-			"XObject": ast.PdfDict{
-				"Im0": ast.PdfStream{
-					Dict: ast.PdfDict{
-						"Type":    ast.PdfName("XObject"),
-						"Subtype": ast.PdfName("Image"),
-						"Measure": geoMeasure(ast.PdfDict{"Type": ast.PdfName("PROJCS")}),
-					},
+	}
+	page.SetResources(ast.PdfDict{
+		"XObject": ast.PdfDict{
+			"Im0": ast.PdfStream{
+				Dict: ast.PdfDict{
+					"Type":    ast.PdfName("XObject"),
+					"Subtype": ast.PdfName("Image"),
+					"Measure": geoMeasure(ast.PdfDict{"Type": ast.PdfName("PROJCS")}),
 				},
 			},
 		},
-	}
+	})
 
 	got, err := ExtractGeoData(context.Background(), nil, page)
 	if err != nil {
@@ -203,12 +203,12 @@ func TestExtractGeoData_XObjectsInNameOrder(t *testing.T) {
 	}
 	page := &document.Page{
 		Dict: ast.PdfDict{"Type": ast.PdfName("Page")},
-		Resources: ast.PdfDict{"XObject": ast.PdfDict{
-			"Im2": image("PROJCS"),
-			"Im0": image("GEOGCS"),
-			"Im1": image("GEOCCS"),
-		}},
 	}
+	page.SetResources(ast.PdfDict{"XObject": ast.PdfDict{
+		"Im2": image("PROJCS"),
+		"Im0": image("GEOGCS"),
+		"Im1": image("GEOCCS"),
+	}})
 
 	want := []string{"GEOGCS", "GEOCCS", "PROJCS"}
 	// Go randomizes map iteration per range statement, so an unsorted walk

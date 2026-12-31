@@ -30,7 +30,7 @@ func BenchmarkConvertPixels(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		if _, err := im.ConvertXObject(ctx, imageRef, pg.Resources, pg.Dict); err != nil {
+		if _, err := im.ConvertXObject(ctx, imageRef, pg.DrawResources, pg.Dict); err != nil {
 			b.Fatal(err)
 		}
 	}

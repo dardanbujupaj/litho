@@ -944,7 +944,7 @@ func extractElements(ctx context.Context, doc *document.Document, machine *graph
 	}
 	resources := page.DrawResources
 	if record.merged {
-		resources = page.Resources
+		resources = page.MergedResources(ctx, doc)
 	}
 	// The annotations draw over the page in its initial graphics state
 	// (ISO 32000-1, 12.5.5), not in whatever state the page's content
@@ -1053,7 +1053,7 @@ type extractionRecord struct {
 	fontRefs bool
 	pageOps  bool
 	runFonts bool
-	// merged resolves the page's names in [document.Page.Resources], the
+	// merged resolves the page's names in [document.Page.MergedResources], the
 	// merge of every ancestor's, rather than in the dictionary a viewer
 	// draws with, [document.Page.DrawResources]. A caller removing or
 	// measuring content reads what any lenient viewer may draw, so a
@@ -1131,9 +1131,9 @@ func ExtractElements(ctx context.Context, doc *document.Document, machine *graph
 // The origins describe these elements as returned. [CoalesceElements] merges
 // and drops entries, so origins do not survive it; correlate first.
 //
-// The page's names resolve in [document.Page.Resources], the merge of every
-// ancestor's: a caller editing content by its origins reaches all a lenient
-// viewer may draw.
+// The page's names resolve in [document.Page.MergedResources], the merge of
+// every ancestor's: a caller editing content by its origins reaches all a
+// lenient viewer may draw.
 func ExtractElementsWithOrigins(ctx context.Context, doc *document.Document, machine *graphics.Machine, page *document.Page, ops []content.Operation) ([]models.TextElement, []int, error) {
 	ex, err := extractElements(ctx, doc, machine, page, ops, extractionRecord{origins: true, merged: true})
 	return ex.elements, ex.origins, err

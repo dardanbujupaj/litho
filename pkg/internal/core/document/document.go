@@ -79,6 +79,7 @@ type Document struct {
 	textVisCache     map[int]any         // text visibility verdicts by page object number
 	textVisBytes     int64               // bytes retained by textVisCache, bounded by limits.MaxTextVisibilityCacheBytes
 	mu               sync.RWMutex        // protects objectCache, fontCache, cmapCache, objStmCache, fontProgCache, colorCache, formCache, formUses, textVisCache, formatViolations and xrefEntries once construction completes
+	merged           mergedResources     // the resources merged last, see [Page.MergedResources]
 	runMu            sync.Mutex          // serializes compliance-engine validation runs
 	xrefAugment      xrefAugmentation    // runs the raw-bytes augmentation of xrefEntries to completion at most once
 	xrefAugmented    bool                // the augmentation added or overrode an entry; protected by mu

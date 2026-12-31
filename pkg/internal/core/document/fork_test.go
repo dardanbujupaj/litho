@@ -42,6 +42,7 @@ var forkFields = map[string]string{
 	"formCache":               "fresh",
 	"formCacheBytes":          "fresh",
 	"formUses":                "fresh",
+	"merged":                  "fresh",
 	"textVisCache":            "fresh",
 	"textVisBytes":            "fresh",
 	"mu":                      "fresh",

@@ -21,7 +21,7 @@ func TestImagesNestedTooDeep(t *testing.T) {
 		objs = append(objs, "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n0\nendstream")
 		ctx, doc, page := imagePDF(t, objs)
 		images, listErr := ExtractImagesRecursive(ctx, doc, page)
-		n, err := CountResourceImages(ctx, doc, page.Resources)
+		n, err := CountResourceImages(ctx, doc, page.DrawResources)
 		if deep := forms > limits.MaxFormDepthCeiling; (listErr != nil) != deep || (err != nil) != deep || n != len(images) {
 			t.Errorf("%d forms deep: listed %d images, %v; counted %d, %v", forms, len(images), listErr, n, err)
 		}

@@ -169,7 +169,7 @@ func instantiatedObjects(ctx context.Context, doc, rev *document.Document, polic
 	}
 	signed, _ := byObjectNumber(signedPages)
 	m := newTemplateMatch(doc, rev, signed, policy)
-	var roots []ast.PdfObject
+	drawn := newDrawnWalk(doc)
 	seen := make(map[int]bool)
 	for i, p := range currentPages {
 		if i%100 == 0 {
@@ -185,19 +185,13 @@ func instantiatedObjects(ctx context.Context, doc, rev *document.Document, polic
 		if !m.instantiates(ctx, p) {
 			continue
 		}
-		for key, value := range p.Dict {
-			if key != "Annots" && key != "Parent" {
-				roots = append(roots, value)
-			}
-		}
-		if p.Resources != nil {
-			roots = append(roots, p.Resources)
+		// Walked page by page: what a page's resources merge to is as large
+		// as what its ancestors name.
+		if err := drawn.walk(ctx, pageRoots(ctx, doc, p)); err != nil {
+			return nil, err
 		}
 	}
-	if len(roots) == 0 {
-		return nil, nil
-	}
-	return drawnFrom(ctx, doc, roots)
+	return drawn.reached, nil
 }
 
 // inExternalFile reports whether a stream dictionary places the stream's data
@@ -260,10 +254,10 @@ func (m *templateMatch) wraps(ctx context.Context, page *document.Page, t *templ
 		return false
 	}
 	name, ok := m.paintedForm(ctx, wrapperNum, wrapper)
-	if !ok || !m.namesOnly(ctx, page.Resources, name) {
+	if !ok || !m.namesOnly(ctx, page.MergedResources(ctx, m.doc), name) {
 		return false
 	}
-	xobjects, err := document.ResolveDict(ctx, m.doc, page.Resources["XObject"])
+	xobjects, err := document.ResolveDict(ctx, m.doc, page.MergedResources(ctx, m.doc)["XObject"])
 	if err != nil || xobjects == nil {
 		return false
 	}

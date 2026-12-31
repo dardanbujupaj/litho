@@ -552,7 +552,8 @@ func targetImageBoxes(
 	page *document.Page,
 	targets map[int]bool,
 ) ([]graphics.ImageBox, []unmeasuredForm, error) {
-	if !resourcesNameTarget(ctx, alloc, doc, page.Resources, targets) {
+	resources := page.MergedResources(ctx, doc)
+	if !resourcesNameTarget(ctx, alloc, doc, resources, targets) {
 		return nil, nil, nil
 	}
 	data, err := collectLatestPageContents(ctx, alloc, doc, page)
@@ -565,7 +566,7 @@ func targetImageBoxes(
 	}
 	machine := graphics.NewMachine(pageBox(ctx, alloc, doc, page))
 	machine.Doc = doc
-	machine.Resources = page.Resources
+	machine.Resources = resources
 	machine.IgnoreOCVisibility = true
 	machine.RecordImageBoxes = true
 	// The page as staged, as [RedactPageRegions] reads it.

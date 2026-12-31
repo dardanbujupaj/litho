@@ -332,7 +332,8 @@ func redactFormText(
 	outlines.install(machine)
 	// The form is read as a page of its own: its operations are the ones
 	// the glyphs are attributed to, and its names resolve in its resources.
-	pseudo := &document.Page{Dict: ast.PdfDict{}, Resources: resources, DrawResources: resources}
+	pseudo := &document.Page{Dict: ast.PdfDict{}}
+	pseudo.SetResources(resources)
 	elements, attr, err := typography.ExtractElementsAttributed(ctx, doc, machine, pseudo, ops)
 	if err != nil {
 		return fmt.Errorf("extracting a form's text: %w", err)

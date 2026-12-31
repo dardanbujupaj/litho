@@ -48,7 +48,7 @@ var defaultSpaces = []ast.PdfName{"DefaultGray", "DefaultRGB", "DefaultCMYK"}
 //   - litho/pdf colouroff_2b.pdf: a coloured tiling cell selects a /CS0 only the
 //     page defines, and both renderers fill it in black, as with no space.
 func (r *renderer) withPageNames(ref ast.PdfIndirectRef, own ast.PdfDict) ast.PdfDict {
-	page := r.page.Resources
+	page := r.page.MergedResources(r.ctx, r.doc)
 	if own == nil || page == nil {
 		return own
 	}

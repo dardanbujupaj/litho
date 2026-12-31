@@ -536,7 +536,7 @@ func TestMerge_ListingsOfOneReaderStayApart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			forms, _ := document.ResolveDict(ctx, r.doc, page.Resources["XObject"])
+			forms, _ := document.ResolveDict(ctx, r.doc, page.DrawResources["XObject"])
 			form, _ := document.ResolveObject(ctx, r.doc, forms["Fm"])
 			stream, _ := form.(ast.PdfStream)
 			res, _ := document.ResolveDict(ctx, r.doc, stream.Dict["Resources"])

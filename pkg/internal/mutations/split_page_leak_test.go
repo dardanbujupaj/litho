@@ -187,7 +187,7 @@ func TestSplitKeepsInheritedAttributes(t *testing.T) {
 	}
 
 	for i, page := range pages {
-		if page.Resources == nil {
+		if page.MergedResources(ctx, doc) == nil {
 			t.Errorf("page %d lost the /Resources it inherited, so its font is gone", i+1)
 		}
 		if page.MediaBox == nil {

@@ -33,7 +33,8 @@ func TestDecodeImage_UndoesMatte(t *testing.T) {
 		"SMask":            smask,
 	}, []byte{64, 0, 0, 10, 10, 10})
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{Resources: ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}}}
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}})
 
 	img, err := DecodeImage(context.Background(), doc, page, "Im0")
 	if err != nil {
@@ -71,7 +72,8 @@ func TestDecodeImage_MatteMaskTakesItsImageDimensions(t *testing.T) {
 		"SMask":            smask,
 	}, []byte{64, 0, 0, 10, 10, 10})
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{Resources: ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}}}
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}})
 
 	img, err := DecodeImage(context.Background(), doc, page, "Im0")
 	if err != nil {

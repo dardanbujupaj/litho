@@ -76,7 +76,7 @@ func TestDecodeMaskAt_ReducedUnderAGrayOutputIntent(t *testing.T) {
 	samples := bytes.Repeat([]byte{200}, 16)
 	ctx, doc, page := managedPDF(t, grayIntent, "/DeviceGray", "", len(samples), samples,
 		profileObj(1, flatProfile("GRAY", 25)))
-	stream, err := document.ResolveStream(ctx, doc, page.Resources["XObject"].(ast.PdfDict)["Im0"])
+	stream, err := document.ResolveStream(ctx, doc, page.DrawResources["XObject"].(ast.PdfDict)["Im0"])
 	if err != nil {
 		t.Fatalf("ResolveStream: %v", err)
 	}

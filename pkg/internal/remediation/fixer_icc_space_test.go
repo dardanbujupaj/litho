@@ -117,7 +117,7 @@ func TestRemediatePDFA1_ReencodesV4ICCBasedProfilesAsV2(t *testing.T) {
 		return ref, got
 	}
 
-	res := firstPage(t, ctx, out).Resources
+	res := firstPage(t, ctx, out).MergedResources(ctx, out)
 	cs, _ := document.ResolveDict(ctx, out, res["ColorSpace"])
 	xo, _ := document.ResolveDict(ctx, out, res["XObject"])
 	pageRef, _ := profileOf(t, cs["CS0"])

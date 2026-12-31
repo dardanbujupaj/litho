@@ -103,13 +103,12 @@ func TestDecodeImage_DeviceGray(t *testing.T) {
 	}, pixels)
 
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{
-		Resources: ast.PdfDict{
-			"XObject": ast.PdfDict{
-				"Im0": stream,
-			},
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{
+		"XObject": ast.PdfDict{
+			"Im0": stream,
 		},
-	}
+	})
 
 	img, err := DecodeImage(context.Background(), doc, page, "Im0")
 	if err != nil {
@@ -146,9 +145,8 @@ func TestDecodeImage_DecodeArrayInverts(t *testing.T) {
 	}, []byte{0})
 
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{
-		Resources: ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}},
-	}
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}})
 
 	img, err := DecodeImage(context.Background(), doc, page, "Im0")
 	if err != nil {
@@ -189,7 +187,8 @@ func TestDecodeImage_DecodeArrayLength(t *testing.T) {
 			"Decode":           tc.decode,
 		}, []byte{0})
 		doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-		page := &document.Page{Resources: ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}}}
+		page := new(document.Page)
+		page.SetResources(ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}})
 		img, err := DecodeImage(context.Background(), doc, page, "Im0")
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
@@ -228,13 +227,12 @@ func TestDecodeImage_DeviceRGB(t *testing.T) {
 	}, pixels)
 
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{
-		Resources: ast.PdfDict{
-			"XObject": ast.PdfDict{
-				"Im0": stream,
-			},
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{
+		"XObject": ast.PdfDict{
+			"Im0": stream,
 		},
-	}
+	})
 
 	img, err := DecodeImage(context.Background(), doc, page, "Im0")
 	if err != nil {
@@ -250,11 +248,10 @@ func TestDecodeImage_DeviceRGB(t *testing.T) {
 
 func TestDecodeImage_NotFound(t *testing.T) {
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{
-		Resources: ast.PdfDict{
-			"XObject": ast.PdfDict{},
-		},
-	}
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{
+		"XObject": ast.PdfDict{},
+	})
 
 	_, err := DecodeImage(context.Background(), doc, page, "Missing")
 	if err == nil {
@@ -264,9 +261,8 @@ func TestDecodeImage_NotFound(t *testing.T) {
 
 func TestDecodeImage_NoXObject(t *testing.T) {
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{
-		Resources: ast.PdfDict{},
-	}
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{})
 
 	_, err := DecodeImage(context.Background(), doc, page, "Im0")
 	if err == nil {
@@ -284,13 +280,12 @@ func TestExtractImages_Basic(t *testing.T) {
 	}, []byte{})
 
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{
-		Resources: ast.PdfDict{
-			"XObject": ast.PdfDict{
-				"Im0": stream,
-			},
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{
+		"XObject": ast.PdfDict{
+			"Im0": stream,
 		},
-	}
+	})
 
 	images := must(ExtractImages(context.Background(), doc, page))
 	if len(images) != 1 {
@@ -306,9 +301,8 @@ func TestExtractImages_Basic(t *testing.T) {
 
 func TestExtractImages_NoXObject(t *testing.T) {
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{
-		Resources: ast.PdfDict{},
-	}
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{})
 
 	images := must(ExtractImages(context.Background(), doc, page))
 	if images != nil {
@@ -325,13 +319,12 @@ func TestExtractImages_SkipsNonImage(t *testing.T) {
 	}, []byte{})
 
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{
-		Resources: ast.PdfDict{
-			"XObject": ast.PdfDict{
-				"Fm0": stream,
-			},
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{
+		"XObject": ast.PdfDict{
+			"Fm0": stream,
 		},
-	}
+	})
 
 	images := must(ExtractImages(context.Background(), doc, page))
 	if len(images) != 0 {
@@ -378,7 +371,8 @@ func TestDecodeImage_IndexedDecodeArray(t *testing.T) {
 		"Decode":           ast.PdfArray{ast.PdfInt(255), ast.PdfInt(0)},
 	}, []byte{0, 255})
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{Resources: ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}}}
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}})
 	img, err := DecodeImage(context.Background(), doc, page, "Im0")
 	if err != nil {
 		t.Fatal(err)

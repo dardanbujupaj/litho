@@ -55,7 +55,7 @@ func pageXObject(t *testing.T, data []byte, page int, name ast.PdfName) ast.PdfD
 	if err != nil {
 		t.Fatal(err)
 	}
-	xobjects, err := document.ResolveDict(ctx, r.doc, pages[page-1].Resources["XObject"])
+	xobjects, err := document.ResolveDict(ctx, r.doc, pages[page-1].DrawResources["XObject"])
 	if err != nil {
 		t.Fatal(err)
 	}

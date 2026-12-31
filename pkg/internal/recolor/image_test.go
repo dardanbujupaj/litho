@@ -301,7 +301,7 @@ func TestConvertXObject_ConvertsASharedImageOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, pg := p.open(t)
-	if _, err := im.ConvertXObject(context.Background(), imageRef, pg.Resources, pg.Dict); err != nil {
+	if _, err := im.ConvertXObject(context.Background(), imageRef, pg.DrawResources, pg.Dict); err != nil {
 		t.Fatal(err)
 	}
 	if alloc.Writes() != 1 {
@@ -423,7 +423,7 @@ func TestConvertInline_WritesTheTargetSpace(t *testing.T) {
 	}
 	ctx := context.Background()
 	dict := ast.PdfDict{"W": ast.PdfInt(2), "H": ast.PdfInt(1), "CS": ast.PdfName("RGB"), "BPC": ast.PdfInt(8), "I": ast.PdfBool(true)}
-	out, data, outcome, err := im.ConvertInline(ctx, dict, []byte{30, 60, 90, 0, 0, 3}, pg.Resources, pg.Dict)
+	out, data, outcome, err := im.ConvertInline(ctx, dict, []byte{30, 60, 90, 0, 0, 3}, pg.DrawResources, pg.Dict)
 	if err != nil || outcome != ImageConverted {
 		t.Fatalf("outcome %v, %v; want converted", outcome, err)
 	}
@@ -463,7 +463,7 @@ func TestConvertInline_KeepsASpotResource(t *testing.T) {
 		t.Fatal(err)
 	}
 	dict := ast.PdfDict{"W": ast.PdfInt(1), "H": ast.PdfInt(1), "CS": ast.PdfName("CS0"), "BPC": ast.PdfInt(8)}
-	_, _, outcome, err := im.ConvertInline(context.Background(), dict, []byte{7}, pg.Resources, pg.Dict)
+	_, _, outcome, err := im.ConvertInline(context.Background(), dict, []byte{7}, pg.DrawResources, pg.Dict)
 	if err != nil || outcome != ImageUnchanged {
 		t.Errorf("outcome %v, %v; want unchanged, the resource converted where it is defined", outcome, err)
 	}

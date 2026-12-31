@@ -83,28 +83,46 @@ func drawnObjects(ctx context.Context, doc *document.Document, annots []int) (ma
 // work is linear in the objects doc defines. Direct objects are walked with an
 // explicit stack, so their nesting costs no recursion.
 func drawnFrom(ctx context.Context, doc *document.Document, roots []ast.PdfObject) (map[int]bool, error) {
-	reached := make(map[int]bool)
-	stack := append([]ast.PdfObject(nil), roots...)
-	visited := make(map[int]bool)
+	w := newDrawnWalk(doc)
+	if err := w.walk(ctx, roots); err != nil {
+		return nil, err
+	}
+	return w.reached, nil
+}
+
+// drawnWalk is the walk of [drawnFrom], which goes on from more roots without
+// walking again what it reached from the first.
+type drawnWalk struct {
+	doc              *document.Document
+	reached, visited map[int]bool
+}
+
+func newDrawnWalk(doc *document.Document) *drawnWalk {
+	return &drawnWalk{doc: doc, reached: make(map[int]bool), visited: make(map[int]bool)}
+}
+
+// walk adds what roots reach. It keeps roots as its stack.
+func (w *drawnWalk) walk(ctx context.Context, roots []ast.PdfObject) error {
+	stack := roots
 	for len(stack) > 0 {
 		obj := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		ref, isRef := obj.(ast.PdfIndirectRef)
 		if isRef {
-			if visited[ref.ObjectNum] {
+			if w.visited[ref.ObjectNum] {
 				continue
 			}
-			visited[ref.ObjectNum] = true
-			if len(visited)%100 == 0 {
+			w.visited[ref.ObjectNum] = true
+			if len(w.visited)%100 == 0 {
 				if err := ctx.Err(); err != nil {
-					return nil, err
+					return err
 				}
 			}
 			var err error
-			if obj, err = document.ResolveObject(ctx, doc, ref); err != nil {
+			if obj, err = document.ResolveObject(ctx, w.doc, ref); err != nil {
 				// An object that cannot be read leads nowhere: the walk
 				// reaches less, so fewer objects are exempt.
-				doc.Logger.Debug("resolving an appearance object", slog.Int("object", ref.ObjectNum), slog.Any("err", err))
+				w.doc.Logger.Debug("resolving an appearance object", slog.Int("object", ref.ObjectNum), slog.Any("err", err))
 				continue
 			}
 		}
@@ -112,7 +130,7 @@ func drawnFrom(ctx context.Context, doc *document.Document, roots []ast.PdfObjec
 			continue
 		}
 		if isRef {
-			reached[ref.ObjectNum] = true
+			w.reached[ref.ObjectNum] = true
 		}
 		switch v := obj.(type) {
 		case ast.PdfDict:
@@ -127,7 +145,7 @@ func drawnFrom(ctx context.Context, doc *document.Document, roots []ast.PdfObjec
 			stack = append(stack, v...)
 		}
 	}
-	return reached, nil
+	return nil
 }
 
 // ownAppearances returns the appearance streams the annotations annots name

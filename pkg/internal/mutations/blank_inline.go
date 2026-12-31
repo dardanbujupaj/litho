@@ -773,7 +773,7 @@ func pageColorSpace(
 	page *document.Page,
 	name ast.PdfName,
 ) (ast.PdfObject, error) {
-	spaces, err := resolveDictAllocFirst(ctx, alloc, doc, page.Resources["ColorSpace"])
+	spaces, err := resolveDictAllocFirst(ctx, alloc, doc, page.MergedResources(ctx, doc)["ColorSpace"])
 	if err != nil || spaces == nil {
 		return nil, fmt.Errorf("%w: no /ColorSpace resource names %s", ErrImageNotDecodable, name)
 	}

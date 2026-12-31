@@ -41,7 +41,7 @@ func (p *testPage) convertUnder(t *testing.T, lim models.Limits) (ImageOutcome, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	outcome, convErr := im.ConvertXObject(ctx, imageRef, pages[0].Resources, pages[0].Dict)
+	outcome, convErr := im.ConvertXObject(ctx, imageRef, pages[0].DrawResources, pages[0].Dict)
 	var out bytes.Buffer
 	pending := alloc.Pending()
 	for _, n := range slices.Sorted(func(yield func(int) bool) {

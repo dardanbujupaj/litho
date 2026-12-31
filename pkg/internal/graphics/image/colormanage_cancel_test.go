@@ -35,7 +35,7 @@ func TestColorTransform_CancelledReadIsNotKept(t *testing.T) {
 				profileObj(tc.n, flatProfile(tc.space, 25)))
 			cancelled, cancel := context.WithCancel(ctx)
 			cancel()
-			colorTransform(cancelled, doc, tc.cs, tc.device, tc.n, icc.RelativeColorimetric, pageColorContext(page))
+			colorTransform(cancelled, doc, tc.cs, tc.device, tc.n, icc.RelativeColorimetric, pageColorContext(ctx, doc, page))
 			wantPixels(t, ctx, doc, page, grey25)
 		})
 	}
@@ -49,10 +49,10 @@ func TestColorTransform_NegativeReferenceLeavesTheDeviceSpaces(t *testing.T) {
 
 	ctx, doc, page := contextPDF(t, pdfContext{resources: "/ColorSpace << /CS0 [/ICCBased -1 0 R] >>"},
 		"/DeviceCMYK", "", 1, []byte{255, 0, 0, 0})
-	spaces, err := document.ResolveDict(ctx, doc, page.Resources["ColorSpace"])
+	spaces, err := document.ResolveDict(ctx, doc, page.DrawResources["ColorSpace"])
 	if err != nil {
 		t.Fatalf("ResolveDict: %v", err)
 	}
-	colorTransform(ctx, doc, spaces["CS0"], "DeviceRGB", 3, icc.RelativeColorimetric, pageColorContext(page))
+	colorTransform(ctx, doc, spaces["CS0"], "DeviceRGB", 3, icc.RelativeColorimetric, pageColorContext(ctx, doc, page))
 	wantPixels(t, ctx, doc, page, cyan)
 }

@@ -133,7 +133,7 @@ func (w *pageDrawWalk) page(ctx context.Context, page *document.Page) {
 			w.contentArray(contents)
 		}
 	}
-	w.resources(ctx, page.Resources, 0)
+	w.resources(ctx, page.MergedResources(ctx, w.doc), 0)
 	w.annotations(ctx, page.Dict)
 }
 

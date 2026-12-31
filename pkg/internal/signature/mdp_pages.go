@@ -175,7 +175,7 @@ func changedPage(ctx context.Context, doc, rev *document.Document, objects []app
 	}
 
 	for _, p := range pairs {
-		if key := changedInheritance(p.signed, p.current); key != "" {
+		if key := changedInheritance(ctx, doc, rev, p.signed, p.current); key != "" {
 			return fmt.Sprintf("page %d (object %d) inherits a changed /%s, which P=%d does not permit", p.index, p.signed.Ref.ObjectNum, key, policy), nil
 		}
 	}
@@ -203,10 +203,10 @@ func changedEntry(before, after ast.PdfDict) string {
 // changedInheritance returns the first inheritable page attribute (ISO
 // 32000-1, 7.7.3.4, Table 30) whose value, inherited or stated, differs
 // between the signed page before and the current page after, and "" when none
-// does.
-func changedInheritance(before, after *document.Page) string {
+// does. before is a page of rev, and after one of doc.
+func changedInheritance(ctx context.Context, doc, rev *document.Document, before, after *document.Page) string {
 	switch {
-	case !sameObject(before.Resources, after.Resources):
+	case !sameObject(before.MergedResources(ctx, rev), after.MergedResources(ctx, doc)):
 		return "Resources"
 	case !sameObject(before.MediaBox, after.MediaBox):
 		return "MediaBox"
@@ -323,7 +323,7 @@ func redefinedContent(ctx context.Context, doc, rev *document.Document, pages []
 	reach := make(map[int]int)
 	visited := make(map[int]bool)
 	for i, page := range pages {
-		err := walkReferences(ctx, rev, pageRoots(page), pageReach, visited, func(num int) {
+		err := walkReferences(ctx, rev, pageRoots(ctx, rev, page), pageReach, visited, func(num int) {
 			if _, ok := reach[num]; !ok {
 				reach[num] = i + 1
 			}
@@ -349,15 +349,15 @@ func redefinedContent(ctx context.Context, doc, rev *document.Document, pages []
 // pageRoots returns where a walk over what page draws and does starts: every
 // entry of its dictionary but /Annots and /Parent, and the resources it
 // inherits (ISO 32000-1, 7.7.3.4).
-func pageRoots(page *document.Page) []ast.PdfObject {
+func pageRoots(ctx context.Context, doc *document.Document, page *document.Page) []ast.PdfObject {
 	roots := make([]ast.PdfObject, 0, len(page.Dict)+1)
 	for key, value := range page.Dict {
 		if key != "Annots" && key != "Parent" {
 			roots = append(roots, value)
 		}
 	}
-	if page.Resources != nil {
-		roots = append(roots, page.Resources)
+	if resources := page.MergedResources(ctx, doc); resources != nil {
+		roots = append(roots, resources)
 	}
 	return roots
 }

@@ -285,7 +285,7 @@ func blankImage(
 	// replacement's /SMask.
 	var img image.Image
 	if dataMask != nil {
-		img, err = pdfimage.DecodePainted(ctx, doc, ast.PdfName(box.Name), source, page.Resources, page.Dict)
+		img, err = pdfimage.DecodePainted(ctx, doc, ast.PdfName(box.Name), source, page.MergedResources(ctx, doc), page.Dict)
 	} else {
 		img, err = pdfimage.DecodeStreamSamples(ctx, doc, page, ast.PdfName(box.Name), source)
 	}
@@ -1128,7 +1128,7 @@ func imageXObjectRef(ctx context.Context, doc *document.Document, page *document
 		return ast.PdfIndirectRef{}, false
 	}
 	name := box.Name
-	xobjObj, present := page.Resources["XObject"]
+	xobjObj, present := page.MergedResources(ctx, doc)["XObject"]
 	if !present {
 		return ast.PdfIndirectRef{}, false
 	}

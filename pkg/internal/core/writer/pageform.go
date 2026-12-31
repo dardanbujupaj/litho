@@ -158,9 +158,9 @@ func StatesEntry(dict ast.PdfDict, key ast.PdfName) bool {
 // [document.Page.InheritedResources]), nil when no node states one.
 //
 // ISO 32000-1, 7.7.3.4 hands a page stating none its nearest ancestor's,
-// whole. [document.Page.Resources] merges the ancestors' key by key instead,
-// which lets a page reach a resource the dictionary it inherits hides, so an
-// edit that writes a page's resources never starts from it. Any value other
+// whole. [document.Page.MergedResources] merges the ancestors' key by key
+// instead, which lets a page reach a resource the dictionary it inherits hides,
+// so an edit that writes a page's resources never starts from it. Any value other
 // than null ends the search, a reference to a missing object included, as
 // veraPDF and compliance read it (see compliance's
 // pageObject.inheritedHolder).

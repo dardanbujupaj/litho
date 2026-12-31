@@ -146,7 +146,7 @@ func fontWidthsArray(ctx context.Context, out []byte) error {
 	if err != nil {
 		return err
 	}
-	fonts, err := document.ResolveDict(ctx, r.doc, page.Resources["Font"])
+	fonts, err := document.ResolveDict(ctx, r.doc, page.DrawResources["Font"])
 	if err != nil {
 		return err
 	}

@@ -117,7 +117,7 @@ func TestDrawResourcesFollowsInheritance(t *testing.T) {
 			if got := keys(p.DrawResources, "ColorSpace"); !slices.Equal(got, tt.spaces) {
 				t.Errorf("DrawResources /ColorSpace = %v, want %v", got, tt.spaces)
 			}
-			if got := keys(p.Resources, "Font"); !slices.Equal(got, tt.mergedFonts) {
+			if got := keys(p.MergedResources(ctx, doc), "Font"); !slices.Equal(got, tt.mergedFonts) {
 				t.Errorf("Resources /Font = %v, want the merge %v", got, tt.mergedFonts)
 			}
 		})
