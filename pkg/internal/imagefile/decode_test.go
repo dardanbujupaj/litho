@@ -402,3 +402,46 @@ func TestDecode_PlacesAGIFFrameOnItsScreen(t *testing.T) {
 		done()
 	}
 }
+
+// TestDecode_ComposesAnAnimatedWebP decodes the first frame of an animated WebP
+// at its place on the canvas, transparent around it, and gives back all it
+// charged but the canvas; a frame that fills the canvas is the picture.
+func TestDecode_ComposesAnAnimatedWebP(t *testing.T) {
+	t.Parallel()
+	pic, other := ramp(6, 4), ramp(6, 4)
+	clear(other.Pix)
+	vp8l := func(img image.Image) imagetest.Chunk {
+		return imagetest.Chunk{FourCC: "VP8L", Body: imagetest.VP8L(img)}
+	}
+	for _, tc := range []struct{ x, y, w, h int }{{2, 4, 10, 8}, {0, 0, 6, 4}} {
+		data := imagetest.RIFFWebP(
+			imagetest.Chunk{FourCC: "VP8X", Body: imagetest.VP8X(0x02|0x10, tc.w, tc.h)},
+			imagetest.Chunk{FourCC: "ANIM", Body: make([]byte, 6)},
+			imagetest.Chunk{FourCC: "ANMF", Body: imagetest.ANMF(tc.x, tc.y, 6, 4, 100, vp8l(pic))},
+			imagetest.Chunk{FourCC: "ANMF", Body: imagetest.ANMF(0, 0, 6, 4, 100, vp8l(other))})
+		cfg, _, err := DecodeConfig(data)
+		if err != nil || cfg.Width != tc.w || cfg.Height != tc.h || cfg.ColorModel != color.NRGBAModel {
+			t.Fatalf("header %+v, %v", cfg, err)
+		}
+		ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+		img, err := Decode(ctx, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for y := range tc.h {
+			for x := range tc.w {
+				var want color.NRGBA
+				if p := image.Pt(x-tc.x, y-tc.y); p.In(pic.Rect) {
+					want = pic.NRGBAAt(p.X, p.Y)
+				}
+				if got := straight8(img, x, y); got != want {
+					t.Fatalf("pixel %d,%d is %v, want %v", x, y, got, want)
+				}
+			}
+		}
+		if held := int64(tc.w * tc.h * 4); mem.Held() != held {
+			t.Errorf("%d bytes charged, want the canvas's %d", mem.Held(), held)
+		}
+		done()
+	}
+}

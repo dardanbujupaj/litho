@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 
 	_ "golang.org/x/image/webp" // registers WebP with image.Decode
 
@@ -18,7 +19,9 @@ import (
 // its format's name, as image.DecodeConfig does for the PNG, JPEG, GIF,
 // BMP, TIFF and WebP decoders it registers. A BMP those refuse is read by
 // [bmpConfig] and a TIFF by [tiffData.layout], and fails with its error. A GIF's
-// size is the one its first frame needs ([gifConfig]).
+// size is the one its first frame needs ([gifConfig]). An animated WebP is
+// of its canvas's size and an NRGBA colour model, which its first frame is
+// composed in.
 //
 // A PNG header whose size image/png refuses as a dimension overflow where
 // int is 32 bits returns the size it states and an NRGBA colour model
@@ -34,6 +37,11 @@ func DecodeConfig(data []byte) (image.Config, string, error) {
 	if err == nil && format == "gif" {
 		cfg, err = gifConfig(data)
 		return cfg, format, err
+	}
+	if err == nil && format == "webp" {
+		if f, ferr := readWebPFile(data); ferr == nil && f.animated { // damaged chunks are Decode's to report
+			cfg.ColorModel = color.NRGBAModel
+		}
 	}
 	if err != nil && Sniff(data) == BMP {
 		cfg, _, err = bmpConfig(data)
@@ -58,8 +66,9 @@ func DecodeConfig(data []byte) (image.Config, string, error) {
 // it; on an error nothing stays charged. It returns the budget's refusal
 // as it is and a decoder's error as the decoder words it.
 //
-// A GIF is its first frame on the file's screen ([gifImage]), as a viewer
-// shows it.
+// A GIF is its first frame on the file's screen ([gifImage]), and an
+// animated WebP its first frame on its canvas ([webpFile.firstImage]), as a
+// viewer shows them.
 //
 // A TIFF file's first page is decoded through the guard of its blocks
 // ([tiffData.blockView]), charged for what its decoder holds: a strip of
@@ -109,7 +118,8 @@ func Decode(ctx context.Context, data []byte) (image.Image, error) {
 
 // decode is [Decode] without the picture's charge: ctx's budget is charged only
 // for the blocks a TIFF file's decoder holds while it decodes
-// ([blockBuffer]) and the screen a GIF's first frame is composed on. w and h
+// ([blockBuffer]), the screen a GIF's first frame is composed on and a WebP
+// frame copied to its canvas. w and h
 // are the size its header states.
 func decode(ctx context.Context, data []byte, w, h int) (image.Image, error) {
 	mem := limits.BudgetFrom(ctx)
@@ -132,6 +142,9 @@ func decode(ctx context.Context, data []byte, w, h int) (image.Image, error) {
 		}
 		return bmpImage(ctx, data, b)
 	case WebP:
+		if f, err := readWebPFile(data); err == nil && f.animated {
+			return f.firstImage(mem)
+		}
 		return webpImage(data)
 	case Unknown, JPEG, SVG, JPEG2000, ICO:
 		img, _, err := image.Decode(bytes.NewReader(data))
