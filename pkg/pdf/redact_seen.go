@@ -102,18 +102,58 @@ func seenOnPage(ctx context.Context, after *Reader, pages []*document.Page, page
 	}
 	var region [4]float64
 	runs := make([][]int, len(idx))
+	inks := s.inkIndex()
 	for k, i := range idx {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		for _, box := range copies[i].Boxes {
 			region = unionBox(region, box)
 		}
-		runs[k] = spelling(s, s.glyphsWithin(copies[i].Boxes), copies[i].Token)
+		runs[k] = spelling(s, s.glyphsWithin(inks, copies[i].Boxes), copies[i].Token)
 	}
 	return s.showsOwnInk(ctx, after, pg, region, runs)
 }
 
+// inkIndex returns an index of the ink boxes of the glyphs of s.
+func (s *textScene) inkIndex() *boxIndex {
+	boxes := make([][4]float64, len(s.elements))
+	for i, el := range s.elements {
+		boxes[i] = el.InkBox
+	}
+	x := newBoxIndex(boxes)
+	x.addTo(len(boxes))
+	return x
+}
+
 // glyphsWithin returns the glyphs of s whose ink box lies within one of boxes,
-// up to [seenCopyBoxSlack], in the order the content shows them.
-func (s *textScene) glyphsWithin(boxes [][4]float64) []int {
+// up to [seenCopyBoxSlack], in the order the content shows them. inks indexes
+// their ink boxes.
+func (s *textScene) glyphsWithin(inks *boxIndex, boxes [][4]float64) []int {
+	var within []int
+	met := 0
+	for _, box := range boxes {
+		meets := func(ink [4]float64) bool {
+			return ink[0] <= box[2]+seenCopyBoxSlack && ink[1] <= box[3]+seenCopyBoxSlack &&
+				ink[2] >= box[0]-seenCopyBoxSlack && ink[3] >= box[1]-seenCopyBoxSlack
+		}
+		if !inks.each(meets, func(i int) bool {
+			met++
+			if ink := inks.boxes[i]; ink != [4]float64{} && boxWithin(ink, box, seenCopyBoxSlack) {
+				within = append(within, i)
+			}
+			return met <= len(inks.boxes)
+		}) {
+			// The boxes lie over one another: each glyph is looked at once.
+			return s.glyphsWithinAny(boxes)
+		}
+	}
+	slices.Sort(within)
+	return slices.Compact(within)
+}
+
+// glyphsWithinAny is [textScene.glyphsWithin] by a look at every glyph.
+func (s *textScene) glyphsWithinAny(boxes [][4]float64) []int {
 	x := newBoxIndex(boxes)
 	x.addTo(len(boxes))
 	var within []int

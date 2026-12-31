@@ -202,6 +202,30 @@ func (x *boxIndex) anyIn(k, lo, hi int, holds func(box [4]float64) bool) bool {
 	return x.anyIn(2*k+1, lo, mid, holds) || x.anyIn(2*k+2, mid, hi, holds)
 }
 
+// each calls visit with the number of each box added that holds is true of, as
+// [boxIndex.any] asks it, until visit returns false, and reports whether it
+// never did.
+func (x *boxIndex) each(holds func(box [4]float64) bool, visit func(i int) bool) bool {
+	return x.eachIn(0, 0, len(x.order), holds, visit)
+}
+
+// eachIn is [boxIndex.each] for part k, the boxes from lo to hi.
+func (x *boxIndex) eachIn(k, lo, hi int, holds func(box [4]float64) bool, visit func(i int) bool) bool {
+	if !holds(x.parts[k].bounds) {
+		return true
+	}
+	if x.isLeaf(k) {
+		for _, i := range x.order[lo:hi] {
+			if x.has[i] && holds(x.boxes[i]) && !visit(i) {
+				return false
+			}
+		}
+		return true
+	}
+	mid := (lo + hi) / 2
+	return x.eachIn(2*k+1, lo, mid, holds, visit) && x.eachIn(2*k+2, mid, hi, holds, visit)
+}
+
 // boxDistance is how far p lies from a box, the sum of its distances along x
 // and y, infinite when one of them passes reach or is no number.
 func boxDistance(p geom.Point, box *[4]float64, reach float64) float64 {

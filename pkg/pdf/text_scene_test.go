@@ -265,6 +265,43 @@ func TestARunIsSeenByThePixelsItHoldsAlone(t *testing.T) {
 	}
 }
 
+// TestGlyphsWithinTheBoxesOfAWord compares the glyphs found in boxes, few of
+// them or enough to lie over one another, with a look at each glyph and box.
+func TestGlyphsWithinTheBoxesOfAWord(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(9, 9))
+	found := map[bool]int{}
+	for range 200 {
+		s := randomScene(r, 60)
+		for i := range s.elements {
+			b := &s.elements[i].InkBox
+			b[0], b[1], b[2], b[3] = min(b[0], b[2]), min(b[1], b[3]), max(b[0], b[2]), max(b[1], b[3])
+		}
+		boxes := make([][4]float64, r.IntN(40))
+		for i := range boxes {
+			x, y := randomSide(r), randomSide(r)
+			if r.IntN(100) == 0 {
+				x, y = 0, 0 // where a glyph of no box is said to lie
+			}
+			boxes[i] = [4]float64{x, y, x + 60*r.Float64(), y + 60*r.Float64()}
+		}
+		var want []int
+		for i, el := range s.elements {
+			in := el.InkBox != [4]float64{} && slices.ContainsFunc(boxes, func(b [4]float64) bool { return boxWithin(el.InkBox, b, seenCopyBoxSlack) })
+			if in {
+				want = append(want, i)
+			}
+			found[in]++
+		}
+		if got := s.glyphsWithin(s.inkIndex(), boxes); !slices.Equal(got, want) {
+			t.Fatalf("glyphs %v found in %v, want %v", got, boxes, want)
+		}
+	}
+	if found[true] < 100 || found[false] < 100 {
+		t.Errorf("%d glyphs in a box and %d in none, too few of one", found[true], found[false])
+	}
+}
+
 // TestARunOfGlyphsAtOnePlaceShows measures the contrast of 65,536 letters drawn
 // at one place, whose glyph boxes all hold the same pixels.
 func TestARunOfGlyphsAtOnePlaceShows(t *testing.T) {
@@ -450,7 +487,7 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 				t.Error("the run is not copied by its last copy")
 			}
 		},
-		"copies of one removed word": func(t *testing.T) {
+		"copies of removed words": func(t *testing.T) {
 			s := &textScene{}
 			var boxes [][4]float64
 			for i := range n {
@@ -458,8 +495,22 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 				boxes = append(boxes, [4]float64{x, y, x + 0.4, y + 1})
 				s.elements = append(s.elements, models.TextElement{InkBox: boxes[i]})
 			}
-			if got := s.glyphsWithin(boxes); !slices.Equal(got, all) {
+			inks := s.inkIndex()
+			if got := s.glyphsWithin(inks, boxes); !slices.Equal(got, all) {
 				t.Errorf("%d glyphs found, want %d", len(got), n)
+			}
+			// As many words, each once.
+			for i := range n {
+				if got := s.glyphsWithin(inks, boxes[i:i+1]); !slices.Equal(got, all[i:i+1]) {
+					t.Fatalf("glyphs %v found, want %d", got, i)
+				}
+			}
+			// Boxes that each hold every glyph.
+			for i := range boxes {
+				boxes[i] = [4]float64{0, 0, 1000, 1000}
+			}
+			if got := s.glyphsWithin(inks, boxes); !slices.Equal(got, all) {
+				t.Errorf("%d glyphs found in boxes of the page, want %d", len(got), n)
 			}
 		},
 	} {
