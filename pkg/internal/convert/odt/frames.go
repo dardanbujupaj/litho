@@ -5,23 +5,19 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
-	"image/color"
 	"math"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/metafile"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/svg"
-	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -122,137 +118,13 @@ func (b *builder) decodePicture(href string, bin *odf.Element) *layout.Picture {
 		}
 		data = d
 	}
-	if odf.IsPDF(data) {
-		// LibreOffice prints an embedded PDF's first page as the page
-		// itself, its text text, ahead of the frame's bitmap replacement.
-		src, err := typeset.PDFPageImage(b.ctx, data, 0)
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			// The frame warns, drawing its replacement picture if it has
-			// one (see [builder.frame]).
-			b.pdfErr = err
-			return nil
-		}
-		return &layout.Picture{Width: float64(src.Width), Height: float64(src.Height), Source: src}
-	}
-	if name := metafile.Format(data); name != "" {
-		mf, err := metafile.Parse(b.ctx, data, metafile.Options{Fonts: b.fonts, Fallback: text.FallbackLibreOffice})
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			b.warn("picture-"+strings.ToLower(name), warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture is not drawn: %v", name, err))
-			return nil
-		}
-		svg.Collect(b.ctx, mf, metafile.Label(data, href))
-		return &layout.Picture{Width: max(mf.Width, minMetafileSide), Height: max(mf.Height, minMetafileSide), Vector: mf.Draw, Held: &mf.Held}
-	}
-	if odf.IsStarView(data) {
-		b.warn("picture-svm", warn.PictureFormatUnsupported, warn.Omitted, "SVM pictures are not drawn")
-		return nil
-	}
-	if imagefile.Sniff(data) == imagefile.SVG {
-		doc, err := svg.Parse(b.ctx, data, svg.Options{Fonts: b.fonts})
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			b.warn("svg", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("an SVG picture is not drawn: %v", err))
-			return nil
-		}
-		svg.Collect(b.ctx, doc, svg.PictureLabel(href))
-		s := doc.Size()
-		w, h := s.Width, s.Height
-		if !s.HasWidth || !s.HasHeight || w <= 0 || h <= 0 {
-			w, h = 300*css.Pt, 150*css.Pt
-		}
-		return &layout.Picture{Width: w, Height: h, Vector: doc.Draw}
-	}
-	if name := odf.UndrawnFormat(data); name != "" {
-		b.warn("picture-"+strings.ToLower(name), warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("%s pictures are not drawn", name))
-		return nil
-	}
-	cfg, format, err := imagefile.DecodeConfig(data)
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		b.warn("picture-format", warn.PictureFormatUnsupported, warn.Omitted, "a picture in an unknown format is not drawn")
-		return nil
-	}
-	tooLarge := limits.BudgetFrom(b.ctx).CheckPicture(cfg.Width, cfg.Height)
-	pic := &layout.Picture{Width: float64(cfg.Width) * css.Pt, Height: float64(cfg.Height) * css.Pt}
-	if dx, dy, ok := office.Density(data); ok {
-		// Writer sizes a picture by the resolution it states.
-		pic.Width, pic.Height = float64(cfg.Width)*72/dx, float64(cfg.Height)*72/dy
-	}
-	if limits.Stops(tooLarge) {
-		// Strict limits: the picture is not read reduced.
-		b.stop(fmt.Errorf("%s: %w", odf.PictureLabel(href), tooLarge))
-		return nil
-	}
-	if tooLarge != nil {
-		pic, _ = odf.ReducedPicture(b.ctx, pic, data, tooLarge, b.warn, b.stop)
-		return pic
-	}
-	if format == "jpeg" && dctModel(cfg.ColorModel) {
-		src, err := typeset.JPEGImage(b.ctx, data)
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, "a jpeg picture does not decode")
-			return nil
-		}
-		pic.Source = src
-		return pic
-	}
-	if format == "png" {
-		src, ok, err := typeset.PNGImage(b.ctx, data, nil)
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a png picture does not encode: %v", err))
-			return nil
-		}
-		if ok {
-			pic.Source = src
-			return pic
-		}
-	}
-	if !imagefile.DecodeFits(b.ctx, data, cfg) {
-		if pic, done := odf.ReducedPicture(b.ctx, pic, data, nil, b.warn, b.stop); done {
-			return pic
-		}
-	}
-	img, err := imagefile.Decode(b.ctx, data)
-	if err != nil {
-		if b.stop(err) {
-			return nil
-		}
-		b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture does not decode", format))
-		return nil
-	}
-	src, err := imagefile.EncodeDecoded(b.ctx, img)
-	if err != nil {
-		if b.stop(err) {
-			return nil
-		}
-		b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture does not encode: %v", format, err))
-		return nil
-	}
-	pic.Source = src
+	d := odf.PictureDecoder{Fonts: b.fonts, Warn: b.warn, Stop: b.stop}
+	// The frame warns of a PDF that does not draw, drawing its replacement
+	// picture if it has one (see [builder.frame]).
+	pic, err := d.Decode(b.ctx, data, href)
+	b.pdfErr = err
 	return pic
 }
-
-// dctModel reports a JPEG colour model the backend writes untouched.
-func dctModel(m color.Model) bool {
-	return m == color.GrayModel || m == color.YCbCrModel || m == color.CMYKModel
-}
-
-// minMetafileSide is the smallest side a metafile picture takes, in
-// points: the layout refuses a picture without a positive size.
-const minMetafileSide = 1e-3
 
 // frameGeom is a frame's size, offsets and anchoring as its attributes
 // and graphic style give them (ODF 1.3, Part 3, 10.4 and 20.296 to 20.300).
