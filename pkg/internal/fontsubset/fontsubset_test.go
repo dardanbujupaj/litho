@@ -321,6 +321,11 @@ func TestRun_LeavesWhole(t *testing.T) {
 				ast.PdfDict{"AcroForm": ast.PdfDict{"DA": ast.PdfString("/Helv 0 Tf 0 g")}},
 				"BT /Helv 12 Tf (A) Tj ET")
 		}},
+		{"a default appearance written as a reference", func(d *testDoc, font ast.PdfIndirectRef) ast.PdfDict {
+			return d.finish(ast.PdfDict{"Font": ast.PdfDict{"Helv": font}},
+				ast.PdfDict{"AcroForm": ast.PdfDict{"DA": d.add(ast.PdfString("/Helv 0 Tf 0 g"))}},
+				"BT /Helv 12 Tf (A) Tj ET")
+		}},
 		{"a holder outside the resources", func(d *testDoc, font ast.PdfIndirectRef) ast.PdfDict {
 			return d.finish(ast.PdfDict{"Font": ast.PdfDict{"F1": font}}, ast.PdfDict{"Custom": font}, "BT /F1 12 Tf (A) Tj ET")
 		}},
@@ -350,9 +355,10 @@ func TestRun_LeavesWhole(t *testing.T) {
 				"BT /F1 12 Tf (A) Tj ET /X1 Do")
 		}},
 		{"a widget appearance under NeedAppearances", func(d *testDoc, font ast.PdfIndirectRef) ast.PdfDict {
+			need := d.add(ast.PdfBool(true))
 			ap := d.add(ast.NewStream(ast.PdfDict{"Resources": ast.PdfDict{"Font": ast.PdfDict{"F9": font}}}, []byte("BT /F9 9 Tf (A) Tj ET")))
 			trailer := d.finish(ast.PdfDict{"Font": ast.PdfDict{"F1": font}},
-				ast.PdfDict{"AcroForm": ast.PdfDict{"NeedAppearances": ast.PdfBool(true)}}, "BT /F1 12 Tf (A) Tj ET")
+				ast.PdfDict{"AcroForm": ast.PdfDict{"NeedAppearances": need}}, "BT /F1 12 Tf (A) Tj ET")
 			pages := d.alloc.Pending()[trailer["Root"].(ast.PdfIndirectRef).ObjectNum].(ast.PdfDict)["Pages"].(ast.PdfIndirectRef)
 			page := d.alloc.Pending()[pages.ObjectNum].(ast.PdfDict)["Kids"].(ast.PdfArray)[0].(ast.PdfIndirectRef)
 			d.alloc.Pending()[page.ObjectNum].(ast.PdfDict)["Annots"] = ast.PdfArray{ast.PdfDict{"Subtype": ast.PdfName("Widget"), "AP": ast.PdfDict{"N": ap}}}

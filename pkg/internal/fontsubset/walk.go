@@ -119,8 +119,10 @@ func newWalk(ctx context.Context, g *graph, dec *filter.Decoder, lim models.Limi
 	}
 	needAppearances := false
 	if form, ok := g.child(catalog, "AcroForm"); ok {
-		v, _ := form.dict()["NeedAppearances"].(ast.PdfBool)
-		needAppearances = bool(v)
+		if v, ok := g.child(form, "NeedAppearances"); ok {
+			need, _ := v.val.(ast.PdfBool)
+			needAppearances = bool(need)
+		}
 	}
 	if pages, ok := g.child(catalog, "Pages"); ok {
 		w.pageTree(pages, node{}, false, needAppearances, 0, make(map[loc]bool))
