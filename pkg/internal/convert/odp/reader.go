@@ -240,7 +240,7 @@ func (r *reader) tick() bool {
 // master page.
 func (r *reader) document(body *odf.Element) *slides.Document {
 	// Impress wraps Korean at its spaces alone.
-	doc := &slides.Document{Meta: r.metadata(), KeepHangulWords: true}
+	doc := &slides.Document{Meta: r.pkg.Metadata(), KeepHangulWords: true}
 	if doc.Meta.Lang == "" {
 		// A presentation whose metadata names no language states the
 		// language of its text in its default graphic style, which the
@@ -666,38 +666,4 @@ func (r *reader) notes(s *slides.Slide, notes *odf.Element, pc *pageCtx) {
 	if r.notesPages {
 		s.NotesShapes = r.shapeList(others, pc, 0)
 	}
-}
-
-// metadata reads meta.xml's office:meta (ODF 1.3, Part 3, 4): the title,
-// who created the document, else who edited it last, as LibreOffice writes
-// the PDF's author, the subject, else the description, the keywords, the
-// generator and the language; never a date.
-func (r *reader) metadata() typeset.Metadata {
-	var m typeset.Metadata
-	meta := odf.Section(r.pkg.Meta, "meta")
-	if meta == nil {
-		return m
-	}
-	get := func(space, local string) string {
-		return strings.Join(strings.Fields(meta.Child(space, local).TextContent()), " ")
-	}
-	m.Title = get(odf.NSDC, "title")
-	m.Author = get(odf.NSMeta, "initial-creator")
-	if m.Author == "" {
-		m.Author = get(odf.NSDC, "creator")
-	}
-	m.Subject = get(odf.NSDC, "subject")
-	if m.Subject == "" {
-		m.Subject = get(odf.NSDC, "description")
-	}
-	var kw []string
-	for _, k := range meta.All(odf.NSMeta, "keyword") {
-		if s := strings.TrimSpace(k.TextContent()); s != "" {
-			kw = append(kw, s)
-		}
-	}
-	m.Keywords = strings.Join(kw, ", ")
-	m.Creator = get(odf.NSMeta, "generator")
-	m.Lang = get(odf.NSDC, "language")
-	return m
 }

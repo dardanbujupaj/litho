@@ -180,7 +180,7 @@ func (r *reader) tick() bool {
 
 // document reads the office:spreadsheet body (ODF 1.3, Part 3, 9.1).
 func (r *reader) document(body *odf.Element) *sheet.Document {
-	r.doc = &sheet.Document{Meta: r.metadata(), Default: r.defaultStyle()}
+	r.doc = &sheet.Document{Meta: r.pkg.Metadata(), Default: r.defaultStyle()}
 	if r.doc.Meta.Lang == "" {
 		// A spreadsheet whose metadata names no language states the
 		// language of its text in its default cell style, which every
@@ -411,45 +411,6 @@ func hidePrintless(sheets []*sheet.Sheet, noPrint []bool) {
 			sh.Hidden = true
 		}
 	}
-}
-
-// metadata reads meta.xml's office:meta (ODF 1.3, Part 3, 4): the title,
-// who created the document, else who edited it last, the subject, else the
-// description, the keywords, the generator and the language; never a date.
-//
-// # Corpus evidence
-//
-//   - libreoffice/ods: LibreOffice exports the meta:initial-creator of
-//     named-ranges-global.ods, matrix.ods and tdf129940.ods as the PDF's
-//     author, not the dc:creator that edited each last.
-func (r *reader) metadata() typeset.Metadata {
-	var m typeset.Metadata
-	meta := odf.Section(r.pkg.Meta, "meta")
-	if meta == nil {
-		return m
-	}
-	get := func(space, local string) string {
-		return strings.Join(strings.Fields(meta.Child(space, local).TextContent()), " ")
-	}
-	m.Title = get(odf.NSDC, "title")
-	m.Author = get(odf.NSMeta, "initial-creator")
-	if m.Author == "" {
-		m.Author = get(odf.NSDC, "creator")
-	}
-	m.Subject = get(odf.NSDC, "subject")
-	if m.Subject == "" {
-		m.Subject = get(odf.NSDC, "description")
-	}
-	var kw []string
-	for _, k := range meta.All(odf.NSMeta, "keyword") {
-		if s := strings.TrimSpace(k.TextContent()); s != "" {
-			kw = append(kw, s)
-		}
-	}
-	m.Keywords = strings.Join(kw, ", ")
-	m.Creator = get(odf.NSMeta, "generator")
-	m.Lang = get(odf.NSDC, "language")
-	return m
 }
 
 // tableState is what one table:table's reading tracks.

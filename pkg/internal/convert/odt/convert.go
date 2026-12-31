@@ -791,7 +791,9 @@ func (b *builder) assemble(res *layout.Result, opts office.Options, lang string)
 		notes = office.NewMarginNotes(b.ctx, b.fonts, marginFace, marginSize)
 		notes.Prepare(res.Pages)
 	}
-	doc := &typeset.Document{Metadata: b.metadata(lang), Structure: res.Structure}
+	meta := b.pkg.Metadata()
+	meta.Lang = cmp.Or(meta.Lang, lang)
+	doc := &typeset.Document{Metadata: meta, Structure: res.Structure}
 	if err := b.attachControls(res); err != nil {
 		return nil, err
 	}
@@ -856,39 +858,3 @@ const (
 	marginFace = "Liberation Serif"
 	marginSize = 12
 )
-
-// metadata reads meta.xml's office:meta (ODF 1.3, Part 3, 4): the title,
-// who created the document, else who edited it last, as LibreOffice writes
-// the PDF's author, the subject, else the description, the keywords, the
-// generator and the language; never a date.
-func (b *builder) metadata(lang string) typeset.Metadata {
-	m := typeset.Metadata{Lang: lang}
-	meta := odf.Section(b.pkg.Meta, "meta")
-	if meta == nil {
-		return m
-	}
-	get := func(space, local string) string {
-		return strings.Join(strings.Fields(meta.Child(space, local).TextContent()), " ")
-	}
-	m.Title = get(odf.NSDC, "title")
-	m.Author = get(odf.NSMeta, "initial-creator")
-	if m.Author == "" {
-		m.Author = get(odf.NSDC, "creator")
-	}
-	m.Subject = get(odf.NSDC, "subject")
-	if m.Subject == "" {
-		m.Subject = get(odf.NSDC, "description")
-	}
-	var kw []string
-	for _, k := range meta.All(odf.NSMeta, "keyword") {
-		if s := strings.TrimSpace(k.TextContent()); s != "" {
-			kw = append(kw, s)
-		}
-	}
-	m.Keywords = strings.Join(kw, ", ")
-	m.Creator = get(odf.NSMeta, "generator")
-	if l := get(odf.NSDC, "language"); l != "" {
-		m.Lang = l
-	}
-	return m
-}
