@@ -44,15 +44,14 @@ type pages struct {
 	// notices holds the footnote continuation notice laid out at each
 	// text width of the sections, none when the document has none.
 	notices map[float64]*layout.FootnoteNotice
-	// grown holds, by 0-based page index, the heights of the header and
-	// footer of the pages whose running heads (STYLEREF) made them taller
-	// than measured, which their page boxes take; seen collects them as
-	// the pages are painted, for the next layout ([document.convert]).
-	grown, seen map[int][2]float64
+	// heads holds the heights of the header and footer of the pages whose
+	// running heads (STYLEREF) made them taller than measured, which their
+	// page boxes take.
+	heads office.RunningHeads
 	// owners holds, by 0-based page index, the section whose header, footer
 	// and margins above and below the text a page takes, where it is a later
 	// one than its box is named for ([pages.noteOwner]); owning collects
-	// them as seen does.
+	// them as the pages are painted, for the next layout.
 	owners, owning map[int]*section
 	// lineMarks holds the line numbers of each page by its 0-based index
 	// ([pages.linesPlaced]).
@@ -74,27 +73,30 @@ type pages struct {
 	starts *sectionStarts
 }
 
-// maxRunningHeadPasses caps the layouts the running heads of a document
-// add: a page whose header grows with the heading it shows, or with the
-// continuous section that starts on the page before it, is laid out
-// again on a page box that holds it, which may move the headings. Anti-DoS
-// guard, not spec-mandated: one more layout settles a header that grows
-// on some pages, a second one the pages it moved.
-const maxRunningHeadPasses = 2
-
 // heightSlack is how much taller than measured a header or footer may lay
 // out, in points, before its page box grows: rounding of the layout, not
 // a line.
 const heightSlack = 0.01
 
-// relayout reports whether the headers and footers of the pages just painted
-// need page boxes other than those they were laid out on, and takes them
-// for the next layout.
-func (p *pages) relayout() bool {
-	same := maps.Equal(p.seen, p.grown) && maps.Equal(p.owning, p.owners)
-	p.grown, p.seen = p.seen, nil
-	p.owners, p.owning = p.owning, nil
-	return !same
+// reset forgets what the pages of a layout decided, before another one.
+func (p *pages) reset() {
+	p.heads.Reset()
+	p.owning = nil
+}
+
+// next is an [office.Settling] Next: it gives the next layout page boxes for
+// the headers and footers of the pages just painted.
+func (p *pages) next() func() {
+	heads, owning := p.heads.Next(), p.owning
+	if heads == nil && maps.Equal(owning, p.owners) {
+		return nil
+	}
+	return func() {
+		if heads != nil {
+			heads()
+		}
+		p.owners = owning
+	}
 }
 
 // newPages measures the headers and footers of every section and returns
@@ -523,7 +525,7 @@ func (p *pages) sectionBox(s *section, index int, titlePage bool) layout.PageBox
 	case p.d.settings.evenAndOdd && index%2 == 1:
 		kind = "even"
 	}
-	if g, ok := p.grown[index]; ok {
+	if g, ok := p.heads.Room(index); ok {
 		hh, fh = max(hh, g[0]), max(fh, g[1])
 	}
 	var areas *[]layout.PageExclusion
@@ -653,7 +655,7 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 	}
 	areaW := max(pb.Width-pb.Margin[css.Left]-pb.Margin[css.Right], minPageArea)
 	headH, footH := s.headerH[kind], foot.footerH[footKind]
-	if g, ok := p.grown[info.Index]; ok {
+	if g, ok := p.heads.Room(info.Index); ok {
 		headH, footH = max(headH, g[0]), max(footH, g[1])
 	}
 	key := marginsKey{
@@ -776,13 +778,9 @@ func (p *pages) noteGrown(index int, heights, measured [2]float64) {
 			g[side], grew = h, true
 		}
 	}
-	if !grew {
-		return
+	if grew {
+		p.heads.Draw(index, g)
 	}
-	if p.seen == nil {
-		p.seen = map[int][2]float64{}
-	}
-	p.seen[index] = g
 }
 
 // noteOwner records the section s whose header and footer the page info

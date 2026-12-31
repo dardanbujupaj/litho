@@ -94,11 +94,10 @@ type pageFlow struct {
 	// tall lays a single page out past [office.MaxPageSide], once the
 	// content was found to pass it.
 	tall bool
-	// grown holds, by 0-based page index, the heights of the header and
-	// footer of the pages whose chapter fields made them taller than
-	// measured, which their page boxes take; seen collects them as the
-	// pages are painted, for the next layout ([pageFlow.relayout]).
-	grown, seen map[int][2]float64
+	// heads holds the heights of the header and footer of the pages whose
+	// chapter fields made them taller than measured, which their page
+	// boxes take.
+	heads office.RunningHeads
 	// mode is the writing mode of the document's flow, its first page's
 	// ([pageWritingMode]).
 	mode css.WritingMode
@@ -197,6 +196,7 @@ func newPageFlow(b *builder, opts office.Options) *pageFlow {
 // same document.
 func (f *pageFlow) reset() {
 	f.entries = nil
+	f.heads.Reset()
 	for _, inst := range f.instances {
 		inst.first, inst.seen = 0, false
 	}
@@ -326,7 +326,7 @@ func (f *pageFlow) pageFor(info layout.PageInfo) layout.PageBox {
 	first := offset == 0 || f.masterAt(inst.master, offset-1) != mp
 	g := f.geom(mp, left, first)
 	box := g.box
-	if h, ok := f.grown[info.Index]; ok {
+	if h, ok := f.heads.Room(info.Index); ok {
 		// A chapter field that resolves to a longer text on this page
 		// grows its header or footer, and the body starts lower or ends
 		// higher.
@@ -1052,7 +1052,7 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 	if head.header == nil && foot.footer == nil && len(numbers) == 0 {
 		return nil
 	}
-	grown := f.grown[info.Index]
+	grown, _ := f.heads.Room(info.Index)
 	parts := [2]*hfGeom{head.header, foot.footer}
 	key := marginsKey{head: head, foot: foot, width: e.box.Width, height: pageH, footerGrown: grown[1]}
 	if m := f.shared.Get(key); m != nil && len(numbers) == 0 {
@@ -1317,9 +1317,16 @@ var hfPartIDs = [2]string{"odt-hf-head", "odt-hf-foot"}
 // a line.
 const hfSlack = 0.01
 
-// noteGrowth records in seen the heights of the header and footer parts,
+// noteGrowth records in heads the heights of the header and footer parts,
 // whose content laid out as tall as heights for the page of 0-based index,
 // that their chapter fields made taller than measured.
+//
+// # Corpus evidence
+//
+//   - probe, odt: LibreOffice of gotenberg/gotenberg:9.10.3 grows the
+//     header of a page whose chapter field shows a heading of two lines,
+//     where the saved content holds one, by a line, and the body starts
+//     a line lower on that page alone.
 func (f *pageFlow) noteGrowth(index int, heights [2]float64, parts [2]*hfGeom) {
 	if f.b.chapters == nil || f.opts.SinglePage {
 		return
@@ -1336,27 +1343,9 @@ func (f *pageFlow) noteGrowth(index int, heights [2]float64, parts [2]*hfGeom) {
 			grew = true
 		}
 	}
-	if !grew {
-		return
+	if grew {
+		f.heads.Draw(index, h)
 	}
-	if f.seen == nil {
-		f.seen = map[int][2]float64{}
-	}
-	f.seen[index] = h
-}
-
-// relayout reports whether the chapter fields of the pages just painted
-// need page boxes other than those they were laid out on, and takes them
-// for the next layout.
-func (f *pageFlow) relayout() bool {
-	same := len(f.seen) == len(f.grown)
-	for k, v := range f.seen {
-		if f.grown[k] != v {
-			same = false
-		}
-	}
-	f.grown, f.seen = f.seen, nil
-	return !same
 }
 
 // footnoteArea returns the style of the footnote area of a page layout

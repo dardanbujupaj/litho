@@ -74,7 +74,7 @@ func TestChapter_HeaderFollowsPage(t *testing.T) {
 // of two lines, where the saved content holds one, on a page box whose
 // header holds them: LibreOffice prints the body of that page a line
 // lower and the first page's body where it was (probe through the
-// pinned image; see [maxRunningHeadPasses]).
+// pinned image; see [office.RunningHeads]).
 func TestChapter_HeaderGrows(t *testing.T) {
 	long := "A very long chapter title that runs over more than one line of the header, so that the header grows when the field resolves on this page, as wide as it is"
 	auto := `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin="2cm"/>` +

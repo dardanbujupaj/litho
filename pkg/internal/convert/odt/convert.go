@@ -158,7 +158,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 	if b.marginComments {
 		marginComments = b.pages.marginComments
 	}
-	lay := func() (*layout.Result, error) {
+	pass := func() (*layout.Result, error) {
 		b.pages.reset()
 		return layout.Layout(ctx, root, fonts, layout.Options{
 			Page:           first,
@@ -186,67 +186,54 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 		// The indexes hold their entries from the first layout on, their
 		// page numbers blank: the entries move the text after them once,
 		// and the layout that numbers them moves it no more.
-		if b.updateTOCs(nil); b.err != nil {
+		if take := b.nextTOCs(nil); take != nil {
+			take()
+		}
+		if b.err != nil {
 			return nil, b.err
 		}
 	}
-	// Each pass that lays the document out again drops the result before
-	// it, which gives back what its pages hold.
-	res, err := lay()
+	// lay lays the document out. A single page whose content passes 14,400
+	// points is laid out again on the tallest one; a shorter document keeps
+	// the page it was laid out on.
+	lay := func() (*layout.Result, error) {
+		res, err := pass()
+		if err == nil && b.single && len(res.Pages) > 1 && fittedLimit > office.MaxPageSide && !b.pages.tall && b.pages.height == 0 {
+			b.pages.tall = true
+			res.Release()
+			res, err = pass()
+		}
+		if err == nil {
+			err = b.err
+		}
+		if err != nil {
+			return nil, err
+		}
+		return res, nil
+	}
+	// A footnote numbered on each page takes its page's number, a page whose
+	// chapter field makes its header or footer taller than measured a box that
+	// holds it, and an index the pages its sources landed on: the document is
+	// laid out again until they settle.
+	var parts []office.Settling
+	if b.notes != nil {
+		parts = append(parts, office.Settling{Next: func(res *layout.Result) func() { return b.notes.perPage.Next(res.Anchors) }, Message: office.NoteNumbersMessage})
+	}
+	if len(b.tocs) > 0 {
+		parts = append(parts, office.Settling{Next: b.nextTOCs, Message: office.IndexPagesMessage})
+	}
+	if !b.single {
+		parts = append(parts, office.Settling{Next: func(*layout.Result) func() { return b.pages.heads.Next() }, Message: office.RunningHeadsMessage})
+	}
+	res, unsettled, err := office.Settle(lay, parts...)
 	if err != nil {
 		return nil, err
 	}
 	if b.err != nil {
 		return nil, b.err
 	}
-	if b.single && len(res.Pages) > 1 && fittedLimit > office.MaxPageSide {
-		// The content passes 14,400 points: it is laid out again on the
-		// tallest single page. A shorter document keeps the page it was
-		// laid out on.
-		b.pages.tall = true
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-		if b.err != nil {
-			return nil, b.err
-		}
-	}
-	for pass := 0; b.notes != nil && pass < office.MaxNotePasses && b.notes.perPage.Renumber(res.Anchors); pass++ {
-		// A footnote numbered on each page takes its page's number: the
-		// document is laid out again with it.
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-		if b.err != nil {
-			return nil, b.err
-		}
-	}
-	for pass := 0; b.chapters != nil && !b.single && pass < maxRunningHeadPasses && b.pages.relayout(); pass++ {
-		// A chapter field made a header or footer taller than measured:
-		// its page is laid out again on a box that holds it.
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-		if b.err != nil {
-			return nil, b.err
-		}
-	}
-	// A table of contents is numbered from where the headings landed,
-	// then laid out again until the numbers settle.
-	for pass := 1; pass < maxIndexPasses && len(b.tocs) > 0 && b.updateTOCs(res); pass++ {
-		if b.err != nil {
-			return nil, b.err
-		}
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-	}
-	if b.err != nil {
-		return nil, b.err
+	for _, m := range unsettled {
+		b.warn(m, warn.LimitReached, warn.Approximated, m)
 	}
 	if b.single && len(res.Pages) == 1 && b.placeOnSinglePage(res) {
 		// The frames centred in the page or at its bottom moved to the
@@ -257,9 +244,6 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 		again, err := lay()
 		if err != nil {
 			return nil, err
-		}
-		if b.err != nil {
-			return nil, b.err
 		}
 		if len(again.Pages) == 1 {
 			res.Release()
@@ -273,9 +257,6 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 	}
 	if checkSharedStyles && !b.shared.Intact() {
 		return nil, errSharedStyleWritten
-	}
-	if b.notes != nil && !b.notes.perPage.Settled(res.Anchors) {
-		b.warn("note-numbers", warn.LimitReached, warn.Approximated, office.NoteNumbersMessage)
 	}
 	doc, err := b.assemble(res, opts, root.Lang)
 	if err != nil {

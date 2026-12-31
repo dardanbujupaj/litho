@@ -2,6 +2,7 @@ package docx
 
 import (
 	"encoding/xml"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,14 +14,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 )
-
-// maxIndexPasses bounds the layouts a document with an updated table of
-// contents takes: 3. Anti-DoS guard, not spec-mandated: the first layout
-// places the headings, the second sets the entries' page numbers, whose
-// widths may move a line, and a third settles a table that moved its own
-// headings to other pages; one that keeps moving them is left as the
-// last layout drew it.
-const maxIndexPasses = 3
 
 // tocs is what the update of the tables of contents of a DOCX body holds
 // (office.Options.UpdateIndexes): what their instructions ask of the
@@ -1269,29 +1262,28 @@ func (d *document) entryParagraph(f *tocField, it tocItem) (*ooxml.Element, bool
 	return p, showsPage
 }
 
-// updateTOCPages writes each entry's page number from the layout res:
-// the number the page its source landed on shows, in the page number
-// format of its section (17.16.5.45 PAGEREF), and reports whether any
-// changed.
-func (d *document) updateTOCPages(pg *pages, res *layout.Result) bool {
-	if d.toc == nil {
-		return false
-	}
-	changed := false
-	for _, f := range d.toc.fields {
-		for _, e := range f.built {
-			if e.page == nil {
-				continue
-			}
-			v := ""
-			if dest, ok := res.Anchors[e.target.ID]; ok && dest.Page >= 1 && dest.Page <= len(res.Pages) {
-				s, number := pg.numbering(dest.Page, len(res.Pages))
-				v = fieldNumber(number, pageFormat(s.pageFormat), nil)
-			}
-			if e.page.Text != v {
-				e.page.Text, changed = v, true
+// tocPages yields the text node of each entry's page number with the number
+// the layout res gives it: the one the page its source landed on shows, in the
+// page number format of its section (17.16.5.45 PAGEREF).
+func (d *document) tocPages(pg *pages, res *layout.Result) iter.Seq2[*layout.Node, string] {
+	return func(yield func(*layout.Node, string) bool) {
+		if d.toc == nil {
+			return
+		}
+		for _, f := range d.toc.fields {
+			for _, e := range f.built {
+				if e.page == nil {
+					continue
+				}
+				v := ""
+				if dest, ok := res.Anchors[e.target.ID]; ok && dest.Page >= 1 && dest.Page <= len(res.Pages) {
+					s, number := pg.numbering(dest.Page, len(res.Pages))
+					v = fieldNumber(number, pageFormat(s.pageFormat), nil)
+				}
+				if !yield(e.page, v) {
+					return
+				}
 			}
 		}
 	}
-	return changed
 }

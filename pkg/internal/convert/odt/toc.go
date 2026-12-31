@@ -15,13 +15,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/odf"
 )
 
-// maxIndexPasses bounds the layouts a document with an updated index
-// takes: 3. Anti-DoS guard, not spec-mandated: the second layout numbers
-// the entries, a third one settles a table that moved its own headings
-// to other pages, and a table that keeps moving them is left as the last
-// pass drew it.
-const maxIndexPasses = 3
-
 // paraCost returns what the paragraph p of an index holds once built, in
 // units of [limits.StyleCost]: every element of its markup becomes a node
 // of a computed style of its own, the paragraph's a second one for its
@@ -106,7 +99,7 @@ type indexNeeds struct {
 }
 
 // tableOfContent builds a text:table-of-content (ODF 1.3, Part 3, 8.3):
-// its saved index body, which [builder.updateTOCs] replaces once the
+// its saved index body, which [builder.nextTOCs] replaces once the
 // headings' pages are known when the indexes are updated.
 //
 // The TOC element sits in a Sect of its own: an index is a section of the
@@ -143,7 +136,7 @@ func (b *builder) tableOfContent(c *odf.Element, ctx blockCtx) []*layout.Node {
 
 // captionIndex builds a text:illustration-index or text:table-index (ODF
 // 1.3, Part 3, 8.4 and 8.5): its saved index body, which
-// [builder.updateTOCs] replaces from the captions its sequence numbers
+// [builder.nextTOCs] replaces from the captions its sequence numbers
 // when the indexes are updated. Without the update, or for an index of
 // objects rather than captions (text:use-caption false), it prints as
 // stored.
@@ -345,33 +338,38 @@ func (b *builder) sourcePage(res *layout.Result, n *layout.Node) string {
 	return formatNumber(e.number, format)
 }
 
-// updateTOCs rebuilds every updated index from its sources and the pages
-// the layout res put them on, or with blank page numbers for res nil, as Writer's index update does (ODF 1.3,
-// Part 3, 8.3 to 8.6): the title of its title template, then one
-// paragraph per entry, laid out by the entry template of its level. It
-// reports whether any index changed.
-func (b *builder) updateTOCs(res *layout.Result) bool {
+// nextTOCs is an [office.Settling] Next: it builds every updated index from
+// its sources and the pages the layout res put them on, or with blank page
+// numbers for res nil, as Writer's index update does (ODF 1.3, Part 3, 8.3 to
+// 8.6): the title of its title template, then one paragraph per entry, laid out
+// by the entry template of its level. It returns what puts in those that
+// changed.
+func (b *builder) nextTOCs(res *layout.Result) func() {
 	pages := make([]string, len(b.sources))
 	for i, s := range b.sources {
 		pages[i] = b.sourcePage(res, s.node)
 	}
-	changed := false
+	var takes []func()
 	for _, t := range b.tocs {
 		// The entries are charged as the first pass builds them; a later
 		// pass replaces them by as many.
 		kids, sig, err := b.tocBody(t, pages, t.sig == "")
 		if err != nil {
 			b.stop(err)
-			return false
+			return nil
 		}
-		if sig == t.sig {
-			continue
+		if sig != t.sig {
+			takes = append(takes, func() { t.sig, t.node.Children = sig, kids })
 		}
-		t.sig = sig
-		t.node.Children = kids
-		changed = true
 	}
-	return changed
+	if len(takes) == 0 {
+		return nil
+	}
+	return func() {
+		for _, take := range takes {
+			take()
+		}
+	}
 }
 
 // entry is one entry of an updated index: its level, the chapter number
