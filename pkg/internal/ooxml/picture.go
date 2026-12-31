@@ -95,7 +95,7 @@ func (p *Package) Picture(ctx context.Context, seen map[string]*layout.Picture, 
 		report(warn.PictureMissing, warn.Omitted, fmt.Sprintf("picture %s cannot be read: %v", warn.Shown(rel.Target), err))
 		return nil
 	}
-	pic, note, err := DecodePicture(ctx, data, fonts, rel.Target)
+	pic, note, err := DecodePicture(imagefile.Labelled(ctx, "picture "+warn.Shown(rel.Target)), data, fonts, rel.Target)
 	if err != nil {
 		if !stop(err) {
 			code, fate := PictureFault(err)
@@ -187,7 +187,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 		return nil, "", err
 	}
 	if format == "jpeg" && typeset.KeepsJPEG(cfg.ColorModel) {
-		src, err := typeset.JPEGImage(ctx, data)
+		src, err := imagefile.JPEGImage(ctx, data)
 		if err != nil {
 			return nil, "", err
 		}

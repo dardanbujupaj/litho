@@ -14,6 +14,7 @@ import (
 	dom "golang.org/x/net/html"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -169,7 +170,7 @@ func (d *document) chunkPicture(src string) (*layout.Picture, string) {
 		d.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture of an imported HTML chunk is left out: its data: URL names %s and holds %s", format, cmp.Or(got, "an unknown format")))
 		return nil, ""
 	}
-	pic, note, err := ooxml.DecodePicture(d.ctx, data, d.fonts, "an HTML chunk's picture")
+	pic, note, err := ooxml.DecodePicture(imagefile.Labelled(d.ctx, "a picture of an imported HTML chunk"), data, d.fonts, "an HTML chunk's picture")
 	if err != nil {
 		if !d.stop(err) {
 			code, fate := ooxml.PictureFault(err)

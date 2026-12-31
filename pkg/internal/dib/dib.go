@@ -62,6 +62,8 @@ type Bitmap struct {
 	palette  []color.NRGBA
 	masks    [4]uint32
 	bits     []byte
+	// partial is what [Bitmap.Partial] reports.
+	partial bool
 }
 
 // fields reads the little-endian fields of a header. A read past its bytes
@@ -198,6 +200,11 @@ func (d *Bitmap) Model() color.Model {
 	}
 	return color.NRGBAModel
 }
+
+// Partial reports a run-length encoded bitmap whose data ended before its
+// last pixel, without the escape that ends a bitmap: a decode of it left out
+// what the data lacks. It is false before the bitmap is decoded.
+func (d *Bitmap) Partial() bool { return d.partial }
 
 // Monochrome reports pixels of one bit.
 func (d *Bitmap) Monochrome() bool { return d.bpp == 1 }
@@ -451,7 +458,8 @@ func channel(v, m uint32) uint8 {
 // runs walks the runs of a run-length encoded bitmap ([MS-WMF] 3.1.6),
 // stored bottom row first, and hands each pixel they set inside the
 // picture to set, its row counted from the top. Data that ends before the
-// bitmap does leaves the rest unset. [Bitmap.check] has checked the depth.
+// bitmap does leaves the rest unset, and the bitmap [Bitmap.Partial].
+// [Bitmap.check] has checked the depth.
 func (d *Bitmap) runs(ctx context.Context, set func(x, y int, v uint8)) error {
 	x, y := 0, 0
 	put := func(v uint8) {
@@ -490,6 +498,7 @@ func (d *Bitmap) runs(ctx context.Context, set func(x, y int, v uint8)) error {
 			return nil
 		case 2:
 			if i+1 >= len(b) {
+				d.partial = true
 				return nil
 			}
 			x, y = min(x+int(b[i]), d.Width), y+int(b[i+1])
@@ -500,6 +509,7 @@ func (d *Bitmap) runs(ctx context.Context, set func(x, y int, v uint8)) error {
 				held = (held + 1) / 2
 			}
 			if i+held > len(b) {
+				d.partial = true
 				return nil
 			}
 			for k := range int(v) {
@@ -515,5 +525,7 @@ func (d *Bitmap) runs(ctx context.Context, set func(x, y int, v uint8)) error {
 			i += held + held%2
 		}
 	}
+	// A bitmap whose last row is full needs no escape to end it.
+	d.partial = y < d.Height-1 || y == d.Height-1 && x < d.Width
 	return nil
 }

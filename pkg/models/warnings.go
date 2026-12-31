@@ -110,7 +110,9 @@ const (
 	// WarningPictureUnreadable is a picture whose data does not decode: a
 	// damaged raster, an SVG that does not parse, inline base64 that does
 	// not decode, or an image an HTML or SVG document names that has no
-	// size. It is left out. Every format but plain text and CSV reports it.
+	// size. It is left out, or drawn as far as its data goes where the message
+	// says it is drawn in part: a raster whose data is damaged or ends early.
+	// Every format but plain text and CSV reports it.
 	//
 	// Its effect is always [EffectOmitted].
 	WarningPictureUnreadable ConvertWarningCode = "picture-unreadable"

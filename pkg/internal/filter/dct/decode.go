@@ -106,8 +106,11 @@ type decoder struct {
 	// coeffs, and skips the AC scans of a progressive frame: see
 	// [DecodeDC].
 	dcOnly bool
-	// dcBlock is the block a DC-only decode reads one block into.
+	// dcBlock is the block a decode that keeps none whole reads each into.
 	dcBlock [64]int16
+	// countOnly has a sequential frame's scans read for the blocks they hold,
+	// each into dcBlock, and no plane allocated: see [EndsEarly].
+	countOnly bool
 	// rows, when not nil, has coeffs hold one row of MCUs at a time and
 	// receives each as the scan completes it: see [RowDecoder].
 	rows func(my int) error
@@ -377,6 +380,9 @@ func (d *decoder) frame(b []byte, progressive bool) error {
 	if d.rows != nil {
 		return d.rowFrame()
 	}
+	if d.countOnly {
+		return nil
+	}
 	for _, c := range d.comps {
 		// The padded blocks of a frame the sample cap admits may pass a
 		// 32-bit int by the padding alone.
@@ -525,6 +531,9 @@ func (d *decoder) scan(ctx context.Context, b []byte, dataStart int) (int, error
 	block := func(s scanComp, bx, by int) error {
 		if d.dcOnly {
 			return d.dcOnlyBlock(r, s, bx, by, ah, al)
+		}
+		if d.countOnly {
+			return d.baseline(r, s, d.dcBlock[:])
 		}
 		if d.rows != nil {
 			by %= s.c.v

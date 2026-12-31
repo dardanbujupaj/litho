@@ -26,6 +26,9 @@ type DC struct {
 	// Width and Height are the reduced size, ceil(X / 8) by ceil(Y / 8) of
 	// the frame's X by Y; FullWidth and FullHeight are X and Y.
 	Width, Height, FullWidth, FullHeight int
+	// Partial reports an image that lacks part of its coded data, as
+	// [ErrPartial] reports one.
+	Partial bool
 	// Adobe reports an Adobe APP14 marker, which marks CMYK samples stored
 	// inverted (Adobe Technical Note #5116).
 	Adobe bool
@@ -47,10 +50,10 @@ type DC struct {
 // data could hold ([minBitsPerBlock]), fails with [ErrLimit] before anything
 // is allocated. A progressive frame's AC scans are skipped unread.
 //
-// It tolerates the damage [Decode] does, as silently, but takes no stated
-// height: a frame keeps the lines it declares. Data it cannot read fails with
-// [ErrMalformed], a coding it lacks with [ErrUnsupported], and a cancelled
-// ctx with the context's error.
+// It tolerates the damage [Decode] does, which [DC.Partial] reports, but takes
+// no stated height: a frame keeps the lines it declares. Data it cannot read
+// fails with [ErrMalformed], a coding it lacks with [ErrUnsupported], and a
+// cancelled ctx with the context's error.
 func DecodeDC(ctx context.Context, data []byte, colorTransform int, maxSamples int64) (DC, error) {
 	d := &decoder{data: data, maxSamples: maxSamples, dcOnly: true}
 	if err := d.decodeImage(ctx); err != nil {
@@ -60,7 +63,7 @@ func DecodeDC(ctx context.Context, data []byte, colorTransform int, maxSamples i
 		return DC{}, err
 	}
 	out, w, h := d.dcPixels(colorTransform)
-	return DC{Samples: out, Components: len(d.comps), Width: w, Height: h, FullWidth: d.width, FullHeight: d.height, Adobe: d.adobe}, nil
+	return DC{Samples: out, Components: len(d.comps), Width: w, Height: h, FullWidth: d.width, FullHeight: d.height, Partial: d.partial, Adobe: d.adobe}, nil
 }
 
 // dcFrame allocates the DC planes of a DC-only decode, one coefficient a

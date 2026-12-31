@@ -187,6 +187,7 @@ func (r *PictureDecoder) Decode(ctx context.Context, data []byte, href string) (
 		r.Warn("picture-format", warn.PictureFormatUnsupported, warn.Omitted, "a picture in an unknown format is not drawn")
 		return nil, nil //nolint:nilerr // reported as a warning
 	}
+	ctx = imagefile.Labelled(ctx, pictureLabel(href))
 	tooLarge := limits.BudgetFrom(ctx).CheckPicture(cfg.Width, cfg.Height)
 	pic := &layout.Picture{Width: float64(cfg.Width) * css.Pt, Height: float64(cfg.Height) * css.Pt}
 	if dx, dy, ok := office.Density(data); ok {
@@ -202,7 +203,7 @@ func (r *PictureDecoder) Decode(ctx context.Context, data []byte, href string) (
 		return pic, nil
 	}
 	if format == "jpeg" && typeset.KeepsJPEG(cfg.ColorModel) {
-		src, err := typeset.JPEGImage(ctx, data)
+		src, err := imagefile.JPEGImage(ctx, data)
 		if err != nil {
 			if r.Stop(err) {
 				return nil, nil

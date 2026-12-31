@@ -5,6 +5,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // gradientTile is the height in points of the tile Word prints a page
@@ -130,7 +131,7 @@ func (d *document) pictureDPI(id string) (float64, float64) {
 		return 0, 0
 	}
 	var x, y float64
-	_, err = imagefile.Read(d.ctx, data, imagefile.Sniff(data), imagefile.Options{MaxPictures: 1}, func(p *imagefile.Picture) error {
+	_, err = imagefile.Read(imagefile.Labelled(d.ctx, "picture "+warn.Shown(rel.Target)), data, imagefile.Sniff(data), imagefile.Options{MaxPictures: 1}, func(p *imagefile.Picture) error {
 		x, y = p.XDPI, p.YDPI
 		return nil
 	})

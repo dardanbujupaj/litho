@@ -534,6 +534,9 @@ func reduceJPEG(ctx context.Context, data []byte) (image.Image, Reduction, int64
 	if dc.Components != comps || dc.FullWidth != cfg.Width || dc.FullHeight != cfg.Height {
 		return nil, Reduction{}, 0, fmt.Errorf("%w: JPEG: a frame of %d components of %d by %d pixels under a header of %d by %d", ErrMalformed, dc.Components, dc.FullWidth, dc.FullHeight, cfg.Width, cfg.Height)
 	}
+	if dc.Partial {
+		drawnInPart(ctx, JPEG)
+	}
 	k := reducedFactor(dc.Width, dc.Height, mem.ReducedPicturePixels())
 	rw, rh := ceilDiv(dc.Width, k), ceilDiv(dc.Height, k)
 	model := color.NRGBAModel

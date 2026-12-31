@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // decodeDIB returns the pixels of d as [dib.Bitmap.Decode] does, and those
@@ -189,6 +190,9 @@ func (p *player) encodeBitmap(bmi, bits []byte, usage uint32, src *image.Rectang
 	if err != nil {
 		mem.Release(charged)
 		return nil, err
+	}
+	if d.Partial() {
+		p.warn(warn.PictureUnreadable, warn.Omitted, "a bitmap is drawn in part: its data is damaged or ends early")
 	}
 	var sub image.Image = img
 	if src != nil {

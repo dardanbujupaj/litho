@@ -514,6 +514,9 @@ func (t *tiffData) blocks(ctx context.Context, l *tiffLayout) (image.Image, erro
 	for y := range l.h {
 		l.finish(p, p.pix[y*p.stride:(y+1)*p.stride]) // fits int: at most len(p.pix) of the allocated picture
 	}
+	if r.partial {
+		drawnInPart(ctx, TIFF)
+	}
 	return p.img, nil
 }
 
@@ -640,6 +643,9 @@ type blockReader struct {
 	buf, raw []byte
 	// block is the most bytes the samples of a block take.
 	block int
+	// partial is set once a JPEG block lacks part of its data: its other
+	// samples are drawn.
+	partial bool
 }
 
 // size works out the bytes of a block's row and returns the most the reader
@@ -836,7 +842,10 @@ func (r *blockReader) jpeg(ctx context.Context, raw []byte, rows int) error {
 	if !ok {
 		return malformed("TIFF", errors.New("a block past the bytes a file holds"))
 	}
-	out, comps, w, h, err := dct.Decode(ctx, joinJPEG(l.tables, raw), transform, rows, int64(need))
+	out, comps, w, h, err := dct.DecodeChecked(ctx, joinJPEG(l.tables, raw), transform, rows, int64(need))
+	if errors.Is(err, dct.ErrPartial) {
+		r.partial, err = true, nil
+	}
 	switch {
 	case errors.Is(err, dct.ErrUnsupported):
 		return fmt.Errorf("%w: a JPEG-compressed TIFF page: %w", ErrUnsupported, err)

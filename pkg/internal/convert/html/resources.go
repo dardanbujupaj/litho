@@ -433,6 +433,7 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 		return nil, err
 	}
 	data := f.data
+	ctx = imagefile.Labelled(ctx, "the image "+shownURL(u))
 	if isSVG(u, data) || f.mediaType == "image/svg+xml" {
 		return r.decodeSVG(ctx, u, data)
 	}
@@ -524,7 +525,7 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 		return pic, nil
 	}
 	if format == "jpeg" && orient == 1 && typeset.KeepsJPEG(cfg.ColorModel) {
-		src, err := typeset.JPEGImage(ctx, data)
+		src, err := imagefile.JPEGImage(ctx, data)
 		if err != nil {
 			return nil, pictureDataError{fmt.Errorf("reading the JPEG image: %w", err)}
 		}

@@ -114,7 +114,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 			return nil, err
 		}
 	case imagefile.PNG, imagefile.JPEG, imagefile.GIF, imagefile.WebP, imagefile.BMP, imagefile.TIFF, imagefile.JPEG2000, imagefile.ICO:
-		info, err := imagefile.Read(ctx, data, format, imagefile.Options{
+		info, err := imagefile.Read(imagefile.Labelled(ctx, "the picture"), data, format, imagefile.Options{
 			PDF14:       o.Version == typeset.Version14,
 			MaxPictures: maxPages,
 			Warn:        c.fileWarning,

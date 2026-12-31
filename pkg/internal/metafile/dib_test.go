@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/dib"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -115,6 +116,27 @@ func TestParse_BlendsRasterOperationsOnPaper(t *testing.T) {
 		walk(parseOK(t, e.bytes()).frags)
 		if got == nil || got.Blend != tc.blend || got.OnPaper != tc.paper {
 			t.Errorf("operation %#08x: group %+v, want blend %d, on paper %t", tc.rop, got, tc.blend, tc.paper)
+		}
+	}
+}
+
+// TestParse_ReportsABitmapDrawnInPart checks that a run-length encoded bitmap
+// whose data ends early is drawn with a warning, and a whole one without.
+func TestParse_ReportsABitmapDrawnInPart(t *testing.T) {
+	bmi := le(uint32(40), int32(4), int32(2), uint16(1), uint16(8), uint32(1), uint32(0), int32(0), int32(0), uint32(2), uint32(0), uint32(0), uint32(0xFFFFFF))
+	for _, tc := range []struct {
+		name string
+		bits []byte
+		want int
+	}{
+		{"whole", []byte{4, 1, 0, 0, 4, 1, 0, 1}, 0},
+		{"cut", []byte{4, 1, 0, 0}, 1},
+	} {
+		e := newEMF(100, 100).add(emrStretchDIBits, int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(4), int32(2),
+			uint32(80), uint32(len(bmi)), uint32(80+len(bmi)), uint32(len(tc.bits)), uint32(0), uint32(ropSrcCopy), int32(40), int32(30), bmi, tc.bits)
+		w := parseOK(t, e.bytes()).Warnings()
+		if len(w) != tc.want || tc.want == 1 && (w[0].Code != warn.PictureUnreadable || w[0].Effect != warn.Omitted) {
+			t.Errorf("%s: warnings %v, want %d", tc.name, w, tc.want)
 		}
 	}
 }
