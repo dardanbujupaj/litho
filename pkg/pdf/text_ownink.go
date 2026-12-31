@@ -379,7 +379,7 @@ const maxOwnBoxShare = 16
 // ownPixels calls visit with each pixel run's glyph boxes hold, at its place in
 // the raster read row by row and in that order, and how many of them hold it,
 // until visit returns false.
-func (s *textScene) ownPixels(run []int, visit func(at int, boxes uint16) bool) {
+func (s *textScene) ownPixels(run []int, visit func(at int, boxes uint32) bool) {
 	var box image.Rectangle
 	var area int64
 	for _, i := range run {
@@ -415,7 +415,7 @@ func (s *textScene) ownPixels(run []int, visit func(at int, boxes uint16) bool) 
 
 // ownPlaces is [textScene.ownPixels] for a run whose glyph boxes hold little of
 // the box holding them.
-func (s *textScene) ownPlaces(run []int, visit func(at int, boxes uint16) bool) {
+func (s *textScene) ownPlaces(run []int, visit func(at int, boxes uint32) bool) {
 	var places []int
 	for _, i := range run {
 		r := s.rects[i]
@@ -426,7 +426,7 @@ func (s *textScene) ownPlaces(run []int, visit func(at int, boxes uint16) bool) 
 		}
 	}
 	slices.Sort(places)
-	var boxes uint16
+	var boxes uint32
 	for k, at := range places {
 		boxes++
 		if k+1 < len(places) && places[k+1] == at {
@@ -445,7 +445,7 @@ func (s *textScene) ownPlaces(run []int, visit func(at int, boxes uint16) bool) 
 // colours the page drawn whole and without show at each changed pixel of the
 // first kind, and the comparison then visits them all.
 func (s *textScene) ownChange(run []int, without *image.NRGBA, under func(with, without []byte)) (alone, shared bool) {
-	s.ownPixels(run, func(at int, boxes uint16) bool {
+	s.ownPixels(run, func(at int, boxes uint32) bool {
 		a, b := s.with.Pix[4*at:4*at+3:4*at+3], without.Pix[4*at:4*at+3:4*at+3]
 		if !inkChanged(a, b) {
 			return true
@@ -570,7 +570,7 @@ func (s *textScene) groupDrawing(ctx context.Context, r *Reader, pg *document.Pa
 // comparison then visits them all.
 func (s *textScene) ownDiffers(run []int, without *image.NRGBA, under func(with, without []byte)) bool {
 	seen := false
-	s.ownPixels(run, func(at int, _ uint16) bool {
+	s.ownPixels(run, func(at int, _ uint32) bool {
 		a, b := s.with.Pix[4*at:4*at+3:4*at+3], without.Pix[4*at:4*at+3:4*at+3]
 		if !inkChanged(a, b) {
 			return true

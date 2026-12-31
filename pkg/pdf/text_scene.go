@@ -68,13 +68,13 @@ type textScene struct {
 	paints  []*graphics.TextPaint
 	painted [3][][4]float64
 	// rects is each element's ink box in pixels, empty when it has none or
-	// is not counted, and cover counts, per pixel, the rects covering it,
-	// saturating. Both are nil until [textScene.judgeOwnInk].
+	// is not counted, and cover counts, per pixel, the rects covering it.
+	// Both are nil until [textScene.judgeOwnInk].
 	rects []image.Rectangle
-	cover []uint16
+	cover []uint32
 	// own is what [textScene.ownPixels] counts the boxes of one run in, kept
 	// from one run to the next.
-	own []uint16
+	own []uint32
 	// copies is, parallel to elements, the earlier glyph each draws again
 	// over itself ([typography.OverdrawCopies]), nil until
 	// [textScene.stackRuns].
@@ -307,7 +307,7 @@ func (s *textScene) countCover(ctx context.Context, counted func(i int) bool) er
 		// 64-bit int learns from the raster drawn after.
 		return fmt.Errorf("%w: a %dx%d page", ErrRenderTooLarge, w, h)
 	}
-	s.cover = make([]uint16, cells)
+	s.cover = make([]uint32, cells) // no page shows 1<<32 glyphs ([limits.MaxPageGlyphs])
 	for i := range s.elements {
 		if i%100 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -326,9 +326,7 @@ func (s *textScene) countCover(ctx context.Context, counted func(i int) bool) er
 		for y := r.Min.Y; y < r.Max.Y; y++ {
 			row := s.cover[y*w : (y+1)*w]
 			for x := r.Min.X; x < r.Max.X; x++ {
-				if row[x] < math.MaxUint16 {
-					row[x]++
-				}
+				row[x]++
 			}
 		}
 	}

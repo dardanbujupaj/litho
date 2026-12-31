@@ -113,7 +113,7 @@ func TestOwnPixelsAreThoseOfTheGlyphBoxes(t *testing.T) {
 		s := &textScene{}
 		s.geo.Width, s.geo.Height = w, h
 		spread := []int{4, w - 8}[r.IntN(2)]
-		counts := make([]uint16, w*h)
+		counts := make([]uint32, w*h)
 		var run []int
 		for i := range 1 + r.IntN(6) {
 			x, y := r.IntN(spread), r.IntN(min(spread, h-8))
@@ -129,16 +129,26 @@ func TestOwnPixelsAreThoseOfTheGlyphBoxes(t *testing.T) {
 			}
 		}
 		last := -1
-		s.ownPixels(run, func(at int, boxes uint16) bool {
+		s.ownPixels(run, func(at int, boxes uint32) bool {
 			if at <= last || boxes == 0 || counts[at] != boxes {
 				t.Fatalf("pixel %d after %d is held by %d boxes, want %d: %v", at, last, boxes, counts[at], s.rects)
 			}
 			last, counts[at] = at, 0
 			return true
 		})
-		if at := slices.IndexFunc(counts, func(n uint16) bool { return n != 0 }); at >= 0 {
+		if at := slices.IndexFunc(counts, func(n uint32) bool { return n != 0 }); at >= 0 {
 			t.Fatalf("pixel %d is left out: %v", at, s.rects)
 		}
+	}
+}
+
+// TestARunOfGlyphsAtOnePlaceShows measures the contrast of 65,536 letters drawn
+// at one place, whose glyph boxes all hold the same pixels.
+func TestARunOfGlyphsAtOnePlaceShows(t *testing.T) {
+	t.Parallel()
+	r := openLimited(t, layeredPDF("BT 0.8 g /F1 12 Tf -6.672 Tc 10 100 Td ("+strings.Repeat("a", 1<<16)+") Tj ET"), models.Limits{})
+	if rep, err := r.CheckTextContrast(t.Context(), 1); err != nil || rep.Judged != 1 || len(rep.Failures) != 1 {
+		t.Errorf("CheckTextContrast judges %d runs, %d of them short, %v, want one and one", rep.Judged, len(rep.Failures), err)
 	}
 }
 
@@ -206,7 +216,7 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 			s.geo.Width, s.geo.Height = 5000, 5000
 			held := 0
 			for range n / 100 {
-				s.ownPixels([]int{0, 1}, func(int, uint16) bool { held++; return true })
+				s.ownPixels([]int{0, 1}, func(int, uint32) bool { held++; return true })
 			}
 			if held != 8*n/100 {
 				t.Errorf("%d pixels held, want 8 a run", held)
