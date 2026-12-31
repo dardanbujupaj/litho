@@ -8,6 +8,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/text"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -311,7 +312,7 @@ func (d *document) parseRunProps(e *ooxml.Element) *runProps {
 	r.glow, r.textShadow, r.reflection = fx.Glow, fx.Shadow, fx.Reflection
 	var sampled bool
 	if r.textPaint, r.textSolid, sampled = ooxml.ParseTextPaint(e, d.theme); sampled {
-		d.warn(warn.LimitReached, warn.Approximated, ooxml.SampledStopsMessage())
+		d.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
 	}
 	return r
 }

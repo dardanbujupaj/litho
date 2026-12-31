@@ -668,7 +668,7 @@ func (d *document) vmlShapeStyle(k, typ *ooxml.Element, turn float64) ooxml.Shap
 // checkStops returns ss, warning of the stops it left out.
 func (d *document) checkStops(ss ooxml.ShapeStyle) ooxml.ShapeStyle {
 	if ss.SampledStops() {
-		d.warn(warn.LimitReached, warn.Approximated, ooxml.SampledStopsMessage())
+		d.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
 	}
 	return ss
 }

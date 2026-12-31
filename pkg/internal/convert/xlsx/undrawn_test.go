@@ -3,6 +3,7 @@ package xlsx
 import (
 	"bytes"
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,7 +20,7 @@ func TestRead_GradientStopsAreWarnedOf(t *testing.T) {
 	t.Parallel()
 	var gs strings.Builder
 	for i := range 1500 {
-		gs.WriteString(`<a:gs pos="` + []string{"0", "50000", "100000"}[i*3/1500] + `"><a:srgbClr val="` + []string{"FF0000", "00FF00"}[i%2] + `"/></a:gs>`)
+		gs.WriteString(`<a:gs pos="` + strconv.Itoa(i*66) + `"><a:srgbClr val="` + []string{"FF0000", "00FF00"}[i%2] + `"/></a:gs>`)
 	}
 	files := partFiles(t)
 	files["xl/drawings/drawing1.xml"] = `<xdr:wsDr ` + drawingNS + `><xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="127000" cy="127000"/><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="G"/></xdr:nvSpPr>` +

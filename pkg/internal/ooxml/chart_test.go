@@ -692,8 +692,11 @@ func TestChartFromElement_GradientAndPatternFills(t *testing.T) {
 // TestChartFromElement_GradientOfManyStops checks that a gradient of more
 // stops than a chart draws is drawn with some of them, and warned of.
 func TestChartFromElement_GradientOfManyStops(t *testing.T) {
-	stops := strings.Repeat(`<a:gs pos="50000"><a:srgbClr val="FF0000"/></a:gs>`, typeset.MaxShadingStops+1)
-	c := readChart(t, chartXML("", "", `<c:barChart>`+ser(0, "A", `<c:spPr><a:gradFill><a:gsLst>`+stops+`</a:gsLst></a:gradFill></c:spPr>`, "1")+`</c:barChart>`), false)
+	var stops strings.Builder
+	for i := range typeset.MaxShadingStops + 1 {
+		fmt.Fprintf(&stops, `<a:gs pos="%d"><a:srgbClr val="%s"/></a:gs>`, i*97, []string{"FF0000", "0000FF"}[i%2])
+	}
+	c := readChart(t, chartXML("", "", `<c:barChart>`+ser(0, "A", `<c:spPr><a:gradFill><a:gsLst>`+stops.String()+`</a:gsLst></a:gradFill></c:spPr>`, "1")+`</c:barChart>`), false)
 	if f := c.Groups[0].Series[0].Fill; f == nil || f.Shape == nil {
 		t.Errorf("series fill = %+v", f)
 	}

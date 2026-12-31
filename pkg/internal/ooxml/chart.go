@@ -1069,7 +1069,7 @@ func (p *chartReader) fill(spPr *Element) (*chart.Paint, bool) {
 				return nil, true
 			}
 			if g.Sampled {
-				p.warn(warn.LimitReached, warn.Approximated, SampledStopsMessage())
+				p.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
 			}
 			return &chart.Paint{
 				Color: g.Stops[len(g.Stops)/2].Color,

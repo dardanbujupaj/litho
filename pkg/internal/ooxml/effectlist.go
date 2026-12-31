@@ -222,12 +222,12 @@ func textShadingStops(stops []css.OfficeStop) ([]css.OfficeStop, bool) {
 	for i, s := range stops {
 		all[i] = typeset.ColorStop{Offset: s.Pos, Color: typeset.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}}
 	}
-	all, _ = shadingStops(all)
+	all, sampled := shadingStops(all)
 	out := make([]css.OfficeStop, len(all))
 	for i, s := range all {
 		out[i] = css.OfficeStop{Pos: s.Offset, Color: css.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}}
 	}
-	return out, true
+	return out, sampled
 }
 
 // w14Color returns a w14 colour choice as the DrawingML one it mirrors,

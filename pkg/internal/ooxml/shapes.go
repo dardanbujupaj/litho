@@ -3,7 +3,6 @@ package ooxml
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -68,8 +67,8 @@ type Gradient struct {
 	Off     [2]float64
 	Scaled  bool
 	Upright float64
-	// Sampled reports more stops than a shading holds: Stops holds as many
-	// of the gradient's colours ([shadingStops]).
+	// Sampled reports more stops than a shading holds: Stops holds the
+	// means of the gradient's colours ([typeset.FitStops]).
 	Sampled bool
 }
 
@@ -510,27 +509,26 @@ func arrowhead(e *Element) shape.Arrowhead {
 	return a
 }
 
-// shadingStops returns stops as they are, or in place of more than the
-// [typeset.MaxShadingStops] a shading holds as many of the colours they
-// reach, evenly apart, and true.
+// shadingStops is [typeset.FitStops] for stops in any order. A gradient
+// fitted in two stops takes a third between them: Office eases a gradient of
+// two stops alone ([Ramp]).
 func shadingStops(stops []typeset.ColorStop) ([]typeset.ColorStop, bool) {
 	if len(stops) <= typeset.MaxShadingStops {
 		return stops, false
 	}
 	slices.SortStableFunc(stops, func(a, b typeset.ColorStop) int { return cmp.Compare(a.Offset, b.Offset) })
-	return typeset.SampleStops(stops, typeset.MaxShadingStops), true
+	out, sampled := typeset.FitStops(stops)
+	if len(out) == 2 {
+		at := (out[0].Offset + out[1].Offset) / 2
+		out = slices.Insert(out, 1, typeset.ColorStop{Offset: at, Color: typeset.StopColor(out, at)})
+	}
+	return out, sampled
 }
 
 // SampledStops reports whether s is painted, filled or stroked, with a
 // gradient of more stops than a shading holds ([Gradient.Sampled]).
 func (s ShapeStyle) SampledStops() bool {
 	return s.Gradient != nil && s.Gradient.Sampled || s.LineGradient != nil && s.LineGradient.Sampled
-}
-
-// SampledStopsMessage is the warning for a gradient of more stops than a
-// shading holds.
-func SampledStopsMessage() string {
-	return fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops)
 }
 
 // parseGradient reads a gradient fill (20.1.8.33 gradFill): its stops

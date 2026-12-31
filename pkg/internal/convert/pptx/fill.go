@@ -228,9 +228,12 @@ func (r *reader) gradient(fc *fillCtx, k *ooxml.Element) *slides.Gradient {
 		return nil
 	}
 	sort.SliceStable(g.Stops, func(i, j int) bool { return g.Stops[i].Position < g.Stops[j].Position })
+	eased := statedTwo(max(len(g.Stops), 2))
 	if len(g.Stops) > typeset.MaxShadingStops {
-		r.warn(warn.LimitReached, warn.Approximated, ooxml.SampledStopsMessage())
-		g.Stops = sampledStops(g.Stops)
+		var sampled bool
+		if g.Stops, sampled = fittedStops(g.Stops); sampled {
+			r.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
+		}
 	}
 	if !r.model.Take(len(g.Stops), slides.StopSize, "gradient stops") {
 		return nil
@@ -238,7 +241,6 @@ func (r *reader) gradient(fc *fillCtx, k *ooxml.Element) *slides.Gradient {
 	if len(g.Stops) == 1 {
 		g.Stops = []slides.Stop{{Position: 0, Color: g.Stops[0].Color}, {Position: 1, Color: g.Stops[0].Color}}
 	}
-	eased := statedTwo(len(g.Stops))
 	if k.Child(ooxml.NSA, "lin") == nil && k.Child(ooxml.NSA, "path") != nil {
 		g.Stops = pathSharedStops(g.Stops)
 	} else {
@@ -461,18 +463,18 @@ func officeRamp(stops []slides.Stop) []slides.Stop {
 	return res
 }
 
-// sampledStops returns stops, sorted by position, as
-// [typeset.MaxShadingStops] of the colours they reach.
-func sampledStops(stops []slides.Stop) []slides.Stop {
+// fittedStops is [typeset.FitStops] for the stops of a slide's gradient.
+func fittedStops(stops []slides.Stop) ([]slides.Stop, bool) {
 	in := make([]typeset.ColorStop, len(stops))
 	for i, s := range stops {
 		in[i] = typeset.ColorStop{Offset: s.Position, Color: typeset.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}}
 	}
-	out := make([]slides.Stop, 0, typeset.MaxShadingStops)
-	for _, s := range typeset.SampleStops(in, typeset.MaxShadingStops) {
+	in, sampled := typeset.FitStops(in)
+	out := make([]slides.Stop, 0, len(in))
+	for _, s := range in {
 		out = append(out, slides.Stop{Position: s.Offset, Color: css.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}})
 	}
-	return out
+	return out, sampled
 }
 
 // firstColor returns the colour a fill paints most of: a solid fill's, a

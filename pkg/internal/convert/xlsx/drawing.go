@@ -785,7 +785,7 @@ func (r *reader) shapeStyle(spPr, ref *ooxml.Element) ooxml.ShapeStyle {
 // checkStops returns ss, warning of the stops it left out.
 func (r *reader) checkStops(ss ooxml.ShapeStyle) ooxml.ShapeStyle {
 	if ss.SampledStops() {
-		r.warn(warn.LimitReached, warn.Approximated, ooxml.SampledStopsMessage())
+		r.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
 	}
 	return ss
 }

@@ -341,9 +341,9 @@ func (r *renderer) stops(g *gradient) []typeset.ColorStop {
 	if out[len(out)-1].Offset < 1 {
 		out = append(out, typeset.ColorStop{Offset: 1, Color: out[len(out)-1].Color})
 	}
-	if len(out) > typeset.MaxShadingStops {
-		r.d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops))
-		return typeset.SampleStops(out, typeset.MaxShadingStops)
+	out, sampled := typeset.FitStops(out)
+	if sampled {
+		r.d.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
 	}
 	return out
 }

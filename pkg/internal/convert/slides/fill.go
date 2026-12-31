@@ -1,7 +1,6 @@
 package slides
 
 import (
-	"fmt"
 	"math"
 	"unsafe"
 
@@ -46,8 +45,9 @@ func (b *builder) fill(f *Fill, box typeset.Rect, ops []typeset.PathOp, mode sha
 		for _, st := range stops {
 			p.Stops = append(p.Stops, typeset.ColorStop{Offset: st.Position, Color: typeset.Color(st.Color)})
 		}
-		if len(p.Stops) > typeset.MaxShadingStops {
-			b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops))
+		var sampled bool
+		if p.Stops, sampled = typeset.FitStops(p.Stops); sampled {
+			b.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
 		}
 		return shape.Fill(ops, box, p)
 	case FillPicture:
