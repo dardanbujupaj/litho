@@ -394,6 +394,64 @@ func TestNumbering_PictureBullet(t *testing.T) {
 	}
 }
 
+// testSymbols returns a face of Noto Sans Symbols2 that draws two symbols.
+func testSymbols() []byte {
+	return fontbuild.TrueType{
+		PostScriptName: "NotoSansSymbols2-Regular", Family: "Noto Sans Symbols2", Subfamily: "Regular", NotdefAdvance: 500,
+		Glyphs: []fontbuild.Glyph{{Name: "space", Unicode: ' ', Advance: 500, Empty: true}, {Name: "uni2702", Unicode: '✂', Advance: 900}, {Name: "uni25AA", Unicode: '▪', Advance: 400}},
+	}.Build()
+}
+
+// fontsOf returns an index of the faces alone.
+func fontsOf(t *testing.T, faces ...[]byte) *text.Fonts {
+	t.Helper()
+	dir := t.TempDir()
+	for i, data := range faces {
+		if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(i)+".ttf"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fonts, err := text.NewFonts(t.Context(), nil, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fonts
+}
+
+// TestNumbering_SymbolBulletActualText gives a bullet of a symbol font's code
+// the character it stands for as the ActualText of its label, whatever follows
+// the label: the code its glyph keeps is private-use (ISO 19005-2, 6.2.11.7.3).
+func TestNumbering_SymbolBulletActualText(t *testing.T) {
+	t.Parallel()
+	fonts := fontsOf(t, testSans(), testSymbols())
+	for _, suff := range []string{"tab", "space", "nothing"} {
+		numbering := `<w:numbering ` + nsDecl + `><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:suff w:val="` + suff + `"/><w:lvlText w:val="` + "\uf022" + `"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`
+		body := `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`
+		doc, err := Convert(t.Context(), bytes.NewReader(docx(t, body, map[string]string{"word/numbering.xml": numbering})), fonts, office.Options{})
+		if err != nil {
+			t.Fatalf("%s: %v", suff, err)
+		}
+		if got := labelTexts(doc.Structure); !slices.Equal(got, []string{"✂"}) {
+			t.Errorf("suffix %s: labels read as %q, want the scissors", suff, got)
+		}
+	}
+}
+
+// labelTexts returns the ActualText of every Lbl under e, in document order.
+func labelTexts(e *typeset.StructElem) []string {
+	if e == nil {
+		return nil
+	}
+	var out []string
+	if e.Role == "Lbl" {
+		out = append(out, e.ActualText)
+	}
+	for _, k := range e.Kids {
+		out = append(out, labelTexts(k)...)
+	}
+	return out
+}
+
 // TestSymbols_MissingFont draws a code of a symbol font, the bullet of a list
 // or a w:sym, as the character Unicode has for its symbol, and records the
 // font as missing whether a face draws the symbol or none does. A bullet that
@@ -401,25 +459,8 @@ func TestNumbering_PictureBullet(t *testing.T) {
 // OpenSymbol, which no document names, is never recorded.
 func TestSymbols_MissingFont(t *testing.T) {
 	t.Parallel()
-	symbols := fontbuild.TrueType{
-		PostScriptName: "NotoSansSymbols2-Regular", Family: "Noto Sans Symbols2", Subfamily: "Regular", NotdefAdvance: 500,
-		Glyphs: []fontbuild.Glyph{{Name: "space", Unicode: ' ', Advance: 500, Empty: true}, {Name: "uni2702", Unicode: '✂', Advance: 900}, {Name: "uni25AA", Unicode: '▪', Advance: 400}},
-	}.Build()
-	index := func(faces map[string][]byte) *text.Fonts {
-		dir := t.TempDir()
-		for name, data := range faces {
-			if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		fonts, err := text.NewFonts(t.Context(), nil, []string{dir})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fonts
-	}
-	slim := index(map[string][]byte{"sans.ttf": testSans(), "symbols.ttf": symbols})
-	bare := index(map[string][]byte{"sans.ttf": testSans()})
+	slim := fontsOf(t, testSans(), testSymbols())
+	bare := fontsOf(t, testSans())
 	bullet := func(code string) (string, map[string]string) {
 		return `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`,
 			map[string]string{"word/numbering.xml": `<w:numbering ` + nsDecl + `><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="` + code + `"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`}

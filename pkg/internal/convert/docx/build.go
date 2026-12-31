@@ -1468,6 +1468,10 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 	// a label of a symbol face keeps the mark's faces.
 	var slots runSlots
 	symbolIn := ""
+	// heard is what a reader hears for a label of a symbol font's code, whose
+	// text nodes are drawn as one label: the marker carries it (ISO 19005-2,
+	// 6.2.11.7.3).
+	heard := ""
 	if fam := d.families(mr); len(fam) > 0 {
 		if d.symbolLabel(label, fam[0]) {
 			symbolIn = fam[0]
@@ -1543,6 +1547,7 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 		}
 		sym := &layout.Node{Kind: layout.Text, Style: &own, Text: label}
 		office.SymbolNode(sym, d.fonts, symbolfont.RuleWord, d.symbols)
+		heard = sym.ActualText
 		ms.FontFamilies = d.families(rp.mark)
 		ms.FaceAscent, _, _ = symbolfont.OfficeLine(symbolIn)
 		labelKids = func(shared *css.Style, text string) []*layout.Node {
@@ -1581,7 +1586,7 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 			}
 		}
 		shared := d.share(ms)
-		n.Marker = &layout.Node{Kind: layout.Element, Style: shared, Children: labelKids(shared, label)}
+		n.Marker = &layout.Node{Kind: layout.Element, Style: shared, Alt: heard, Children: labelKids(shared, label)}
 		return
 	}
 	suffix := "\t"
@@ -1599,7 +1604,7 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 		// the label's size, weight and slant, whatever its typeface.
 		kids = append(labelKids(shared, label), &layout.Node{Kind: layout.Text, Style: d.slotStyle(shared, "Arial"), Text: suffix})
 	}
-	n.Marker = &layout.Node{Kind: layout.Element, Style: shared, Children: kids}
+	n.Marker = &layout.Node{Kind: layout.Element, Style: shared, Alt: heard, Children: kids}
 }
 
 // symbolLabel reports whether label, a list's bullet in the face family, is
