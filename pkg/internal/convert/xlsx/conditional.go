@@ -402,14 +402,10 @@ func (r *reader) cellValue(doc *sheet.Document, own *sheet.Sheet, name string, r
 		}
 	}
 	at := sort.Search(len(sh.Rows), func(i int) bool { return sh.Rows[i].Index >= row })
-	for _, rw := range sh.Rows[at:] {
-		if rw.Index != row {
-			break
-		}
-		for _, c := range rw.Cells {
-			if c.Column != col {
-				continue
-			}
+	if at < len(sh.Rows) && sh.Rows[at].Index == row {
+		cells := sh.Rows[at].Cells
+		if i := columnIndex(cells, col); i < len(cells) && cells[i].Column == col {
+			c := &cells[i]
 			switch c.Value.Kind {
 			case sheet.Number, sheet.Bool:
 				return sheet.Value{Kind: sheet.Number, Number: c.Value.Number}, true
@@ -611,10 +607,7 @@ func (r *reader) dxfElementStyle(e *ooxml.Element) *sheet.Style {
 				code = r.format(fid)
 			}
 		}
-		if len(code) > maxFormatCode {
-			code = code[:maxFormatCode]
-		}
-		st.Format = code
+		st.Format = r.formatCode(code)
 	}
 	return st
 }

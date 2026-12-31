@@ -9,24 +9,25 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxDecodedAreas bounds the work one Decode call does, counted in units of
-// the bitmap cap: maxDecodedAreas times it. It is an anti-DoS guard, not
-// spec-mandated: each bitmap is capped by the cap Decode is given, but a short
-// stream can declare many of them, and arithmetically coded data costs time in
-// proportion to the area it covers however few bytes back it, since the
-// decoder reads 1-bits past the end of its data.
+// maxDecodedAreas and maxCodedPixels bound the work one Decode call does, in
+// units of the bitmap cap: a byte drawn or held for the first, a pixel coded for
+// the second. They are anti-DoS guards, not spec-mandated: each bitmap is capped
+// by the cap Decode is given, but a short stream can declare many of them, and
+// arithmetically coded data costs time in proportion to the area it covers
+// however few bytes back it, since the decoder reads 1-bits past the end of its
+// data.
 //
 // Each step is charged in the unit its time follows. A bitmap the decoder
 // codes, a generic or refinement region, a symbol, a collective bitmap, a
 // gray-scale bitplane, costs a pixel a pixel (budget.charge). A bitmap that is
 // only allocated, filled and drawn into, a text or halftone region, and each
 // symbol instance or pattern drawn, costs a byte a byte, since filling and
-// [Bitmap.combine] work eight pixels at once (budget.chargeBuffer). Under the
-// default budget the total is 400 million units: a stream of coded regions is
-// held to 400 million pixels, while a page-sized text region over a scan pays
-// for its bytes, not its pixels. Four page-sized areas leave room for a page
-// drawn in overlapping regions and intermediate buffers, while refusing
-// thousands of empty full-size ones.
+// [Bitmap.combine] work eight pixels at once (budget.chargeBuffer).
+//
+// The coded pixels are those of one bitmap at the cap, eight a byte, so a mask
+// the cap admits decodes: 800 million under the default budget. The bytes are
+// four times the cap, 400 million, room for a page drawn in overlapping regions
+// and intermediate buffers.
 //
 // What a dictionary leaves in memory beside its pixels is charged too, a unit
 // a byte (budget.chargeMemory): a symbol of no width, a symbol exported again
@@ -37,27 +38,35 @@ import (
 //   - pdfjs issue18896.pdf: a 19926x16012 text region, 39.9 MB, drawing 44.7
 //     million pixels of symbol instances from a dictionary of 44.3 million
 //     pixels: 408 million units with the region and its instances counted in
-//     pixels, 90 million in bytes.
-//   - pdfjs issue17190.pdf: one 28087x19866 generic region, 558 million
-//     pixels, past the total and refused; the image decoder refuses it as an
-//     image before decoding anyway.
-const maxDecodedAreas = 4
+//     pixels.
+//   - pdfjs issue7802.pdf and issue17190.pdf: a 20595x28611 stencil mask and a
+//     28087x19866 image, each one generic region, 589 and 558 million pixels
+//     in 74 and 70 MB. The page draws them reduced.
+const (
+	maxDecodedAreas = 4
+	maxCodedPixels  = 8
+)
+
+// instanceUnits is what the budget counts for the coded fields of one symbol
+// instance or height class: about the binary decisions they take, each the time
+// of a pixel.
+const instanceUnits = 16
 
 // Decode decodes one page of JBIG2 data in the embedded organisation (ITU-T
 // T.88, D.3; ISO 32000-1, 7.4.7) and returns its bitmap. globals holds the
 // global segments of a JBIG2Globals stream and may be empty. maxBytes caps
 // the bytes of every bitmap the call decodes, rows padded to whole bytes, and
-// maxDecodedAreas times it the work of the call (see maxDecodedAreas);
-// [DefaultMaxBitmapBytes] is the cap of the default image budget, and a
-// maxBytes of 0 or less stands for it.
+// with it the work of the call (see maxDecodedAreas); [DefaultMaxBitmapBytes] is
+// the cap of the default image budget, and a maxBytes of 0 or less stands for
+// it.
 //
 // The page decoded is the one named by the first page information segment in
 // data. Global segments, and segments of that page, are processed in order;
 // segments associated with any other page are skipped.
 //
-// An error the data causes wraps [ErrMalformed], [ErrUnsupported] or
-// [ErrLimit]. [ErrTooLarge], which wraps ErrLimit, reports a page, a region, a
-// symbol or the patterns of a dictionary past the cap.
+// An error the data causes wraps [ErrMalformed], [ErrUnsupported] or, for a
+// page, a region, a symbol or the patterns of a dictionary past the cap,
+// [ErrTooLarge].
 // Decode checks ctx before each segment and while it decodes one, and returns
 // ctx's error when it finds ctx done.
 //
@@ -184,11 +193,13 @@ type auxRegion struct {
 	info regionInfo
 }
 
-// budget holds each bitmap one Decode call decodes or draws to the bitmap
-// cap, in bytes, and counts the work of the call against maxDecodedAreas
-// times it. It is not safe for concurrent use: each Decode call has its own.
+// budget holds each bitmap one Decode call decodes or draws to the bitmap cap,
+// in bytes, and counts the work of the call against maxDecodedAreas and
+// maxCodedPixels times it. It is not safe for concurrent use: each Decode call
+// has its own.
 type budget struct {
-	used int64
+	used  int64 // bytes drawn and held
+	coded int64 // pixels coded
 	// bytes is the cap on one bitmap Decode was given; 0 or less stands for
 	// DefaultMaxBitmapBytes.
 	bytes int64
@@ -204,16 +215,17 @@ func (b *budget) byteCap() int64 {
 }
 
 // charge counts a width x height bitmap the call decodes, a unit a pixel,
-// refusing a bitmap whose bytes pass byteCap and a total past maxDecodedAreas
+// refusing a bitmap whose bytes pass byteCap and a total past maxCodedPixels
 // times it.
 func (b *budget) charge(width, height int64) error {
-	return b.add(width, height, width)
+	return b.add(width, height, width, &b.coded, maxCodedPixels)
 }
 
 // chargeBuffer counts a width x height bitmap the call allocates or draws
-// without decoding it, a unit a byte, under the bounds of charge.
+// without decoding it, a unit a byte, refusing a bitmap whose bytes pass byteCap
+// and a total past maxDecodedAreas times it.
 func (b *budget) chargeBuffer(width, height int64) error {
-	return b.add(width, height, rowBytes(width))
+	return b.add(width, height, rowBytes(width), &b.used, maxDecodedAreas)
 }
 
 // chargeMemory counts bytes the call holds that are not the pixels of a bitmap,
@@ -221,23 +233,24 @@ func (b *budget) chargeBuffer(width, height int64) error {
 func (b *budget) chargeMemory(bytes int64) error {
 	total := maxDecodedAreas * b.byteCap()
 	if bytes > total-b.used {
-		return fmt.Errorf("%w: dictionaries and regions total more than %d units of work", ErrLimit, total)
+		return fmt.Errorf("%w: dictionaries and regions total more than %d units of work", ErrTooLarge, total)
 	}
 	b.used += bytes
 	return nil
 }
 
-// add charges units x height units for a width x height bitmap.
-func (b *budget) add(width, height, units int64) error {
+// add charges units x height units for a width x height bitmap to used, which may
+// reach most times byteCap.
+func (b *budget) add(width, height, units int64, used *int64, most int64) error {
 	limit := b.byteCap()
 	if bitmapExceeds(width, height, limit) {
 		return fmt.Errorf("%w: region of %dx%d pixels exceeds %d bytes", ErrTooLarge, width, height, limit)
 	}
-	total := maxDecodedAreas * limit
-	if areaExceeds(units, height, total-b.used) {
-		return fmt.Errorf("%w: regions total more than %d units of work", ErrLimit, total)
+	total := most * limit
+	if areaExceeds(units, height, total-*used) {
+		return fmt.Errorf("%w: regions total more than %d units of work", ErrTooLarge, total)
 	}
-	b.used += units * height
+	*used += units * height
 	return nil
 }
 
@@ -416,9 +429,6 @@ func (d *decoder) referredSymbols(seg segment) ([]*symbolDict, []*Bitmap, error)
 	for _, dict := range dicts {
 		n += int64(len(dict.exported))
 	}
-	if n > maxSymbols {
-		return nil, nil, fmt.Errorf("%w: referred-to dictionaries export %d symbols, more than %d", ErrLimit, n, maxSymbols)
-	}
 	// One dictionary, the usual case, lends its symbols, which are only read:
 	// a copy for each of many regions costs their number times its size.
 	if len(dicts) == 1 {
@@ -540,12 +550,14 @@ func (d *decoder) textRegion(ctx context.Context, seg segment) (*Bitmap, regionI
 	}
 	st := &arithState{
 		dec:    mq.NewDecoder(seg.data[ts.dataStart:]),
-		iaid:   newIAID(symbolCodeLen(len(syms))),
 		gr:     gr,
 		budget: &d.budget,
 	}
+	if st.iaid, err = newIAID(int64(len(syms)), &d.budget); err != nil {
+		return nil, regionInfo{}, err
+	}
 	bm, err := decodeText(ctx, p, st)
-	return bm, ts.info, err
+	return bm, ts.info, st.blame(err)
 }
 
 // refinementRegion decodes a generic refinement region segment (T.88, 7.4.7)
@@ -644,7 +656,7 @@ func (d *decoder) patternDictionary(ctx context.Context, seg segment) error {
 // codeTable decodes a code table segment (T.88, 7.4.13 and B.2) and keeps its
 // table for the segments that refer to it.
 func (d *decoder) codeTable(seg segment) error {
-	t, err := parseCodeTable(seg.data)
+	t, err := parseCodeTable(seg.data, &d.budget)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/stroke"
@@ -130,9 +131,10 @@ func arrowFactor(s ArrowSize, open bool) float64 {
 // line width (2.5, 3.5, 5.5 for the open arrow), at least 0.7 mm, and as
 // long by the same factors; the triangle, stealth and open arrow have
 // their tip at the line's end, the diamond and the oval their centre, and
-// the line stops just short of the arrowhead's base, notch or centre. A closed subpath has no
-// arrowheads. A zero width strokes nothing. A compound line is its bands
-// ([CompoundBands]), with flat ends.
+// the line stops just short of the arrowhead's base, notch or centre. A
+// straight line its arrowheads cover whole is its arrowheads alone. A closed
+// subpath has no arrowheads. A zero width strokes nothing. A compound line is
+// its bands ([CompoundBands]), with flat ends.
 //
 // Stroke takes no context: it copies ops and reads them in passes linear in
 // their length, and makes at most two arrowheads.
@@ -144,18 +146,23 @@ func Stroke(ops []typeset.PathOp, l Line) []typeset.Fragment {
 	line := slices.Clone(ops)
 	var heads []typeset.Fragment
 	base := math.Max(l.Width, minArrowBase)
-	if l.Head.Kind != ArrowNone {
-		if tip, dir, ok := startTangent(line); ok {
-			frag, back := arrowhead(l.Head, l.Width, base, tip, dir, l.Color)
-			heads = append(heads, frag)
-			shortenStart(line, back)
-		}
+	// Both ends are read before either is shortened: an arrowhead longer than
+	// the line leaves the other end no direction.
+	start, startDir, startOpen := startTangent(line)
+	end, endDir, endOpen := endTangent(line)
+	if l.Head.Kind != ArrowNone && startOpen {
+		frag, back := arrowhead(l.Head, l.Width, base, start, startDir, l.Color)
+		heads = append(heads, frag)
+		shortenStart(line, back)
 	}
-	if l.Tail.Kind != ArrowNone {
-		if tip, dir, ok := endTangent(line); ok {
-			frag, back := arrowhead(l.Tail, l.Width, base, tip, dir, l.Color)
-			heads = append(heads, frag)
-			shortenEnd(line, back)
+	if l.Tail.Kind != ArrowNone && endOpen {
+		frag, back := arrowhead(l.Tail, l.Width, base, end, endDir, l.Color)
+		heads = append(heads, frag)
+		shortenEnd(line, back)
+	}
+	if len(heads) > 0 && len(line) == 2 && line[1].Kind == typeset.LineTo {
+		if _, _, ok := endTangent(line); !ok {
+			return heads
 		}
 	}
 	if l.Compound != CompoundSingle && (len(l.Dash) == 0 || l.DashBands) {
@@ -212,17 +219,11 @@ func endTangent(ops []typeset.PathOp) (typeset.Point, typeset.Point, bool) {
 		return typeset.Point{}, typeset.Point{}, false
 	}
 	var pts []typeset.Point
-	prev := ops[len(ops)-2]
-	switch prev.Kind {
-	case typeset.MoveTo, typeset.LineTo:
-		pts = append(pts, prev.P[0])
-	case typeset.CurveTo:
-		pts = append(pts, prev.P[2])
-	case typeset.ClosePath:
+	if prev := ops[len(ops)-2]; prev.Kind != typeset.ClosePath {
+		pts = append(pts, pathEnd(prev))
 	}
-	end := last.P[0]
+	end := pathEnd(last)
 	if last.Kind == typeset.CurveTo {
-		end = last.P[2]
 		pts = append([]typeset.Point{last.P[1], last.P[0]}, pts...)
 	}
 	for _, q := range pts {
@@ -263,7 +264,9 @@ func shortenStart(ops []typeset.PathOp, d float64) {
 	}
 }
 
-// shortenEnd moves the last point back along the line by d.
+// shortenEnd moves the last point back along the line by d, or by the length
+// of the last segment when d passes it: a point moved past the segment's start
+// would draw it on the other side.
 func shortenEnd(ops []typeset.PathOp, d float64) {
 	if d <= 0 {
 		return
@@ -273,12 +276,33 @@ func shortenEnd(ops []typeset.PathOp, d float64) {
 	if !ok {
 		return
 	}
+	d = math.Min(d, segmentLength(ops[i-1], ops[i]))
 	if ops[i].Kind == typeset.CurveTo {
 		ops[i].P[2] = typeset.Point{X: ops[i].P[2].X - float64(dir.X*d), Y: ops[i].P[2].Y - float64(dir.Y*d)}
 		ops[i].P[1] = typeset.Point{X: ops[i].P[1].X - float64(dir.X*d), Y: ops[i].P[1].Y - float64(dir.Y*d)}
 		return
 	}
 	ops[i].P[0] = typeset.Point{X: ops[i].P[0].X - float64(dir.X*d), Y: ops[i].P[0].Y - float64(dir.Y*d)}
+}
+
+// segmentLength returns the length of the segment op draws from the end of
+// prev, of a curve that of its control polygon, which is no shorter.
+func segmentLength(prev, op typeset.PathOp) float64 {
+	q := pathEnd(prev)
+	n := 0.0
+	for _, p := range nextPoints(op) {
+		n += detmath.Hypot(p.X-q.X, p.Y-q.Y)
+		q = p
+	}
+	return n
+}
+
+// pathEnd returns the point op, which closes no subpath, ends at.
+func pathEnd(op typeset.PathOp) typeset.Point {
+	if op.Kind == typeset.CurveTo {
+		return op.P[2]
+	}
+	return op.P[0]
 }
 
 // arrowPolygons are LibreOffice's arrowhead outlines in a 100 by 100
@@ -376,45 +400,81 @@ var arrowDock = map[ArrowKind]float64{ // a read-only table of LibreOffice's mar
 // not show at print sizes.
 const strokeTolerance = 1e-4
 
-// GradientStroke returns the fragments that stroke the outline ops with
-// the width, dash, cap and join of l, painted with p over box: the
-// stroke's own outline filled with p, as a gradient line (ECMA-376 Part
-// 1, 20.1.2.2.24 ln with a gradFill) paints. Arrowheads are left out. nil
-// when the stroke paints nothing or its outline cannot be built.
-func GradientStroke(ops []typeset.PathOp, l Line, p Paint, box typeset.Rect) []typeset.Fragment {
-	res := strokeOutline(ops, l.Width, l.Cap, l.Join, stroke.DefaultMiterLimit, l.Dash, 0)
-	if len(res) == 0 {
-		return nil
-	}
-	if p.Kind != PaintGradient {
-		return []typeset.Fragment{&typeset.Path{Ops: res, Fill: &typeset.Fill{Color: p.Color, Rule: typeset.NonZero}}}
-	}
-	stops := normalStops(p.Stops)
-	sh := gradientShading(box, stops, p.Angle, p.Radial)
-	if sh == nil {
+// GradientStroke returns the fragments that stroke the outline ops with l,
+// painted with p over box: the outlines of the line, its bands and its
+// arrowheads ([StrokeOutlines]) filled with p, as a gradient line (ECMA-376
+// Part 1, 20.1.2.2.24 ln with a gradFill) paints. nil when the stroke paints
+// nothing or its outline cannot be built. An outline mem cannot hold refuses
+// it ([stroke.Outline]).
+func GradientStroke(mem *limits.Budget, ops []typeset.PathOp, l Line, p Paint, box typeset.Rect) []typeset.Fragment {
+	fill := typeset.Fill{Color: p.Color}
+	if p.Kind == PaintGradient {
+		stops := normalStops(p.Stops)
 		if len(stops) == 0 {
 			return nil
 		}
-		return []typeset.Fragment{&typeset.Path{Ops: res, Fill: &typeset.Fill{Color: stops[0].Color, Rule: typeset.NonZero}}}
+		fill.Color, fill.Shading = stops[0].Color, gradientShading(box, stops, p)
+		if fill.Shading != nil {
+			fill.Color = typeset.Color{}
+		}
 	}
-	return []typeset.Fragment{&typeset.Path{Ops: res, Fill: &typeset.Fill{Rule: typeset.NonZero, Shading: sh}}}
+	var out []typeset.Fragment
+	for _, o := range StrokeOutlines(mem, ops, l) {
+		f := fill
+		f.Rule = o.Fill.Rule
+		o.Fill = &f
+		out = append(out, o)
+	}
+	return out
+}
+
+// StrokeOutlines returns what [Stroke] draws of the outline ops as filled
+// paths: the outline of the line, or of its bands, and its arrowheads, each to
+// fill by its rule; nil when they paint nothing or cannot be built. An outline
+// mem cannot hold refuses it ([stroke.Outline]).
+func StrokeOutlines(mem *limits.Budget, ops []typeset.PathOp, l Line) []*typeset.Path {
+	var out []*typeset.Path
+	for _, f := range Stroke(ops, l) {
+		p, ok := f.(*typeset.Path)
+		if !ok {
+			continue
+		}
+		if s := p.Stroke; s != nil {
+			// The outline is empty for a line its arrowheads leave no length.
+			o := StrokeOutline(mem, p.Ops, Line{Width: s.Width, Cap: s.Cap, Join: s.Join, Dash: s.Dash})
+			p = &typeset.Path{Ops: o, Fill: &typeset.Fill{Rule: typeset.NonZero}}
+		}
+		if len(p.Ops) > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // StrokeOutline returns the outline of ops stroked with the width, dash,
 // cap and join of l, to fill by the nonzero rule, arrowheads and compound
 // bands left out; nil when the stroke paints nothing or its outline
-// cannot be built.
-func StrokeOutline(ops []typeset.PathOp, l Line) []typeset.PathOp {
-	return strokeOutline(ops, l.Width, l.Cap, l.Join, stroke.DefaultMiterLimit, l.Dash, 0)
+// cannot be built. An outline mem cannot hold refuses it ([stroke.Outline]).
+func StrokeOutline(mem *limits.Budget, ops []typeset.PathOp, l Line) []typeset.PathOp {
+	st := stroke.Style{Width: l.Width, Cap: stroke.Cap(l.Cap), Join: stroke.Join(l.Join), MiterLimit: stroke.DefaultMiterLimit, Dash: l.Dash}
+	res, err := strokeOutline(ops, st, func(p geom.Path, tolerance float64) (geom.Path, error) {
+		return stroke.Outline(mem, p, st, geom.Identity, tolerance)
+	})
+	if err != nil {
+		// A refusal stops the conversion, which reports it. An outline that
+		// cannot be built, as one of points that are not finite, paints
+		// nothing.
+		return nil
+	}
+	return res
 }
 
-// strokeOutline returns the outline of ops stroked at width with the cap,
-// join, miter limit, dash and dash phase given, to fill by the nonzero
-// rule; nil when the stroke paints nothing or its outline cannot be
-// built.
-func strokeOutline(ops []typeset.PathOp, width float64, lineCap typeset.LineCap, join typeset.LineJoin, miter float64, dash []float64, phase float64) []typeset.PathOp {
-	if len(ops) == 0 || !numeric.PositiveFinite(width) {
-		return nil
+// strokeOutline returns the outline of ops stroked with st, which outline makes
+// within a tolerance, to fill by the nonzero rule; nil when the stroke paints
+// nothing.
+func strokeOutline(ops []typeset.PathOp, st stroke.Style, outline func(p geom.Path, tolerance float64) (geom.Path, error)) ([]typeset.PathOp, error) {
+	if len(ops) == 0 || !numeric.PositiveFinite(st.Width) {
+		return nil, nil
 	}
 	var path geom.Path
 	pt := func(q typeset.Point) geom.Point { return geom.Point{X: q.X, Y: q.Y} }
@@ -436,19 +496,15 @@ func strokeOutline(ops []typeset.PathOp, width float64, lineCap typeset.LineCap,
 			path.Close()
 		}
 	}
-	diag := detmath.Hypot(x1-x0, y1-y0) + width
+	diag := detmath.Hypot(x1-x0, y1-y0) + st.Width
 	if !numeric.PositiveFinite(diag) {
-		return nil
+		return nil, nil
 	}
-	if miter == 0 {
-		miter = stroke.DefaultMiterLimit
-	}
-	st := stroke.Style{Width: width, Cap: stroke.Cap(lineCap), Join: stroke.Join(join), MiterLimit: miter, Dash: dash, DashPhase: phase}
-	out, err := stroke.Outline(path, st, geom.Identity, diag*strokeTolerance)
+	out, err := outline(path, diag*strokeTolerance)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	var res []typeset.PathOp
+	res := make([]typeset.PathOp, 0, len(out.Ops))
 	i := 0
 	next := func() typeset.Point {
 		q := out.Pts[i]
@@ -477,5 +533,5 @@ walk:
 			res = append(res, typeset.PathOp{Kind: typeset.ClosePath})
 		}
 	}
-	return res
+	return res, nil
 }

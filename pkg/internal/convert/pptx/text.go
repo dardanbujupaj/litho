@@ -45,6 +45,11 @@ const (
 	// maxStartAt is the largest buAutoNum startAt, 32767 (ECMA-376 Part 1,
 	// ST_TextBulletStartAtNum).
 	maxStartAt = 32767
+	// minBulletScale and maxBulletScale bound a bullet's size as a share
+	// of its text's, DrawingML allowing 25% to 400%
+	// (ST_TextBulletSizePercent).
+	minBulletScale = 0.25
+	maxBulletScale = 4
 )
 
 // chain is a list of property elements looked up in order, the first
@@ -216,6 +221,7 @@ func (r *reader) textBody(c *shapeCtx, sc []*ooxml.Element, p placeholder, ref *
 		sc, base = sc[:1], r.defaultText
 	}
 	ts := &textStyles{extra: fontRefLevel(ref), base: base, sc: c.sc, part: c.part, owners: map[*ooxml.Element]string{}}
+	ts.sc.group = c.group
 	if ts.base != nil {
 		ts.owners[ts.base] = r.partOf(ts.base, c.part)
 	}
@@ -274,7 +280,7 @@ func (r *reader) textScene(body *slides.TextBody, bodies chain, sc scope) {
 				side, ok = p.Runs[0].Style.Color, true
 			}
 		}
-		scene.Side = typeset.Color{R: side.R, G: side.G, B: side.B, A: side.A}
+		scene.Side = typeset.Color(side)
 		return
 	}
 }
@@ -420,6 +426,20 @@ func (r *reader) paragraphs(tb *ooxml.Element, ts *textStyles) []slides.Paragrap
 	return out
 }
 
+// tabAlign returns the alignment algn gives a tab stop (ECMA-376 Part 1,
+// 21.1.2.2.13 tab): on its left side where a file says none.
+func tabAlign(algn string) css.TabAlign {
+	switch algn {
+	case "ctr":
+		return css.TabCenter
+	case "r":
+		return css.TabRight
+	case "dec":
+		return css.TabDecimal
+	}
+	return css.TabLeft
+}
+
 // paragraph reads one a:p (21.1.2.2.6) with its properties resolved along
 // its level's chain.
 //
@@ -503,13 +523,13 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 		if !ok {
 			continue
 		}
-		out.TabStops = append(out.TabStops, max(0, v))
+		out.TabStops = append(out.TabStops, css.TabStop{Pos: max(0, v), Align: tabAlign(attr(t, "algn"))})
 	}
 	if out.Indent < 0 && out.MarginLeft > 0 {
 		// A hanging indent is a tab stop (ECMA-376 Part 1, 21.1.2.2.7 marL
 		// and indent): a tab on the first line before the margin goes to
 		// the margin, as PowerPoint prints it.
-		out.TabStops = append(out.TabStops, out.MarginLeft)
+		out.TabStops = append(out.TabStops, css.TabStop{Pos: out.MarginLeft})
 	}
 	if !r.model.Take(len(out.TabStops), slides.TabStopSize, "tab stops") {
 		return out
@@ -527,7 +547,8 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 	// [directionPieces] and ends in a piece read right to left.
 	afterRTL := false
 	for _, k := range p.Kids() {
-		if !r.model.Take(1, slides.RunSize, "text runs") {
+		// A refusal and an ended context stop the conversion, which reports it.
+		if r.ctx.Err() != nil || !r.model.Take(1, slides.RunSize, "text runs") {
 			break
 		}
 		var run slides.Run
@@ -1133,6 +1154,8 @@ func (r *reader) runStyle(c chain, sc scope) slides.RunStyle {
 			// Text of no fill paints nothing: a transparent colour, which
 			// the zero colour, black, is not.
 			s.Color = css.Color{R: 1, G: 1, B: 1}
+		case "grpFill":
+			s.Color = r.groupColor(sc)
 		}
 	} else if col, ok := sc.resolver(nil)("tx1"); ok {
 		s.Color = col
@@ -1255,15 +1278,16 @@ func (r *reader) runPaint(c chain, sc scope) *css.OfficeTextPaint {
 		// Text of no fill and no line prints nothing, no text either: its
 		// transparent colour paints it so (see [reader.runStyle]).
 		p.NoFill = true
-	case fill.Local == "pattFill":
-		if f, ok := r.fillChoice(&fillCtx{sc: sc}, fill); ok && f.Kind == slides.FillPattern {
+	case fill.Local == "blipFill":
+		r.warn(warn.ContentUnsupported, warn.Approximated, pictureInText)
+	case fill.Local == "pattFill", fill.Local == "gradFill", fill.Local == "grpFill":
+		f, _ := r.fillChoice(&fillCtx{sc: sc, group: sc.group}, fill)
+		switch f.Kind {
+		case slides.FillPattern:
 			p.Pattern, p.PatternColor, p.PatternBackground = f.Pattern, f.Color, f.Background
 			set = true
-		}
-	case fill.Local == "blipFill":
-		r.warn(warn.ContentUnsupported, warn.Approximated, "a picture filling text is drawn in the text's colour")
-	case fill.Local == "gradFill":
-		if g := r.gradient(&fillCtx{sc: sc}, fill); g != nil {
+		case slides.FillGradient:
+			g := f.Gradient
 			p.Angle, p.Radial = g.Angle, g.Radial
 			stops := g.Blend
 			if stops == nil {
@@ -1273,6 +1297,9 @@ func (r *reader) runPaint(c chain, sc scope) *css.OfficeTextPaint {
 				p.Gradient = append(p.Gradient, css.OfficeStop{Pos: st.Position, Color: st.Color})
 			}
 			set = true
+		case slides.FillPicture:
+			r.warn(warn.ContentUnsupported, warn.Approximated, pictureInText)
+		case slides.FillNone, slides.FillSolid:
 		}
 	}
 	var srcs []lineSource
@@ -1294,6 +1321,29 @@ func (r *reader) runPaint(c chain, sc scope) *css.OfficeTextPaint {
 		return nil
 	}
 	return &p
+}
+
+// pictureInText warns of a run whose own fill or whose group's is a picture.
+const pictureInText = "a picture filling text is drawn in the text's colour"
+
+// groupColor returns the color of a run filled as the group of its shape is
+// (ECMA-376 Part 1, 20.1.8.35 grpFill), sc its scope: that of a solid fill,
+// the first of a gradient or a pattern, which [reader.runPaint] draws over it,
+// and the text color for a picture, or with a warning for a group without a
+// fill.
+func (r *reader) groupColor(sc scope) css.Color {
+	// The zero color, for a theme without a text color, prints black.
+	col, _ := sc.resolver(nil)("tx1")
+	g := sc.group
+	switch {
+	case g == nil || g.Kind == slides.FillNone:
+		r.warn(warn.ContentUnsupported, warn.Approximated, "text filled as its group is drawn in the text's colour: the group has no fill")
+	case g.Kind == slides.FillSolid, g.Kind == slides.FillPattern:
+		return g.Color
+	case g.Kind == slides.FillGradient && len(g.Gradient.Stops) > 0:
+		return g.Gradient.Stops[0].Color
+	}
+	return col
 }
 
 // runLinePixel is a pixel at 100 pixels an inch, in points: PowerPoint
@@ -1383,10 +1433,7 @@ func (r *reader) bullet(pc chain, ts *textStyles) *slides.Bullet {
 	if z := pc.first("buSzPct", "buSzPts", "buSzTx"); z != nil {
 		switch z.Local {
 		case "buSzPct":
-			b.Scale = percentAny(attr(z, "val"))
-			if b.Scale < 0.25 || b.Scale > 4 {
-				b.Scale = max(0.25, min(4, b.Scale))
-			}
+			b.Scale = max(minBulletScale, min(maxBulletScale, percentAny(attr(z, "val"))))
 		case "buSzPts":
 			n, _ := ooxml.Int(attr(z, "val"))
 			b.Points = max(0, min(float64(n)/100, maxTextSize))

@@ -12,13 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 )
 
-// maxRichTextBytes caps the /RC payload parsed for the ISO 14289-2, 8.9.2.3 t2
-// comparison. It is an anti-DoS guard, not a spec-mandated limit: /RC holds a
-// short rich text equivalent of /Contents, so a megabyte is already orders of
-// magnitude above any real annotation, and the cap keeps a crafted stream from
-// driving the XML parser through unbounded input.
-const maxRichTextBytes = 1 << 20
-
 // errRichTextNotXML reports a /RC payload that is not a parseable XML document.
 // ISO 14289-2, 8.9.2.3 t2 compares the text of /RC with /Contents, so a payload
 // that yields no text cannot match and the rule fires.
@@ -86,13 +79,6 @@ func richTextPayload(ctx context.Context, doc *document.Document, obj ast.PdfObj
 		return nil, err
 	}
 
-	// The declared length is untrusted, so bound the payload against both the
-	// cap and the file itself before materialising it.
-	limit := int64(maxRichTextBytes)
-	if size := doc.FileSize(); size > 0 && size < limit {
-		limit = size
-	}
-
 	data, err := doc.DecodeStream(ctx, stream)
 	if err != nil {
 		doc.Logger.Debug("compliance.accessibility: /RC stream decode failed, trying raw", "error", err)
@@ -100,9 +86,6 @@ func richTextPayload(ctx context.Context, doc *document.Document, obj ast.PdfObj
 		if err != nil {
 			return nil, err
 		}
-	}
-	if int64(len(data)) > limit {
-		data = data[:limit]
 	}
 	return data, nil
 }
@@ -159,19 +142,6 @@ func richTextContent(data []byte) (string, error) {
 	return text.String(), nil
 }
 
-// maxTextFieldTreeDepth bounds the /Kids descent when looking for text fields.
-// Anti-DoS guard, not spec-mandated: a field tree is a shallow grouping device,
-// and a crafted one could otherwise nest without limit.
-//
-// It binds [maxFieldTreeDepth] by reference rather than restating a number, so
-// the two field walks cannot drift apart again. This comment used to claim it
-// matched "the sibling field walk in accessibility_files.go", which walks a
-// name tree rather than a field tree and stops at 64; the field walk is the one
-// in forms.go, and this bound had drifted to a tenth of it. A field tree
-// nesting past ten levels was still walked by every other field check while
-// this one gave up, which loses a violation instead of reporting it.
-const maxTextFieldTreeDepth = maxFieldTreeDepth
-
 // checkTextFieldRichValue validates ISO 14289-2, 8.10.3.3 t1: a text field
 // carrying rich text in /RV shall also carry /V, and the two shall say the same
 // thing.
@@ -194,54 +164,24 @@ func checkTextFieldRichValue(ctx context.Context, doc *document.Document, catalo
 		return nil
 	}
 
-	var results []Violation
-	seen := make(map[int]bool)
-	for _, fieldObj := range fields {
-		results = append(results, walkTextFieldRichValue(ctx, doc, fieldObj, "", 0, seen)...)
-	}
-	return results
+	return textFieldsRichValue(ctx, doc, fields)
 }
 
-// walkTextFieldRichValue descends a field tree, carrying the inherited /FT down
-// to the terminal fields that ISO 32000-2, 12.7.4.3 lets omit it. seen holds
-// the fields, and the /Kids arrays written as objects of their own, already
-// walked ([document.VisitedBefore]): direct kids that each name their own /Kids
-// array again would otherwise fan out 2^depth.
-func walkTextFieldRichValue(ctx context.Context, doc *document.Document, fieldObj ast.PdfObject, inheritedFT ast.PdfName, depth int, seen map[int]bool) []Violation {
-	if depth > maxTextFieldTreeDepth || ctx.Err() != nil {
-		return nil
-	}
-	if ref, ok := fieldObj.(ast.PdfIndirectRef); ok {
-		if seen[ref.ObjectNum] {
-			return nil
-		}
-		seen[ref.ObjectNum] = true
-	}
-	field, err := document.ResolveDict(ctx, doc, fieldObj)
-	if err != nil || field == nil {
-		return nil
-	}
-
-	fieldType := inheritedFT
-	if ft, ferr := document.ResolveName(ctx, doc, field["FT"]); ferr == nil && ft != "" {
-		fieldType = ft
-	}
-
+// textFieldsRichValue judges the text fields of a field tree, each by the /FT
+// it states or, as ISO 32000-2, 12.7.4.3 lets a terminal field omit it, the
+// one it inherits.
+func textFieldsRichValue(ctx context.Context, doc *document.Document, fields ast.PdfArray) []Violation {
 	var results []Violation
-	if fieldType == "Tx" {
-		results = append(results, textFieldRichValueViolation(ctx, doc, field)...)
-	}
-
-	if document.VisitedBefore(field["Kids"], seen) {
-		return results
-	}
-	kids, err := document.ResolveArray(ctx, doc, field["Kids"])
-	if err != nil {
-		return results
-	}
-	for _, kid := range kids {
-		results = append(results, walkTextFieldRichValue(ctx, doc, kid, fieldType, depth+1, seen)...)
-	}
+	walkFieldTree(ctx, doc, fields, "", func(node fieldNode[ast.PdfName]) ast.PdfName {
+		fieldType := node.state
+		if ft, err := document.ResolveName(ctx, doc, node.field["FT"]); err == nil && ft != "" {
+			fieldType = ft
+		}
+		if fieldType == "Tx" {
+			results = append(results, textFieldRichValueViolation(ctx, doc, node.field)...)
+		}
+		return fieldType
+	})
 	return results
 }
 

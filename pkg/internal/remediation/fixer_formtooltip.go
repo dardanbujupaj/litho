@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 func matchFormTooltip(v compliance.Violation) bool {
@@ -72,8 +73,7 @@ func fixFormTooltip(ctx context.Context, alloc *writer.ObjAllocator, doc *docume
 		}
 	}
 
-	var count int
-	walkFormTooltipFields(ctx, alloc, doc, parentTree, fields, &count, make(map[int]bool), 0)
+	count := addFormTooltips(ctx, alloc, doc, parentTree, fields)
 
 	if count == 0 {
 		return nil, nil
@@ -137,13 +137,12 @@ func enclosingAlt(ctx context.Context, doc *document.Document, parentTree ast.Pd
 	return alt, true
 }
 
-// walkFormTooltipFields recursively walks form field tree and patches each
-// field that lacks a tooltip-equivalent entry. seen processes each field
-// object, and each /Kids array written as an object of its own, once
-// ([document.VisitedBefore]), so a shared or cyclic /Kids tree cannot force
-// exponential work: the direct fields such an array holds can each name it
-// again. The descent stops at [maxFieldTreeDepth], as the field action walk
-// does, for the stack's sake.
+// addFormTooltips gives each field of the form field tree fields heads that
+// lacks a tooltip-equivalent entry one, and returns how many it gave. Each
+// field object, and each /Kids array written as an object of its own, is
+// processed once ([document.VisitedBefore]), so a shared or cyclic /Kids tree
+// cannot force exponential work: the direct fields such an array holds can
+// each name it again.
 //
 // # Corpus evidence
 //
@@ -152,54 +151,40 @@ func enclosingAlt(ctx context.Context, doc *document.Document, parentTree ast.Pd
 //   - pdfjs bug1669099.pdf, govdocs/pdf thread_300_300033.pdf: the next round
 //     nested every widget again, leaving 30 Form elements for 15 widgets and
 //     316 for 158.
-func walkFormTooltipFields(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, parentTree ast.PdfObject, fields ast.PdfArray, count *int, seen map[int]bool, depth int) {
-	if depth > maxFieldTreeDepth {
-		return
-	}
-	for _, fieldObj := range fields {
-		if ctx.Err() != nil {
-			return
-		}
-
-		var fieldRef ast.PdfIndirectRef
-		if ref, ok := fieldObj.(ast.PdfIndirectRef); ok {
-			fieldRef = ref
-			if seen[ref.ObjectNum] {
-				continue
-			}
-			seen[ref.ObjectNum] = true
+func addFormTooltips(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, parentTree ast.PdfObject, fields ast.PdfArray) int {
+	count := 0
+	seen := make(map[int]bool)
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		if document.VisitedBefore(obj, seen) {
+			return true
 		}
 		// Alloc-first: the field is written back whole, and on a merged field
 		// and widget annot-nesting has already queued the /StructParent that
 		// links it to its new Form element (ISO 14289-1, 7.18.4).
-		field := liveDictValue(ctx, alloc, doc, fieldObj)
+		field := liveDictValue(ctx, alloc, doc, obj)
 		if field == nil {
-			continue
+			return true
 		}
-
-		// Recurse into /Kids first.
-		if kidsObj, ok := field["Kids"]; ok && !document.VisitedBefore(kidsObj, seen) {
-			if kids := liveArray(ctx, alloc, doc, kidsObj); len(kids) > 0 {
-				walkFormTooltipFields(ctx, alloc, doc, parentTree, kids, count, seen, depth+1)
-			}
+		if kids := field["Kids"]; !document.VisitedBefore(kids, seen) {
+			s.Push(liveArray(ctx, alloc, doc, kids)...)
 		}
 
 		// Already has /TU or /Contents: nothing to do.
 		if _, hasTU := field["TU"]; hasTU {
-			continue
+			return true
 		}
 		if _, hasContents := field["Contents"]; hasContents {
-			continue
+			return true
 		}
 
 		// Need /T to derive a tooltip; skip otherwise.
 		nameObj, hasName := field["T"]
 		if !hasName {
-			continue
+			return true
 		}
 		nameStr, ok := nameObj.(ast.PdfString)
 		if !ok || len(nameStr) == 0 {
-			continue
+			return true
 		}
 
 		newField := make(ast.PdfDict, len(field)+2)
@@ -208,7 +193,7 @@ func walkFormTooltipFields(ctx context.Context, alloc *writer.ObjAllocator, doc 
 		// Widget annotations need /Contents on the annotation itself for
 		// PDF/UA-2 §8.10.2.3. When the field IS the widget (merged
 		// field+widget dict), set both /TU and /Contents on the same dict.
-		if subtype, _ := field["Subtype"].(ast.PdfName); subtype == "Widget" {
+		if subtype, _ := liveValue(ctx, alloc, doc, field["Subtype"]).(ast.PdfName); subtype == "Widget" {
 			if _, hasContents := field["Contents"]; !hasContents {
 				// Per ISO 14289-2, 8.9.4.2, /Contents shall equal the /Alt of
 				// the enclosing structure element. Preferring the field name
@@ -228,9 +213,11 @@ func walkFormTooltipFields(ctx context.Context, alloc *writer.ObjAllocator, doc 
 				}
 			}
 		}
-		if fieldRef.ObjectNum > 0 {
-			alloc.AllocAt(fieldRef.ObjectNum, newField)
-			*count++
+		if ref, isRef := obj.(ast.PdfIndirectRef); isRef && ref.ObjectNum > 0 {
+			alloc.AllocAt(ref.ObjectNum, newField)
+			count++
 		}
-	}
+		return true
+	}, fields...)
+	return count
 }

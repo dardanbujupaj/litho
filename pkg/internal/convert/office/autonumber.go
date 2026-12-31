@@ -13,8 +13,9 @@ import (
 // 21.1.10.62 ST_TextAutonumberScheme: "ea1Chs" for ea1ChsPeriod and
 // ea1ChsPlain), as PowerPoint prints it, without the scheme's
 // punctuation. It reports whether PowerPoint's print settles n's form:
-// false for a system it does not hold, "" then, and for a number whose
-// form rests on no print, written as the system's rule goes on.
+// false and "" for a system it does not hold or n below 1, and false for
+// a number whose form rests on no print, written as the system's rule goes
+// on.
 //
 // The East Asian systems, whose forms past 9 the clause names as types
 // it does not define ("TypeA", "TypeC"):
@@ -66,7 +67,7 @@ func Autonumber(n int, system string) (string, bool) {
 	case "ea1Cht":
 		return traditionalChineseAutonumber(n), true
 	case "ea1JpnKor", "ea1JpnChs":
-		return numeral.DigitByDigit(n, ideographDigits('○')), true
+		return numeral.DigitByDigit(n, circleZeroDigits), true
 	case "arabic1", "arabic2", "hebrew2", "thaiAlpha", "hindiAlpha", "hindiAlpha1":
 		return powerPointLetters(n, system), n <= lettersPrinted
 	case "circleNumDb":
@@ -82,14 +83,13 @@ func Autonumber(n int, system string) (string, bool) {
 // and the ones, other numbers each decimal digit as its ideograph, ○
 // (U+25CB) for zero.
 func traditionalChineseAutonumber(n int) string {
-	digits := ideographDigits('○')
 	if n > 10 && n < 20 {
-		return "十" + digits[n-10]
+		return "十" + circleZeroDigits[n-10]
 	}
 	if n == 10 {
 		return "十"
 	}
-	return numeral.DigitByDigit(n, digits)
+	return numeral.DigitByDigit(n, circleZeroDigits)
 }
 
 // lettersPrinted is the largest number PowerPoint's print shows in every

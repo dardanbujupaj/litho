@@ -14,13 +14,14 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numfmt"
+	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
 // maxConvertFontSize is the largest font size [WithFontSize] takes, in
 // points: the largest the text stack lays out.
-const maxConvertFontSize = 1000
+const maxConvertFontSize = text.MaxFontSize
 
 // maxConvertLineHeight is the largest multiple [WithLineHeight] takes. Not
 // spec-mandated: it keeps the line advance finite, and a multiple past it

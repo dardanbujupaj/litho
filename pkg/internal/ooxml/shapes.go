@@ -10,13 +10,15 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 // ShapeStyle is the fill and outline of a DrawingML shape (ECMA-376 Part
-// 1, 20.1.2.2.35 spPr): nil Fill (and nil Gradient) or Line for none.
+// 1, 20.1.2.2.35 spPr): nil Fill, Gradient and Blip for no fill, nil Line
+// for no outline.
 type ShapeStyle struct {
 	Fill *css.Color
 	// Gradient, when set, fills instead of Fill (20.1.8.33 gradFill).
@@ -56,14 +58,17 @@ type ShapeStyle struct {
 // Gradient is a gradient fill: its stops, and a linear gradient's angle
 // in degrees clockwise, or a path gradient drawn as radial, or along
 // rectangles for a path rect, from the point Off ([shape.Paint] Off).
+// Scaled and Upright are those of [shape.Paint].
 type Gradient struct {
-	Stops  []typeset.ColorStop
-	Angle  float64
-	Radial bool
-	Rect   bool
-	Off    [2]float64
-	// Sampled reports more stops than [maxGradientStops]: Stops holds that
-	// many of the gradient's colours.
+	Stops   []typeset.ColorStop
+	Angle   float64
+	Radial  bool
+	Rect    bool
+	Off     [2]float64
+	Scaled  bool
+	Upright float64
+	// Sampled reports more stops than a shading holds: Stops holds the
+	// means of the gradient's colours ([typeset.FitStops]).
 	Sampled bool
 }
 
@@ -78,7 +83,9 @@ type BlipFill struct {
 	// Picture is the picture the caller resolved Embed to, nil until it
 	// does.
 	Picture *typeset.ImageSource
-	// Draw draws a vector picture Embed resolved to, Picture nil.
+	// Draw draws a vector picture Embed resolved to, Picture nil. It draws
+	// under the ctx [ShapeStyle.SetPicture] took, so the fill does not
+	// outlive the call that ctx came with.
 	Draw func(r typeset.Rect) []typeset.Fragment
 	// Width and Height are the picture's natural size in points.
 	Width, Height float64
@@ -113,6 +120,22 @@ func (s *ShapeStyle) SetPicture(ctx context.Context, pic *layout.Picture) {
 	s.Blip = &b
 }
 
+// LargerTiles reports whether the picture fill of s, tiled over a shape fitted
+// to r, draws larger tiles than the document's, those being more than
+// [shape.MaxTileCells] ([shape.TileSize]).
+func (s ShapeStyle) LargerTiles(r typeset.Rect) bool {
+	b := s.Blip
+	if b == nil || !b.Tile || b.Fade >= 1 || b.Picture == nil && b.Draw == nil {
+		return false
+	}
+	w, h := b.Width*b.ScaleX, b.Height*b.ScaleY
+	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
+		return false
+	}
+	_, _, grown := shape.TileSize(r, w, h)
+	return grown
+}
+
 // maxVectorTiles is the copies of a vector picture past which a tiled fill
 // draws them as one tiling pattern ([shape.Tiled]): each copy draws the whole
 // picture again.
@@ -120,12 +143,13 @@ const maxVectorTiles = 64
 
 // drawn returns the vector picture fill b of the path ops of a shape fitted to
 // r: the picture over the fill rectangle (20.1.8.30 fillRect), or repeated
-// at its size from the top left (20.1.8.58 tile), clipped to the path,
-// over the colour under it.
+// at its size, or a larger one that fits [shape.MaxTileCells]
+// ([shape.TileSize]), from the top left (20.1.8.58 tile), clipped to the
+// path, over the color under it.
 func (b *BlipFill) drawn(ops []typeset.PathOp, r typeset.Rect, m shape.FillMode) []typeset.Fragment {
 	var out []typeset.Fragment
 	if u := b.Under; u.A > 0 {
-		out = shape.Fill(ops, r, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(typeset.Color{R: u.R, G: u.G, B: u.B, A: u.A}, m)})
+		out = shape.Fill(ops, r, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(typeset.Color(u), m)})
 	}
 	if b.Fade >= 1 {
 		return out
@@ -136,8 +160,12 @@ func (b *BlipFill) drawn(ops []typeset.PathOp, r typeset.Rect, m shape.FillMode)
 	}
 	var content []typeset.Fragment
 	w, h := b.Width*b.ScaleX, b.Height*b.ScaleY
+	tiles := b.Tile && numeric.PositiveFinite(w) && numeric.PositiveFinite(h)
+	if tiles {
+		w, h, _ = shape.TileSize(r, w, h)
+	}
 	cols, rows := math.Ceil(r.Width/w), math.Ceil(r.Height/h)
-	switch tiles := b.Tile && numeric.PositiveFinite(w) && numeric.PositiveFinite(h) && cols*rows <= shape.MaxTileCells; {
+	switch {
 	case tiles && cols*rows > maxVectorTiles:
 		content = []typeset.Fragment{shape.Tiled(r, typeset.Rect{X: r.X, Y: r.Y, Width: w, Height: h}, b.Draw(typeset.Rect{Width: w, Height: h}))}
 	case tiles:
@@ -200,7 +228,7 @@ func OfficeLineWidth(w float64) float64 {
 }
 
 // ParseShapeStyle reads a shape's properties spPr and its style reference
-// (wps:style or p:style): the theme colour fillRef names when spPr sets no
+// (wps:style or p:style): the theme fill fillRef names when spPr sets no
 // fill, and each line property spPr's a:ln leaves unset from the theme
 // line lnRef names, colours resolved in theme.
 func ParseShapeStyle(spPr, style *Element, theme *Theme) ShapeStyle {
@@ -242,7 +270,7 @@ func ParseShapeStyle(spPr, style *Element, theme *Theme) ShapeStyle {
 		fillSet = true
 	}
 	ln := spPr.Child(NSA, "ln")
-	themeLn, ph := themeLine(style, theme)
+	themeLn, ph, phOK := themeLine(style, theme)
 	lns := []*Element{ln, themeLn}
 	s.LineWidth = 0.75
 	for _, l := range lns {
@@ -267,7 +295,7 @@ func ParseShapeStyle(spPr, style *Element, theme *Theme) ShapeStyle {
 		case "gradFill":
 			if s.LineGradient = parseGradient(fill, theme); s.LineGradient != nil {
 				first := s.LineGradient.Stops[0].Color
-				s.Line = &css.Color{R: first.R, G: first.G, B: first.B, A: first.A}
+				s.Line = new(css.Color(first))
 			}
 		case "pattFill":
 			if c, ok := SchemeColor(fill.Child(NSA, "fgClr"), theme); ok {
@@ -280,9 +308,9 @@ func ParseShapeStyle(spPr, style *Element, theme *Theme) ShapeStyle {
 		// colour for any other fill or none.
 		switch fill := lineFill(themeLn); {
 		case fill == nil || fill.Local == "gradFill" || fill.Local == "pattFill":
-			s.Line = ph
+			s.Line = phOf(ph, phOK)
 		case fill.Local == "solidFill":
-			if c, ok := DrawingColor(fill, themeResolver(theme, ph)); ok {
+			if c, ok := DrawingColor(fill, themeResolver(theme, phOf(ph, phOK))); ok {
 				s.Line = &c
 			}
 		}
@@ -327,10 +355,12 @@ func (s *ShapeStyle) themeFill(ref *Element, theme *Theme) {
 		if g := parseGradientIn(fill, themeResolver(theme, phOf(ph, ok))); g != nil {
 			s.Gradient = g
 			first := g.Stops[0].Color
-			s.Fill = &css.Color{R: first.R, G: first.G, B: first.B, A: first.A}
+			s.Fill = new(css.Color(first))
 		}
 	case ok:
-		s.Fill = &ph
+		// A copy, so that ph stays off the heap in the cases above.
+		c := ph
+		s.Fill = &c
 	}
 }
 
@@ -345,7 +375,7 @@ func phOf(c css.Color, ok bool) *css.Color {
 // themeLine returns the theme line style a shape's style reference names
 // (ECMA-376 Part 1, 20.1.4.2.19 lnRef, idx 1 or more into 20.1.4.1.21
 // lnStyleLst) and the reference's colour, which phClr stands for in it;
-// nil when it names none.
+// false when it names none.
 //
 // # Corpus evidence
 //
@@ -362,16 +392,14 @@ func phOf(c css.Color, ok bool) *css.Color {
 //     tdf135828_Shape_Rect.xlsx and two more, litho/xlsx
 //     groups_connectors and shapes_textboxes, poi/xlsx 50299.xlsx: Excel
 //     prints the theme's width and join likewise.
-func themeLine(style *Element, theme *Theme) (*Element, *css.Color) {
+func themeLine(style *Element, theme *Theme) (*Element, css.Color, bool) {
 	ref := style.Child(NSA, "lnRef")
 	idx, ok := Int(attrOr(ref, "idx"))
 	if !ok || theme == nil || idx < 1 || idx > len(theme.LineStyles) {
-		return nil, nil
+		return nil, css.Color{}, false
 	}
-	if c, ok := SchemeColor(ref, theme); ok {
-		return theme.LineStyles[idx-1], &c
-	}
-	return theme.LineStyles[idx-1], nil
+	c, ok := SchemeColor(ref, theme)
+	return theme.LineStyles[idx-1], c, ok
 }
 
 // lineFill returns the fill of a line (20.1.2.2.24 ln: noFill, solidFill,
@@ -404,7 +432,8 @@ func parseLineStyle(s *ShapeStyle, lns []*Element) {
 					continue
 				}
 				// 20.1.10.44 ST_PositivePercentage: thousandths of a percent
-				// of the line width, an int, which a value past saturates.
+				// of the line width, an int, which a value past saturates. Text
+				// that is no integer reads as 0, so both errors are dropped.
 				dv, _ := intconv.Atoi32(attrOr(ds, "d"))
 				sv, _ := intconv.Atoi32(attrOr(ds, "sp"))
 				s.CustDash = append(s.CustDash, max(float64(dv), 0)/100000, max(float64(sv), 0)/100000)
@@ -480,17 +509,34 @@ func arrowhead(e *Element) shape.Arrowhead {
 	return a
 }
 
-// maxGradientStops is the stops past which a gradient is drawn with that
-// many of its colours, evenly apart. Anti-DoS guard, not spec-mandated:
-// Office's gradient editor offers ten, a shading holds
-// [typeset.MaxShadingStops], and the gradient still spans the shape.
-const maxGradientStops = 256
+// shadingStops is [typeset.FitStops] for stops in any order. A gradient
+// fitted in two stops takes a third between them: Office eases a gradient of
+// two stops alone ([Ramp]).
+func shadingStops(stops []typeset.ColorStop) ([]typeset.ColorStop, bool) {
+	if len(stops) <= typeset.MaxShadingStops {
+		return stops, false
+	}
+	slices.SortStableFunc(stops, func(a, b typeset.ColorStop) int { return cmp.Compare(a.Offset, b.Offset) })
+	out, sampled := typeset.FitStops(stops)
+	if len(out) == 2 {
+		at := (out[0].Offset + out[1].Offset) / 2
+		out = slices.Insert(out, 1, typeset.ColorStop{Offset: at, Color: typeset.StopColor(out, at)})
+	}
+	return out, sampled
+}
+
+// SampledStops reports whether s is painted, filled or stroked, with a
+// gradient of more stops than a shading holds ([Gradient.Sampled]).
+func (s ShapeStyle) SampledStops() bool {
+	return s.Gradient != nil && s.Gradient.Sampled || s.LineGradient != nil && s.LineGradient.Sampled
+}
 
 // parseGradient reads a gradient fill (20.1.8.33 gradFill): its stops
 // (20.1.8.36 gs, pos in 1/1000 of a percent), blended as Office blends
 // them ([Ramp]), a linear one's angle
 // (20.1.8.41 lin ang, 60,000ths of a degree), or a path one (20.1.8.46
-// path) drawn as radial. nil without a stop.
+// path) drawn as radial, or along rectangles for a path rect. nil without
+// a stop.
 func parseGradient(g *Element, theme *Theme) *Gradient {
 	out := parseGradientStops(g, theme)
 	if out != nil {
@@ -509,17 +555,38 @@ func parseGradientIn(g *Element, scheme SchemeResolver) *Gradient {
 	return out
 }
 
-// parseGradientStops reads a gradient fill as [parseGradient] does, its
-// stops as the document gives them.
+// parseGradientStops reads a gradient fill as [parseGradient] does,
+// without blending its stops ([Ramp]).
 func parseGradientStops(g *Element, theme *Theme) *Gradient {
 	return gradientStops(g, func(gs *Element) (css.Color, bool) { return SchemeColor(gs, theme) })
+}
+
+// GradientScaled reports a linear gradient whose direction lin scales to its
+// box (20.1.8.41 lin scaled, false when absent; [shape.Paint] Scaled).
+//
+// # Corpus evidence
+//
+//   - litho/docx shapes-fills-lines: Word runs a gradient of 45 degrees,
+//     scaled, over a box of 93 by 64 points at 55.3 degrees.
+//   - litho/pptx fill-gradient, background-gradient: PowerPoint runs one over
+//     a box of 126 by 97 points at 52.4 degrees and over a slide of 960 by
+//     540 at 60.6, and one of 135 degrees that is not scaled at 135.
+//   - libreoffice/pptx sd/subtitle-animation-save.pptx: PowerPoint runs a
+//     scaled gradient of 102 degrees over a slide of 960 by 540 points at
+//     96.8.
+//   - openxmlsdk/xlsx O14ISOStrict/Excel/xl8galry.xlsx: Excel runs one of 45
+//     degrees over charts of 508 by 345 points at 55.8.
+func GradientScaled(lin *Element) bool {
+	v, ok := lin.Attr("scaled")
+	return ok && OnOff(v, true)
 }
 
 // gradientStops reads a gradient fill's stops, each colour by color, and
 // its direction.
 func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient {
 	out := &Gradient{}
-	for _, gs := range g.Child(NSA, "gsLst").Kids() {
+	kids := g.Child(NSA, "gsLst").Kids()
+	for i, gs := range kids {
 		if !gs.Is(NSA, "gs") {
 			continue
 		}
@@ -531,19 +598,20 @@ func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient
 		if err != nil || math.IsNaN(pos) {
 			pos = 0
 		}
-		out.Stops = append(out.Stops, typeset.ColorStop{Offset: pos / 100000, Color: typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}})
+		if out.Stops == nil {
+			out.Stops = make([]typeset.ColorStop, 0, len(kids)-i)
+		}
+		out.Stops = append(out.Stops, typeset.ColorStop{Offset: pos / 100000, Color: typeset.Color(c)})
 	}
 	if len(out.Stops) == 0 {
 		return nil
 	}
-	if len(out.Stops) > maxGradientStops {
-		slices.SortStableFunc(out.Stops, func(a, b typeset.ColorStop) int { return cmp.Compare(a.Offset, b.Offset) })
-		out.Stops, out.Sampled = typeset.SampleStops(out.Stops, maxGradientStops), true
-	}
+	out.Stops, out.Sampled = shadingStops(out.Stops)
 	if lin := g.Child(NSA, "lin"); lin != nil {
 		if v, err := strconv.ParseFloat(attrOr(lin, "ang"), 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
 			out.Angle = v / 60000
 		}
+		out.Scaled = GradientScaled(lin)
 	} else if p := g.Child(NSA, "path"); p != nil {
 		out.Radial = attrOr(p, "path") != "rect"
 		if out.Rect = !out.Radial; out.Rect {
@@ -560,10 +628,17 @@ func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient
 }
 
 // maxFillRectInset bounds how far past a shape's box, in shares of its
-// size, a picture's fill rectangle reaches. Anti-DoS guard, not
-// spec-mandated (20.1.8.30 sets no bound): ten times the box keeps the
-// picture within reach of a renderer, and Office writes a few tenths.
+// size, a picture's fill rectangle or its crop ([ParsePicture]) reaches.
+// Anti-DoS guard, not spec-mandated (20.1.8.30 sets no bound): ten times the
+// box keeps the picture within reach of a renderer, and Office writes a few
+// tenths.
 const maxFillRectInset = 10
+
+// maxFillRectShare is the largest inset [parseBlipFill] keeps from a side of
+// a shape's box, and [ParsePicture] crops from a side of a picture, in
+// shares of the size: under 1, so that one side alone leaves some of it.
+// Not spec-mandated.
+const maxFillRectShare = 0.99
 
 // parseBlipFill reads a shape's picture fill (20.1.8.14 blipFill): its
 // blip's embed, and its tile (20.1.8.58: sx, sy in thousandths of a
@@ -579,7 +654,7 @@ func parseBlipFill(bf *Element) *BlipFill {
 	if fr := bf.Child(NSA, "stretch").Child(NSA, "fillRect"); fr != nil {
 		for i, name := range [4]string{"l", "t", "r", "b"} {
 			if v, ok := Int(attrOr(fr, name)); ok {
-				b.FillRect[i] = max(-maxFillRectInset, min(0.99, float64(v)/100000))
+				b.FillRect[i] = max(-maxFillRectInset, min(maxFillRectShare, float64(v)/100000))
 			}
 		}
 	}
@@ -599,34 +674,61 @@ func parseBlipFill(bf *Element) *BlipFill {
 // style s: each path the geometry fills painted with the fill, shaded
 // for a lighten or darken path (ECMA-376 Part 1, 20.1.10.37), then each
 // path it strokes drawn with the line, its dash, cap, join and
-// arrowheads (shape.Fill, shape.Stroke). A nil g is the rectangle r.
-func (s ShapeStyle) Paint(g *shape.Geometry, r typeset.Rect) []typeset.Fragment {
+// arrowheads (shape.Fill, shape.Stroke). A nil g is the rectangle r. A
+// gradient line too detailed for mem refuses it ([shape.GradientStroke]).
+func (s ShapeStyle) Paint(mem *limits.Budget, g *shape.Geometry, r typeset.Rect) []typeset.Fragment {
 	if s.Fill == nil && s.Gradient == nil && s.Line == nil && s.Blip == nil {
 		return nil
 	}
 	paths := shape.Paths(g, r)
-	var out, strokes []typeset.Fragment
+	var strokes []typeset.Fragment
 	for _, p := range paths {
-		if p.Fill {
-			out = append(out, s.fill(p.Ops, r, p.Mode)...)
-		}
 		if p.Stroke && s.Line != nil && s.LineWidth > 0 {
-			c := typeset.Color{R: s.Line.R, G: s.Line.G, B: s.Line.B, A: s.Line.A}
+			c := typeset.Color(*s.Line)
 			dash, lc := s.dash()
 			l := shape.Line{
 				Width: s.LineWidth, Color: c, Cap: lc, Join: s.Join,
 				Dash: dash, Head: s.Head, Tail: s.Tail, Compound: s.Compound,
 			}
 			if g := s.LineGradient; g != nil {
-				if frags := shape.GradientStroke(p.Ops, l, shape.Paint{Kind: shape.PaintGradient, Stops: g.Stops, Angle: g.Angle, Radial: g.Radial}, r); frags != nil {
-					strokes = append(strokes, frags...)
+				if frags := shape.GradientStroke(mem, p.Ops, l, shape.Paint{Kind: shape.PaintGradient, Stops: g.Stops, Angle: g.Angle, Radial: g.Radial}, r); frags != nil {
+					strokes = appendOwned(strokes, frags)
 					continue
 				}
 			}
-			strokes = append(strokes, shape.Stroke(p.Ops, l)...)
+			strokes = appendOwned(strokes, shape.Stroke(p.Ops, l))
 		}
 	}
-	return append(out, strokes...)
+	return appendOwned(s.fills(paths, r), strokes)
+}
+
+// Fills returns the fragments [ShapeStyle.Paint] draws under the lines of g:
+// its fills, nil for a shape that is a line alone.
+func (s ShapeStyle) Fills(g *shape.Geometry, r typeset.Rect) []typeset.Fragment {
+	if s.Fill == nil && s.Gradient == nil && s.Blip == nil {
+		return nil
+	}
+	return s.fills(shape.Paths(g, r), r)
+}
+
+// fills returns the fills of paths, a geometry's fitted to r.
+func (s ShapeStyle) fills(paths []shape.Path, r typeset.Rect) []typeset.Fragment {
+	var out []typeset.Fragment
+	for _, p := range paths {
+		if p.Fill {
+			out = appendOwned(out, s.fill(p.Ops, r, p.Mode))
+		}
+	}
+	return out
+}
+
+// appendOwned appends frags to dst, and returns frags itself when dst holds
+// nothing: each fill and stroke returns a slice of its own.
+func appendOwned(dst, frags []typeset.Fragment) []typeset.Fragment {
+	if len(dst) == 0 && len(frags) > 0 {
+		return frags
+	}
+	return append(dst, frags...)
 }
 
 // PaintOps returns the fragments that fill the outline ops, fitted to r,
@@ -635,9 +737,9 @@ func (s ShapeStyle) Paint(g *shape.Geometry, r typeset.Rect) []typeset.Fragment 
 func (s ShapeStyle) PaintOps(ops []typeset.PathOp, r typeset.Rect) []typeset.Fragment {
 	out := s.fill(ops, r, shape.FillNorm)
 	if s.Line != nil && s.LineWidth > 0 {
-		c := typeset.Color{R: s.Line.R, G: s.Line.G, B: s.Line.B, A: s.Line.A}
+		c := typeset.Color(*s.Line)
 		dash, lc := s.dash()
-		out = append(out, shape.Stroke(ops, shape.Line{Width: s.LineWidth, Color: c, Cap: lc, Join: s.Join, Dash: dash, Compound: s.Compound})...)
+		out = appendOwned(out, shape.Stroke(ops, shape.Line{Width: s.LineWidth, Color: c, Cap: lc, Join: s.Join, Dash: dash, Compound: s.Compound}))
 	}
 	return out
 }
@@ -670,10 +772,10 @@ func (s ShapeStyle) dash() ([]float64, typeset.LineCap) {
 
 // OfficeDash returns the dash array dash of a line width wide as Word,
 // Excel and PowerPoint stroke it under the cap c, and the cap they stroke
-// it with: a round cap
-// shortens each dash by one width and lengthens each gap by as much, so
-// that the caps end where the dash and the gap meet; a square cap strokes
-// the lengths as they are with butt caps. A solid line keeps its cap.
+// it with: a round cap shortens each dash by one width and lengthens each
+// gap by as much, so that the caps end where the dash and the gap meet; a
+// square cap strokes the lengths as they are with butt caps. A solid line
+// keeps its cap. It changes dash in place and returns it.
 //
 // # Corpus evidence
 //
@@ -719,7 +821,7 @@ func (s ShapeStyle) paint(m shape.FillMode) shape.Paint {
 		u := s.Blip.Under
 		p := shape.Paint{
 			Kind: shape.PaintPicture, Picture: s.Blip.Picture, Opacity: 1 - s.Blip.Fade, Upright: s.Blip.Upright,
-			Color: shape.Shade(typeset.Color{R: u.R, G: u.G, B: u.B, A: u.A}, m),
+			Color: shape.Shade(typeset.Color(u), m),
 		}
 		if s.Blip.Tile {
 			p.TileWidth, p.TileHeight = s.Blip.Width*s.Blip.ScaleX, s.Blip.Height*s.Blip.ScaleY
@@ -729,23 +831,28 @@ func (s ShapeStyle) paint(m shape.FillMode) shape.Paint {
 		return p
 	}
 	if s.Gradient != nil {
-		stops := make([]typeset.ColorStop, len(s.Gradient.Stops))
-		for i, st := range s.Gradient.Stops {
-			stops[i] = typeset.ColorStop{Offset: st.Offset, Color: shape.Shade(st.Color, m)}
+		// shape.Fill draws a copy of the stops: an unshaded path passes the
+		// style's own.
+		stops := s.Gradient.Stops
+		if m != shape.FillNorm {
+			stops = make([]typeset.ColorStop, len(s.Gradient.Stops))
+			for i, st := range s.Gradient.Stops {
+				stops[i] = typeset.ColorStop{Offset: st.Offset, Color: shape.Shade(st.Color, m)}
+			}
 		}
-		return shape.Paint{Kind: shape.PaintGradient, Stops: stops, Angle: s.Gradient.Angle, Radial: s.Gradient.Radial, Rect: s.Gradient.Rect, Off: s.Gradient.Off}
+		return shape.Paint{Kind: shape.PaintGradient, Stops: stops, Angle: s.Gradient.Angle, Radial: s.Gradient.Radial, Rect: s.Gradient.Rect, Off: s.Gradient.Off, Scaled: s.Gradient.Scaled, Upright: s.Gradient.Upright}
 	}
 	if s.Pattern != "" && s.Fill != nil && s.PatternBg != nil {
 		fg, bg := s.Fill, s.PatternBg
 		return shape.Paint{
 			Kind: shape.PaintPattern, Pattern: s.Pattern,
-			Color:      shape.Shade(typeset.Color{R: fg.R, G: fg.G, B: fg.B, A: fg.A}, m),
-			Background: shape.Shade(typeset.Color{R: bg.R, G: bg.G, B: bg.B, A: bg.A}, m),
+			Color:      shape.Shade(typeset.Color(*fg), m),
+			Background: shape.Shade(typeset.Color(*bg), m),
 		}
 	}
 	if s.Fill == nil {
 		return shape.Paint{}
 	}
-	c := typeset.Color{R: s.Fill.R, G: s.Fill.G, B: s.Fill.B, A: s.Fill.A}
+	c := typeset.Color(*s.Fill)
 	return shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(c, m)}
 }

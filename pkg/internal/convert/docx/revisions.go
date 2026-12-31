@@ -1,6 +1,7 @@
 package docx
 
 import (
+	"crypto/sha256"
 	"encoding/xml"
 	"slices"
 	"strings"
@@ -74,7 +75,7 @@ func mergeDeleted(kids []*ooxml.Element) []*ooxml.Element {
 	kids = liftDeleted(kids)
 	merged := false
 	for i, k := range kids {
-		if j := nextParagraph(kids, i); markDeleted(k) && !sectionMark(k) && j > 0 && !sectionMark(kids[j]) {
+		if joinedTo(kids, i, k) > 0 {
 			merged = true
 			break
 		}
@@ -94,33 +95,48 @@ func mergeDeleted(kids []*ooxml.Element) []*ooxml.Element {
 			}
 			continue
 		}
-		for markDeleted(p) && !sectionMark(p) {
-			j := nextParagraph(kids, i)
-			if j < 0 || sectionMark(kids[j]) {
-				break
-			}
-			next := kids[j]
-			joined := &ooxml.Element{Space: next.Space, Local: next.Local, Attrs: next.Attrs}
-			if ppr := next.Child(w, "pPr"); ppr != nil {
-				joined.Children = append(joined.Children, ppr)
-			}
-			for _, c := range p.Children {
-				if !c.Is(w, "pPr") {
-					joined.Children = append(joined.Children, c)
-				}
-			}
+		// content is that of the paragraphs joined to p, the last of them,
+		// in one list however many there are.
+		var content []*ooxml.Element
+		for j := joinedTo(kids, i, p); j > 0; j = joinedTo(kids, i, p) {
 			// The range marks between the two paragraphs fall between
 			// their contents.
-			joined.Children = append(joined.Children, kids[i+1:j]...)
-			for _, c := range next.Children {
-				if !c.Is(w, "pPr") {
-					joined.Children = append(joined.Children, c)
-				}
+			content = append(withContent(content, p), kids[i+1:j]...)
+			p, i = kids[j], j
+		}
+		if content != nil {
+			joined := &ooxml.Element{Space: p.Space, Local: p.Local, Attrs: p.Attrs}
+			if ppr := p.Child(w, "pPr"); ppr != nil {
+				joined.Children = append(joined.Children, ppr)
 			}
+			joined.Children = withContent(append(joined.Children, content...), p)
 			p = joined
-			i = j
 		}
 		out = append(out, p)
+	}
+	return out
+}
+
+// joinedTo returns the index of the paragraph p, kids[i], is joined to
+// ([mergeDeleted]), -1 for none.
+func joinedTo(kids []*ooxml.Element, i int, p *ooxml.Element) int {
+	if !markDeleted(p) || sectionMark(p) {
+		return -1
+	}
+	j := nextParagraph(kids, i)
+	if j < 0 || sectionMark(kids[j]) {
+		return -1
+	}
+	return j
+}
+
+// withContent appends to out the children of the paragraph p but its
+// properties.
+func withContent(out []*ooxml.Element, p *ooxml.Element) []*ooxml.Element {
+	for _, c := range p.Children {
+		if !c.Is(w, "pPr") {
+			out = append(out, c)
+		}
 	}
 	return out
 }
@@ -224,6 +240,10 @@ type revisions struct {
 //     view keeps every paragraph.
 //   - A table row inserted (17.13.5.17) or deleted (17.13.5.12) goes in
 //     the view that drops it.
+//   - A run of an equation (22.1.2.87 m:r) whose properties mark it deleted
+//     or inserted goes in the view that drops it, and so does a math object
+//     whose control character's do (22.1.2.23 ctrlPr) once no run is left
+//     in it.
 //   - The marked view draws an insertion's runs underlined and a
 //     deletion's struck through, in their author's colour.
 //
@@ -240,7 +260,7 @@ type revisions struct {
 //     deleted row out and the cell marked deleted in, and the formatting
 //     of every property change.
 func (r *revisions) resolve(el *ooxml.Element, depth int) {
-	if depth > ooxml.MaxDepth || len(el.Children) == 0 {
+	if depth > maxNesting || len(el.Children) == 0 {
 		return
 	}
 	if strings.HasSuffix(el.Local, "Pr") || strings.HasSuffix(el.Local, "PrChange") {
@@ -250,18 +270,38 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 	if depth == 0 && r.view == models.TrackedChangesMarked {
 		r.findMoves(el)
 	}
+	// kids is what el holds in the view, once it holds anything else.
 	var kids []*ooxml.Element
 	changed := false
+	change := func(before int) {
+		if !changed {
+			changed, kids = true, slices.Clone(el.Children[:before])
+		}
+	}
+	keep := func(k ...*ooxml.Element) {
+		if changed {
+			kids = append(kids, k...)
+		}
+	}
 	markChanged := false
-	for _, k := range el.Children {
+	for i, k := range el.Children {
 		if k.Space != w {
-			r.resolve(k, depth+1)
-			kids = append(kids, k)
+			dropped := r.dropsMath(k)
+			if !dropped || !k.Is(ooxml.NSM, "r") {
+				r.resolve(k, depth+1)
+				// An object goes with the last of its runs.
+				dropped = dropped && k.Find(ooxml.NSM, "r") == nil
+			}
+			if dropped {
+				change(i)
+				continue
+			}
+			keep(k)
 			continue
 		}
 		switch k.Local {
 		case "ins", "moveTo":
-			changed = true
+			change(i)
 			if r.view == models.TrackedChangesRejected {
 				continue
 			}
@@ -273,9 +313,9 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 				}
 				r.mark(k, attrOr(k, "author"), kind, depth+1)
 			}
-			kids = append(kids, k.Children...)
+			keep(k.Children...)
 		case "del", "moveFrom":
-			changed = true
+			change(i)
 			if r.view == models.TrackedChangesAccepted {
 				continue
 			}
@@ -288,18 +328,18 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 				}
 				r.mark(k, attrOr(k, "author"), kind, depth+1)
 			}
-			kids = append(kids, k.Children...)
+			keep(k.Children...)
 		case "tr":
 			if t := k.Child(w, "trPr"); r.view == models.TrackedChangesAccepted && t.Child(w, "del") != nil ||
 				r.view == models.TrackedChangesRejected && t.Child(w, "ins") != nil {
-				changed = true
+				change(i)
 				continue
 			}
 			r.resolve(k, depth+1)
 			if r.view == models.TrackedChangesMarked {
 				r.rowGround(k)
 			}
-			kids = append(kids, k)
+			keep(k)
 		case "p":
 			if markChanged {
 				r.markStart[k] = true
@@ -312,15 +352,37 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 			if r.view == models.TrackedChangesMarked {
 				r.markAttributes(k, k.Child(w, "pPr").Child(w, "pPrChange"), depth+1)
 			}
-			kids = append(kids, k)
+			keep(k)
 		default:
 			r.resolve(k, depth+1)
-			kids = append(kids, k)
+			keep(k)
 		}
 	}
 	if changed {
 		el.Children = kids
 	}
+}
+
+// dropsMath reports a run of an equation that holds the revision mark the
+// view drops, or a math object whose control character's properties do: a
+// w:del for the accepted view, a w:ins for the rejected one. A run's mark
+// stands beside the text it covers, where that of other text holds it.
+func (r *revisions) dropsMath(e *ooxml.Element) bool {
+	if e.Space != ooxml.NSM {
+		return false
+	}
+	marks := e
+	if e.Local != "r" {
+		marks = e.Child(ooxml.NSM, e.Local+"Pr").Child(ooxml.NSM, "ctrlPr")
+	}
+	switch r.view {
+	case models.TrackedChangesAccepted:
+		return marks.Child(w, "del") != nil
+	case models.TrackedChangesRejected:
+		return marks.Child(w, "ins") != nil
+	case models.TrackedChangesMarked:
+	}
+	return false
 }
 
 // paragraphMark leaves in the run properties of p's mark a w:del when the
@@ -361,7 +423,7 @@ func (r *revisions) paragraphMark(p *ooxml.Element) bool {
 // undelete renames the deleted text and field instructions under el to
 // the text and instructions they were.
 func undelete(el *ooxml.Element, depth int) {
-	if depth > ooxml.MaxDepth {
+	if depth > maxNesting {
 		return
 	}
 	for _, k := range el.Children {
@@ -383,7 +445,7 @@ func undelete(el *ooxml.Element, depth int) {
 // 17.3.2.37 strike, 17.3.2.9 dstrike, 17.3.2.1 b). A run an inner
 // revision marked keeps its mark.
 func (r *revisions) mark(el *ooxml.Element, author string, kind office.MarkKind, depth int) {
-	if depth > ooxml.MaxDepth {
+	if depth > maxNesting {
 		return
 	}
 	if _, ok := r.authors[author]; !ok {
@@ -453,7 +515,7 @@ func (r *revisions) markRun(k *ooxml.Element, author string, kind office.MarkKin
 //     the centred paragraph and the numbered one, bold in the author's colour,
 //     each line with a change bar; its w:sectPrChange paragraph unmarked.
 func (r *revisions) markAttributes(p, pChange *ooxml.Element, depth int) {
-	if depth > ooxml.MaxDepth {
+	if depth > maxNesting {
 		return
 	}
 	for _, k := range p.Children {
@@ -544,17 +606,6 @@ func (r *revisions) bound(p *ooxml.Element, ps *css.Style, sink *inlineSink, sta
 	sink.wrap(&layout.Node{Kind: layout.Element, Style: inlineStyle(ps), ChangeBar: true})
 }
 
-// maxMoveText bounds the characters of a revision's text the marked view
-// compares to find moved text, 4,096, and maxMoveBytes the characters of
-// all of them in a part, 1 MiB. Anti-DoS guard, not spec-mandated: the
-// texts are copied to be compared, and a moved sentence or paragraph is
-// far shorter; a longer revision, and every revision past the total, is
-// drawn as an insertion or a deletion.
-const (
-	maxMoveText  = 4096
-	maxMoveBytes = 1 << 20
-)
-
 // findMoves records in r.moved the w:ins and w:del (17.13.5.18,
 // 17.13.5.14) under root whose texts pair as moved text
 // ([office.MoveKey]), as w:moveTo and w:moveFrom are.
@@ -566,32 +617,28 @@ const (
 //     in green, double struck through and double underlined.
 func (r *revisions) findMoves(root *ooxml.Element) {
 	type pair struct{ del, ins []*ooxml.Element }
-	keys := map[string]*pair{}
-	budget := maxMoveBytes
+	// The texts are kept as their digests, however long they are.
+	keys := map[[sha256.Size]byte]*pair{}
 	var walk func(el *ooxml.Element, depth int)
 	walk = func(el *ooxml.Element, depth int) {
-		if depth > ooxml.MaxDepth {
+		if depth > maxNesting {
 			return
 		}
 		for _, k := range el.Children {
-			if budget <= 0 {
-				return
-			}
 			del := k.Is(w, "del")
 			if !del && !k.Is(w, "ins") {
 				walk(k, depth+1)
 				continue
 			}
 			var b strings.Builder
-			ok := revisionText(k, &b, depth+1)
-			budget -= max(b.Len(), 1)
-			if !ok || b.Len() > maxMoveText {
+			if !revisionText(k, &b, depth+1) {
 				continue
 			}
-			key, ok := office.MoveKey(attrOr(k, "author"), b.String())
+			text, ok := office.MoveKey(attrOr(k, "author"), b.String())
 			if !ok {
 				continue
 			}
+			key := sha256.Sum256([]byte(text))
 			p := keys[key]
 			if p == nil {
 				p = &pair{}
@@ -615,17 +662,13 @@ func (r *revisions) findMoves(root *ooxml.Element) {
 }
 
 // revisionText writes to b the text of the runs under el, w:t and
-// w:delText (17.3.3.31, 17.3.3.7), w:tab as a tab, until b holds more
-// than [maxMoveText] bytes. It reports false for a revision holding a
-// paragraph, which pairs with nothing.
+// w:delText (17.3.3.31, 17.3.3.7), w:tab as a tab. It reports false for a
+// revision holding a paragraph, which pairs with nothing.
 func revisionText(el *ooxml.Element, b *strings.Builder, depth int) bool {
-	if depth > ooxml.MaxDepth {
+	if depth > maxNesting {
 		return false
 	}
 	for _, k := range el.Children {
-		if b.Len() > maxMoveText {
-			return true
-		}
 		switch {
 		case k.Is(w, "t"), k.Is(w, "delText"):
 			b.WriteString(k.Text)

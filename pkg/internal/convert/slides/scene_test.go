@@ -26,7 +26,7 @@ func TestShape_SceneMapsLightsAndExtrudes(t *testing.T) {
 	t.Parallel()
 	s := box(100, 100, 200, 100, para("T", arial(20)))
 	s.Fill = Fill{Kind: FillSolid, Color: css.Color{R: 197.0 / 255, G: 224.0 / 255, B: 180.0 / 255, A: 1}}
-	s.Scene = &shape.Scene{Camera: "isometricOffAxis1Right", Rig: "harsh", Depth: 30, Side: colorOf(red)}
+	s.Scene = &shape.Scene{Camera: "isometricOffAxis1Right", Rig: "harsh", Depth: 30, Side: typeset.Color(red)}
 	pg := convert(t, deck(&Slide{Shapes: []*Shape{s}}), office.Options{}).Pages[0]
 	var ps []placedPath
 	paths(pg.Content, typeset.Identity, &ps)
@@ -64,7 +64,7 @@ func TestShape_SceneMapsLightsAndExtrudes(t *testing.T) {
 func TestShape_TextSceneExtrudesGlyphs(t *testing.T) {
 	t.Parallel()
 	s := box(100, 100, 400, 300, para("Hello", arial(40)))
-	s.Text.Scene = &shape.Scene{Camera: "orthographicFront", HasRot: true, Lat: 30, Depth: 10, Side: colorOf(red)}
+	s.Text.Scene = &shape.Scene{Camera: "orthographicFront", HasRot: true, Lat: 30, Depth: 10, Side: typeset.Color(red)}
 	pg := convert(t, deck(&Slide{Shapes: []*Shape{s}}), office.Options{}).Pages[0]
 	var ps []placedPath
 	paths(pg.Content, typeset.Identity, &ps)
@@ -132,7 +132,7 @@ func TestShape_TextBevelLightsGlyphEdges(t *testing.T) {
 	if run == nil || run.Invisible {
 		t.Fatal("the bevelled text is not kept as visible text")
 	}
-	if run.Color == colorOf(blue) {
+	if run.Color == typeset.Color(blue) {
 		t.Error("the glyphs keep the unlit colour, want the rig's light on the face")
 	}
 	if hasWarning(res, "3-D bevel") {
@@ -196,7 +196,7 @@ func TestShape_PerspectiveProjectsFrontAndText(t *testing.T) {
 	t.Parallel()
 	s := box(100, 100, 200, 100, para("T", arial(20)))
 	s.Fill = Fill{Kind: FillSolid, Color: css.Color{G: 1, A: 1}}
-	s.Scene = &shape.Scene{Camera: "perspectiveContrastingLeftFacing", Depth: 40, Side: colorOf(red)}
+	s.Scene = &shape.Scene{Camera: "perspectiveContrastingLeftFacing", Depth: 40, Side: typeset.Color(red)}
 	pg := convert(t, deck(&Slide{Shapes: []*Shape{s}}), office.Options{}).Pages[0]
 	var ps []placedPath
 	paths(pg.Content, typeset.Identity, &ps)
@@ -356,7 +356,7 @@ func TestShape_WireframeWithoutALineStrokesBlack(t *testing.T) {
 	s := box(100, 100, 200, 100)
 	s.Text = nil
 	s.Fill = Fill{Kind: FillSolid, Color: red}
-	s.Scene = &shape.Scene{Camera: "isometricOffAxis1Right", Material: "legacyWireframe", Depth: 30, Side: colorOf(red)}
+	s.Scene = &shape.Scene{Camera: "isometricOffAxis1Right", Material: "legacyWireframe", Depth: 30, Side: typeset.Color(red)}
 	pg := convert(t, deck(&Slide{Shapes: []*Shape{s}}), office.Options{}).Pages[0]
 	var ps []placedPath
 	paths(pg.Content, typeset.Identity, &ps)

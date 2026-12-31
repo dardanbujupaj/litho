@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -12,15 +13,54 @@ import (
 // landed, yet the text before its anchor on its page wraps around it too:
 // the layout runs again with the rectangles the boxes took, seeded into
 // the root's formatting context as exclusions, until the boxes land where
-// the exclusions were or the passes run out.
+// the exclusions were or [wrapPasses] refuses another.
 
 // maxWrapPasses bounds the layouts a document with wrapped frames takes:
 // the first finds where the boxes land, each later one lays the flow out
-// around them. A frame whose anchor the wrapping moves to another page
-// moves its frame, which the next pass follows. Anti-DoS guard, not
-// spec-mandated: three passes settle every document whose frames do not
-// chase their own anchors from page to page, and a fourth bounds those.
+// around them. A frame follows its anchor, so one whose exclusion moves its
+// own paragraph moves again in the next layout, and may never settle.
+// Anti-DoS guard, not spec-mandated: three passes settle every document
+// whose frames do not chase their own anchors, and a fourth bounds those.
 const maxWrapPasses = 4
+
+// maxWordWork bounds the boxes and paragraphs ([engine.ticks]) laid out
+// again to place the floats of css.Office.WordAnchor that wrap the lines
+// before their paragraphs, each of which takes a layout of the document: 4
+// million, some seconds. Anti-DoS guard, not spec-mandated: a float reaches
+// above its paragraph by its top gap or a negative offset, which few
+// drawings of a document have. The floats past the bound wrap the lines
+// after their anchor alone.
+const maxWordWork = 4_000_000
+
+// wrapPasses counts the layouts a document with wrapped boxes took.
+type wrapPasses struct {
+	// placed is how many floats of css.Office.WordAnchor the last layout
+	// found to wrap the lines before their paragraphs, and work what the
+	// layouts that found one more laid out.
+	placed, work int
+	// moved counts the layouts that found a box elsewhere than the one
+	// before.
+	moved int
+}
+
+// refuses counts a layout of work boxes and paragraphs that found the
+// wrapped boxes elsewhere than it kept clear, and returns why the document
+// takes no other around those it found, "" when it does. A layout that finds
+// one more float of css.Office.WordAnchor gets nearer the end, as each keeps
+// its place from then on; one that only moves a box may not.
+func (p *wrapPasses) refuses(found []wrapSeed, work int) string {
+	if n := wordSeeds(found); n > p.placed {
+		p.placed = n
+		if p.work += work; p.work > maxWordWork {
+			return fmt.Sprintf("more than %d boxes laid out again to wrap text around drawings: the text before the paragraph of each drawing past the first %d runs under it", maxWordWork, n-1)
+		}
+		return ""
+	}
+	if p.moved++; p.moved >= maxWrapPasses {
+		return fmt.Sprintf("a frame still moves with the text that wraps around it after %d layouts: text may run under it", maxWrapPasses)
+	}
+	return ""
+}
 
 // textMin is the least room, in points, on a side of a box of
 // css.FrameWrapDynamic that takes text: 2 cm, Writer's TEXT_MIN of 1134
@@ -47,11 +87,16 @@ type wrapSeed struct {
 	band, writer bool
 }
 
+// wrapSeedCost is what one area of [PageBox.Exclusions] costs the
+// conversion's memory budget on each page it is on: its [wrapSeed], which
+// this pass finds and the next one starts from, and its [floatRect].
+const wrapSeedCost = 512
+
 // collectWraps returns the rectangles the wrapped boxes of the tree rooted
 // at b took, in tree order.
 func (e *engine) collectWraps(b *box, out []wrapSeed) []wrapSeed {
 	for _, k := range b.kids {
-		if k.abs && k.laidOut && k.pageAnchored && k.st.FrameWrap != css.FrameWrapThrough && len(out) < maxFloats {
+		if k.abs && k.laidOut && k.pageAnchored && k.st.FrameWrap != css.FrameWrapThrough {
 			g := k.st.WrapGap
 			top := e.pageTop(k.anchorPage)
 			s := wrapSeed{
@@ -88,9 +133,10 @@ func (e *engine) bandWraps(rb *box, out []wrapSeed) []wrapSeed {
 			continue
 		}
 		for _, x := range *pb.Exclusions {
-			if len(out) >= maxFloats {
+			if e.err != nil {
 				return out
 			}
+			e.charge(wrapSeedCost, "areas text wraps around")
 			s := wrapSeed{
 				page: p, mode: x.Wrap, band: true, writer: x.Writer,
 				x0: x.X - pb.Margin[css.Left], y0: max(x.Y-pb.Margin[css.Top], 0),

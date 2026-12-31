@@ -114,7 +114,12 @@ type Declaration struct {
 	// containerUnits marks a value holding a container query unit, which
 	// resolves against the element's containers (CSS Conditional 5, 7).
 	containerUnits bool
-	warns          []Warning
+	// text is the value of a declaration package svg reads, as CSS text;
+	// foreign marks a property of SVG alone, which computes to nothing
+	// here: text or pending holds its value ([ParseOptions.SVG]).
+	text    string
+	foreign bool
+	warns   []Warning
 }
 
 // declCtx carries what parsing a value needs.
@@ -132,6 +137,8 @@ type declCtx struct {
 	// quirks parses the quirky lengths and colours of a document in quirks
 	// mode ([quirkyValue]).
 	quirks bool
+	// svg keeps what package svg reads ([ParseOptions.SVG]).
+	svg bool
 }
 
 func (c *declCtx) warn(code warn.Code, effect warn.Effect, format string, args ...any) {
@@ -259,7 +266,7 @@ var silentProperties = map[string]bool{
 // reads from the style sheets of the document an svg element sits in,
 // with their presentation attributes (SVG 2, 6.6 and 13): the cascade of
 // an HTML element ignores them without a warning, as they give an HTML
-// box nothing to draw. [SVGProperty] reports them.
+// box nothing to draw. [Resolver.SVGStyles] hands them to package svg.
 var svgProperties = map[string]bool{
 	"fill": true, "fill-opacity": true, "fill-rule": true, "stroke": true, "stroke-width": true,
 	"stroke-opacity": true, "stroke-linecap": true, "stroke-linejoin": true, "stroke-miterlimit": true,
@@ -273,10 +280,6 @@ var svgProperties = map[string]bool{
 	"lighting-color": true,
 }
 
-// SVGProperty reports whether package svg, not the cascade of HTML
-// elements, reads the property name.
-func SVGProperty(name string) bool { return svgProperties[name] }
-
 // knownProperty reports whether litho parses the property name.
 func knownProperty(name string) bool {
 	if _, ok := longhandByName[name]; ok {
@@ -285,6 +288,21 @@ func knownProperty(name string) bool {
 	_, ok := shorthands[name]
 	return ok
 }
+
+// svgShared are the properties of the cascade package svg computes on its
+// own elements from their text, or warns of.
+var svgShared = map[string]bool{
+	"all": true, "color": true, "background-color": true, "opacity": true, "visibility": true, "display": true,
+	"clip-path": true, "mask": true, "mask-type": true, "mix-blend-mode": true, "isolation": true, "filter": true,
+	"overflow": true, "font": true, "font-family": true, "font-size": true, "font-weight": true, "font-style": true,
+	"paint-order": true, "width": true, "height": true, "transform": true, "transform-origin": true,
+	"transform-box": true, "translate": true, "rotate": true, "scale": true,
+	"letter-spacing": true, "word-spacing": true, "text-decoration": true, "text-decoration-line": true,
+	"dominant-baseline": true, "alignment-baseline": true, "baseline-shift": true, "writing-mode": true,
+}
+
+// svgReads reports whether package svg reads the property name.
+func svgReads(name string) bool { return svgProperties[name] || svgShared[name] }
 
 // containsVar reports whether a value calls var() anywhere.
 func containsVar(l []token) bool {
@@ -385,6 +403,18 @@ func (c *declCtx) declare(name string, value []token, important bool) Declaratio
 	written := lower(name)
 	name = propertyName(written)
 	d := Declaration{Property: name, Important: important}
+	if c.svg && svgReads(name) {
+		d.foreign = !knownProperty(name)
+		if !containsVar(value) && (!d.foreign || !containsSubstitution(value)) {
+			d.text = tokenText(value)
+		}
+	}
+	if d.foreign {
+		if d.text == "" && declarationValue(value) {
+			d.pending = value
+		}
+		return d
+	}
 	if !knownProperty(name) {
 		// An unknown vendor-prefixed name is ignored without a warning; a
 		// legacy name alias warns as the property it names.

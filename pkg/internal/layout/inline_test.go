@@ -910,3 +910,69 @@ func TestAnchor_OnItsLinePage(t *testing.T) {
 		t.Errorf("anchor %+v, %v; want page 2", d, ok)
 	}
 }
+
+// TestInline_EachLineVisitsItsOwnFloatsAndPositionedBoxes places the floats
+// and the absolutely positioned boxes of a paragraph that anchors one of
+// each a character, laid out a character a line: each line visits its own,
+// whose place it sets.
+func TestInline_EachLineVisitsItsOwnFloatsAndPositionedBoxes(t *testing.T) {
+	const n = 4_000
+	e := newEngine(t.Context(), ahem(t), Options{Page: page(100, 100)}, px(100), px(100))
+	st := &css.Style{Width: css.Pts(1), Height: css.Pts(1)}
+	root := &box{st: st, kind: kindBlock}
+	p := &ifcPara{n: n}
+	for i := range n {
+		p.floats = append(p.floats, posBox{pos: i, box: &box{st: st, kind: kindBlock, parent: root, float: css.FloatLeft}})
+		p.abs = append(p.abs, posBox{pos: i, box: &box{st: st, kind: kindBlock, parent: root, abs: true}})
+	}
+	s := &inlineState{e: e, root: root, bc: &bfc{}, cb: cblock{w: 1}, placed: map[*box]bool{}}
+	for i := range n {
+		s.placeFloats(p, i, i, float64(i), nil, false)
+		s.staticLine(p, i, i+1, &lineBox{y: float64(i), h: 1})
+	}
+	if s.steps > 4*n {
+		t.Errorf("%d lines visited %d boxes, want at most %d", n, s.steps, 4*n)
+	}
+	if a := p.abs[n/2].box; a.sy != n/2 {
+		t.Errorf("the positioned box of line %d is at %v", n/2, a.sy)
+	}
+	if len(s.placed) != 2*n {
+		t.Errorf("%d boxes placed, want %d", len(s.placed), 2*n)
+	}
+}
+
+// TestParaWidths_ShareTheAdvances locks that a paragraph of text in boxes
+// without edges is broken by its advances, not by a copy, and that one with
+// an edge or an object leaves them alone.
+func TestParaWidths_ShareTheAdvances(t *testing.T) {
+	padded := inlineSty(padding(0, 3))
+	ib := sty(display(css.InlineBlock), width(7))
+	tests := []struct {
+		name   string
+		kid    *Node
+		shared bool
+		want   []float64
+	}{
+		{"no edge", el(inlineSty(), txt(inlineSty(), "b")), true, []float64{10, 10}},
+		{"edges", el(padded, txt(padded, "b")), false, []float64{10, 16}},
+		{"object", el(ib), false, []float64{10, 7}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rb := engineBoxes(t, doc(el(sty(), txt(sty(), "a"), tc.kid)), page(100, 100))
+			p := kid(t, rb, 0, 0).ifc.paras[0]
+			w, adv := p.paraWidths(nil), p.p.Advances()
+			if (&w[0] == &adv[0]) != tc.shared {
+				t.Errorf("shared: %v, want %v", &w[0] == &adv[0], tc.shared)
+			}
+			for i, want := range tc.want {
+				if !near(w[i]/css.Pt, want) {
+					t.Errorf("character %d takes %v, want %v", i, w[i]/css.Pt, want)
+				}
+			}
+			if !tc.shared && tc.name == "edges" && !near(adv[1]/css.Pt, 10) {
+				t.Errorf("the advance of the padded letter became %v", adv[1]/css.Pt)
+			}
+		})
+	}
+}

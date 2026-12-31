@@ -1,12 +1,15 @@
 package stroke
 
 import (
+	"context"
 	"errors"
 	"math"
 	"slices"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // fineTol keeps arc and curve chords so close to the exact shape that the
@@ -124,7 +127,7 @@ func pt(x, y float64) geom.Point { return geom.Point{X: x, Y: y} }
 
 func outline(t *testing.T, p geom.Path, s Style, ctm geom.Matrix) geom.Path {
 	t.Helper()
-	out, err := Outline(p, s, ctm, fineTol)
+	out, err := Outline(nil, p, s, ctm, fineTol)
 	if err != nil {
 		t.Fatalf("Outline: %v", err)
 	}
@@ -425,7 +428,7 @@ func TestCircleAnnulus(t *testing.T) {
 func TestToleranceBoundsArcs(t *testing.T) {
 	t.Parallel()
 	line := polyline(false, pt(0, 0), pt(10, 0))
-	out, err := Outline(line, Style{Width: 8, Cap: RoundCap}, geom.Identity, 0.5)
+	out, err := Outline(nil, line, Style{Width: 8, Cap: RoundCap}, geom.Identity, 0.5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +462,7 @@ func TestErrors(t *testing.T) {
 		{"short points", geom.Path{Ops: []geom.Op{geom.MoveTo, geom.CubicTo}, Pts: []geom.Point{{}, {}}}, Style{Width: 1}, geom.Identity, ErrMalformedPath},
 		{"too many dashes", polyline(false, pt(0, 0), pt(1e6, 0)), Style{Width: 1, Dash: []float64{1e-3}}, geom.Identity, ErrTooComplex},
 	} {
-		if _, err := Outline(tc.path, tc.s, tc.m, 0); !errors.Is(err, tc.want) {
+		if _, err := Outline(nil, tc.path, tc.s, tc.m, 0); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err %v, want %v", tc.name, err, tc.want)
 		}
 	}
@@ -470,10 +473,10 @@ func TestErrors(t *testing.T) {
 func TestDegenerateInputs(t *testing.T) {
 	t.Parallel()
 	line := polyline(false, pt(0, 0), pt(10, 0))
-	if out, err := Outline(line, Style{Width: 1}, geom.Matrix{0, 0, 0, 0, 3, 4}, 0); err != nil || !out.Empty() {
+	if out, err := Outline(nil, line, Style{Width: 1}, geom.Matrix{0, 0, 0, 0, 3, 4}, 0); err != nil || !out.Empty() {
 		t.Errorf("zero CTM: %v, %v", out, err)
 	}
-	if out, err := Outline(geom.Path{}, Style{Width: 1}, geom.Identity, 0); err != nil || !out.Empty() {
+	if out, err := Outline(nil, geom.Path{}, Style{Width: 1}, geom.Identity, 0); err != nil || !out.Empty() {
 		t.Errorf("empty path: %v, %v", out, err)
 	}
 	// A segment with no current point is a content-stream error, ignored.
@@ -510,6 +513,42 @@ func TestMaxStretch(t *testing.T) {
 	} {
 		if got := maxStretch(tc.m); math.Abs(got-tc.want) > 1e-12 {
 			t.Errorf("maxStretch(%v) = %v, want %v", tc.m, got, tc.want)
+		}
+	}
+}
+
+// TestOutlineHeldToMemory checks both sides of the memory an outline may take: a
+// dashed line whose points take all a conversion has left is outlined, and gives
+// that memory back, and one of a point more refuses it, naming the limit.
+func TestOutlineHeldToMemory(t *testing.T) {
+	t.Parallel()
+	line := polyline(false, pt(0, 0), pt(2000, 0))
+	style := Style{Width: 1, Dash: []float64{1}}
+	whole, err := Outline(nil, line, style, geom.Identity, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	need := int64(len(whole.Pts)) * pointCost
+	const held = 1000
+	for _, tc := range []struct {
+		name  string
+		limit int64
+		fits  bool
+	}{{"all of it", need + held, true}, {"a byte short", need + held - 1, false}} {
+		_, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: tc.limit})
+		defer done()
+		if err := mem.Charge(held, "the rest"); err != nil {
+			t.Fatal(err)
+		}
+		out, err := Outline(mem, line, style, geom.Identity, 0)
+		if tc.fits {
+			if err != nil || len(out.Pts) != len(whole.Pts) || mem.Held() != held {
+				t.Errorf("%s: %d points, %d bytes held, %v; want %d and %d", tc.name, len(out.Pts), mem.Held(), err, len(whole.Pts), held)
+			}
+			continue
+		}
+		if limits.Field(err) != "MaxConvertMemoryBytes" || mem.Err() == nil {
+			t.Errorf("%s: %v, want a refusal naming MaxConvertMemoryBytes", tc.name, err)
 		}
 	}
 }

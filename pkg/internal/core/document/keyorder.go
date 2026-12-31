@@ -44,26 +44,13 @@ func (d *Document) DictKeyOrder(ctx context.Context, objNum int) []ast.PdfName {
 	var p *parser.Parser
 	switch entry.Type {
 	case xref.XRefTypeCompressed:
-		d.mu.RLock()
-		data, cached := d.objStmCache[entry.ObjStmNum]
-		d.mu.RUnlock()
-		if !cached {
-			var err error
-			data, err = d.parseObjectStream(ctx, entry.ObjStmNum, map[int]bool{})
-			if err != nil {
-				return nil
-			}
-			d.cacheObjStm(entry.ObjStmNum, data)
-		}
-		slot := data.slotFor(entry.ObjStmIndex, objNum)
-		if slot < 0 {
+		data, err := d.objectStream(ctx, entry.ObjStmNum, nil)
+		if err != nil {
 			return nil
 		}
-		off := data.offsets[slot]
-		if off < 0 || off > len(data.decoded)-data.first {
+		if p, err = data.memberParser(entry.ObjStmIndex, objNum, d.objectLimit()); err != nil {
 			return nil
 		}
-		p = data.parser(off, data.objectEnd(off), d.objectLimit())
 	default:
 		if !objectHeaderMatches(d.r, entry.Offset, objNum) {
 			return nil

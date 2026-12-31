@@ -88,6 +88,10 @@ var digitSets = map[string][10]string{
 	"taiwaneseDigital":           ideographDigits('○'),
 }
 
+// circleZeroDigits are the ideographic digits with ○ (U+25CB) for zero,
+// built once: a list label that takes them allocates no digit.
+var circleZeroDigits = ideographDigits('○')
+
 // ideographDigits returns the ideographic digits one to nine after the
 // zero sign zero.
 func ideographDigits(zero rune) [10]string {
@@ -111,11 +115,20 @@ func alphabetic(n int, set []string, repeat bool) string {
 	return strings.Repeat(set[i], times)
 }
 
-// maxLetterRepeat bounds the repetitions of an alphabetic label: 30.
-// Anti-DoS guard, not spec-mandated: a list item's number comes from the
-// document, and a label thirty letters long already numbers past the
-// eight hundredth item of the shortest set used for lists.
+// maxLetterRepeat bounds how often an alphabetic number repeats a letter,
+// in hebrew2 the ת before its letter: past it [Numeral] writes decimal
+// digits. Not spec-mandated: 30 is where Word ends its Latin letters, 780
+// being 30 times z, and every alphabet [Numeral] repeats ends there too.
+// It also keeps a label short whatever number the document states.
 const maxLetterRepeat = 30
+
+// hebrewOnes, hebrewTens and hebrewHundreds are the letters of hebrew1,
+// from 1, 10 and 100.
+var (
+	hebrewOnes     = runes(0x05D0, 0x05D1, 0x05D2, 0x05D3, 0x05D4, 0x05D5, 0x05D6, 0x05D7, 0x05D8)
+	hebrewTens     = runes(0x05D9, 0x05DB, 0x05DC, 0x05DE, 0x05E0, 0x05E1, 0x05E2, 0x05E4, 0x05E6)
+	hebrewHundreds = runes(0x05E7, 0x05E8, 0x05E9, 0x05EA, 0x05DA, 0x05DD, 0x05DF, 0x05E3, 0x05E5)
+)
 
 // hebrewNumeral writes 1 to 9999 in hebrew1 (17.18.59): the thousands
 // and hundreds letters, then 15 and 16 as טו and טז, else the tens and
@@ -129,15 +142,12 @@ func hebrewNumeral(n int) string {
 	if n < 1 || n > 9999 {
 		return ""
 	}
-	ones := runes(0x05D0, 0x05D1, 0x05D2, 0x05D3, 0x05D4, 0x05D5, 0x05D6, 0x05D7, 0x05D8)
-	tens := runes(0x05D9, 0x05DB, 0x05DC, 0x05DE, 0x05E0, 0x05E1, 0x05E2, 0x05E4, 0x05E6)
-	hundreds := runes(0x05E7, 0x05E8, 0x05E9, 0x05EA, 0x05DA, 0x05DD, 0x05DF, 0x05E3, 0x05E5)
 	var b strings.Builder
 	if d := n / 1000; d > 0 {
-		b.WriteString(ones[d-1])
+		b.WriteString(hebrewOnes[d-1])
 	}
 	if d := n / 100 % 10; d > 0 {
-		b.WriteString(hundreds[d-1])
+		b.WriteString(hebrewHundreds[d-1])
 	}
 	switch r := n % 100; r {
 	case 15:
@@ -146,17 +156,18 @@ func hebrewNumeral(n int) string {
 		b.WriteString("טז")
 	default:
 		if d := r / 10; d > 0 {
-			b.WriteString(tens[d-1])
+			b.WriteString(hebrewTens[d-1])
 		}
 		if d := r % 10; d > 0 {
-			b.WriteString(ones[d-1])
+			b.WriteString(hebrewOnes[d-1])
 		}
 	}
 	return b.String()
 }
 
 // hebrewAlphabet writes n in hebrew2 (17.18.59): the nth of the 22
-// letters, followed by ת once for each pass through them.
+// letters, followed by ת once for each pass through them; "" for n below 1
+// or past [maxLetterRepeat] passes.
 func hebrewAlphabet(n int) string {
 	if n < 1 || (n-1)/len(hebrewLetters) > maxLetterRepeat {
 		return ""
@@ -166,6 +177,9 @@ func hebrewAlphabet(n int) string {
 
 // hebrewLetters are the 22 letters of hebrew2 (17.18.59).
 var hebrewLetters = append(runeRange(0x05D0, 0x05D9), runes(0x05DB, 0x05DC, 0x05DE, 0x05E0, 0x05E1, 0x05E2, 0x05E4, 0x05E6, 0x05E7, 0x05E8, 0x05E9, 0x05EA)...)
+
+// japaneseLegalDigits are the digits 1 to 9 of japaneseLegal.
+var japaneseLegalDigits = runes(0x58F1, 0x5F10, 0x53C2, 0x56DB, 0x4F0D, 0x516D, 0x4E03, 0x516B, 0x4E5D)
 
 // japaneseLegal writes 1 to 99,999 in japaneseLegal (17.18.59): each
 // non-zero digit followed by its unit, 萬, 阡, 百 and 拾, the ones last;
@@ -179,12 +193,11 @@ func japaneseLegal(n int) string {
 	if n < 1 || n > 99_999 {
 		return ""
 	}
-	digits := runes(0x58F1, 0x5F10, 0x53C2, 0x56DB, 0x4F0D, 0x516D, 0x4E03, 0x516B, 0x4E5D)
 	units := []string{"萬", "阡", "百", "拾", ""}
 	var b strings.Builder
 	for i, p := range []int{10000, 1000, 100, 10, 1} {
 		if d := n / p % 10; d > 0 {
-			b.WriteString(digits[d-1])
+			b.WriteString(japaneseLegalDigits[d-1])
 			b.WriteString(units[i])
 		}
 	}
@@ -203,19 +216,18 @@ func chineseCounting(n int) string {
 	if n < 1 {
 		return ""
 	}
-	digits := ideographDigits('○')
 	if n >= 100 {
-		return numeral.DigitByDigit(n, digits)
+		return numeral.DigitByDigit(n, circleZeroDigits)
 	}
 	var b strings.Builder
 	if t := n / 10; t > 0 {
 		if t > 1 {
-			b.WriteString(digits[t])
+			b.WriteString(circleZeroDigits[t])
 		}
 		b.WriteString("十")
 	}
 	if o := n % 10; o > 0 {
-		b.WriteString(digits[o])
+		b.WriteString(circleZeroDigits[o])
 	}
 	return b.String()
 }

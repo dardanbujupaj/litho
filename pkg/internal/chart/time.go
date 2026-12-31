@@ -46,14 +46,16 @@ type timeAxis struct {
 }
 
 // maxTimeTicks bounds the major ticks of a date axis. Anti-DoS guard, not
-// spec-mandated: a major unit the file fixes that gives more is ignored
-// for the automatic one, which gives at most a few hundred.
+// spec-mandated: a major unit the file fixes that gives this many or more
+// is ignored for the automatic one, which gives at most a few hundred.
 const maxTimeTicks = 1024
 
 // newTimeAxis returns the time layout of a date axis ax over the
-// categories cats, nil when they are not all dates. A slot is a day, or a calendar month or year when
-// ax counts in months or years (ECMA-376 Part 1, 21.2.2.18
-// baseTimeUnit): each date then falls in the slot of its month or year.
+// categories cats, nil when ax is no date axis, when cats holds a text or no
+// number, or when a number in it is no serial day from 1 to maxSerialDay. A
+// slot is a day, or a calendar month or year when ax counts in months or
+// years (ECMA-376 Part 1, 21.2.2.18 baseTimeUnit): each date then falls in
+// the slot of its month or year.
 //
 // # Corpus evidence
 //
@@ -153,7 +155,7 @@ func (t *timeAxis) startOf(s float64) float64 {
 	case TimeAuto, TimeDays:
 		return s
 	}
-	return math.Round(d.Sub(serialDate(0)).Hours() / 24)
+	return serialDay(d)
 }
 
 // serialOf returns the serial day slot m, counted from the first, starts
@@ -162,10 +164,10 @@ func (t *timeAxis) serialOf(m int) float64 {
 	switch t.base {
 	case TimeMonths:
 		d := serialDate(t.first).AddDate(0, m, 0)
-		return math.Round(d.Sub(serialDate(0)).Hours() / 24)
+		return serialDay(d)
 	case TimeYears:
 		d := serialDate(t.first).AddDate(m, 0, 0)
-		return math.Round(d.Sub(serialDate(0)).Hours() / 24)
+		return serialDay(d)
 	case TimeAuto, TimeDays:
 	}
 	return t.first + float64(m)
@@ -206,7 +208,7 @@ func (t *timeAxis) frac(i float64, between bool) float64 {
 }
 
 // fit chooses the major unit for an axis length points long: the unit
-// the file fixes when it gives at most maxTimeTicks ticks, else Office's
+// the file fixes when it gives fewer than maxTimeTicks ticks, else Office's
 // automatic unit (officeTimeUnit).
 //
 // On an axis of months or years the unit is a whole number of slots:
@@ -346,6 +348,13 @@ func (t *timeAxis) majors() []int {
 // serialDate returns the date of a spreadsheet serial day.
 func serialDate(serial float64) time.Time {
 	return time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(serial)) // fits int: at most maxSerialDay
+}
+
+// serialDay returns the spreadsheet serial day of the date d, a midnight:
+// serialDate's inverse. Seconds hold the span of every date, where a
+// [time.Duration] ends 292 years from the first.
+func serialDay(d time.Time) float64 {
+	return float64((d.Unix() - serialDate(0).Unix()) / 86400)
 }
 
 // ticks returns the fractions along the axis of its major ticks, the
@@ -574,14 +583,13 @@ func calcPeriodNames(cats Data, code string, loc models.Locale) []string {
 	if code == "" {
 		code = numfmt.Code("en-US", numfmt.CodeDateDDMMYYYY)
 	}
-	epoch := serialDate(0)
 	names := make([]string, 0, n)
 	for _, d := range dates {
 		start := time.Date(d.Year(), d.Month(), 1, 0, 0, 0, 0, time.UTC)
 		if years {
 			start = time.Date(d.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
 		}
-		names = append(names, formatLabel(code, math.Round(start.Sub(epoch).Hours()/24), loc))
+		names = append(names, formatLabel(code, serialDay(start), loc))
 	}
 	return names
 }

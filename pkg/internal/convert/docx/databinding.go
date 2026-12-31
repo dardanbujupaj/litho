@@ -123,10 +123,7 @@ func (d *document) dataStore(id string) *ooxml.Element {
 		b.read = true
 		b.parts = map[string]string{}
 		b.trees = map[string]*ooxml.Element{}
-		rels, err := d.pkg.Relationships(d.ctx, d.main)
-		if err != nil {
-			return nil
-		}
+		rels, _ := d.pkg.Relationships(d.ctx, d.main) // the package reports a part that does not parse
 		for _, r := range rels {
 			if r.Type != relCustomXML || r.External || !d.pkg.Has(r.Target) {
 				continue
@@ -136,6 +133,9 @@ func (d *document) dataStore(id string) *ooxml.Element {
 				continue
 			}
 			root, err := d.pkg.ParseXML(d.ctx, props, nil)
+			if d.stop(err) {
+				return nil
+			}
 			if err != nil {
 				continue
 			}
@@ -158,6 +158,7 @@ func (d *document) dataStore(id string) *ooxml.Element {
 	if err != nil {
 		// A store that does not parse binds nothing: the controls keep
 		// their cached text, as they print it.
+		d.stop(err)
 		tree = nil
 	}
 	b.trees[k] = tree
@@ -232,9 +233,9 @@ type bindingPath []bindingStep
 // namespace, as XPath 1.0, 2.3 reads it. name() compares the local part
 // alone: the store's tree keeps no prefixes, and a template names an
 // element by the prefix its store declares, which may bind another URI
-// than the mappings'. false for any other expression, an unknown prefix,
-// such a binding keeps the control's cached text. Each step tests each child of the node before it once, so
-// a walk costs at most the store's size.
+// than the mappings'. false for any other expression and for an unknown
+// prefix: such a binding keeps the control's cached text. Each step tests each
+// child of the node before it once, so a walk costs at most the store's size.
 func parseBindingPath(expr string, ns map[string]string) (bindingPath, bool) {
 	var path bindingPath
 	s := strings.TrimSpace(expr)
@@ -276,12 +277,17 @@ func parseBindingPath(expr string, ns map[string]string) (bindingPath, bool) {
 	return path, len(path) > 0
 }
 
+// maxPositionDigits is the most digits of a positional predicate: a longer
+// one is no path litho reads. Anti-DoS guard, not spec-mandated: it keeps the
+// position within a 32-bit int, far past the children of a real data store.
+const maxPositionDigits = 8
+
 // predicate reads the content of one predicate of the step st: a
 // positive integer, its position, or conditions joined by "and".
 func (st *bindingStep) predicate(p string, ns map[string]string) bool {
 	p = strings.TrimSpace(p)
 	if p != "" && p[0] >= '0' && p[0] <= '9' {
-		if st.index != 0 || len(p) > 8 {
+		if st.index != 0 || len(p) > maxPositionDigits {
 			return false
 		}
 		n := 0
@@ -560,9 +566,10 @@ func (d *document) gatherText(e *ooxml.Element, b *strings.Builder, depth int) {
 // (17.5.2.39 showingPlcHdr). A drop-down list or a combo box shows the
 // display text of the item whose value the store holds. A plain text
 // control, one of no kind, a drop-down list and a combo box take their
-// data; a date, a picture and the other kinds keep their cached content,
-// which Word formats when it stores the value. nil keeps the cached
-// content.
+// data. A date, a check box, a picture, a rich text control, a building block
+// gallery, a group, a citation, a bibliography and an equation keep their
+// cached content, which Word formats when it stores the value. nil keeps the
+// cached content.
 func (d *document) boundContent(pr, content *ooxml.Element) *ooxml.Element {
 	if pr == nil {
 		return nil
@@ -571,6 +578,9 @@ func (d *document) boundContent(pr, content *ooxml.Element) *ooxml.Element {
 		if pr.Child(w, k) != nil {
 			return nil
 		}
+	}
+	if pr.Child(ooxml.NSW14, "checkbox") != nil {
+		return nil
 	}
 	text, ok := d.boundText(pr)
 	if !ok {

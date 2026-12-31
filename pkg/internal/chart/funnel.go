@@ -34,7 +34,8 @@ var onFillLabelInk = typeset.Color{R: 254.0 / 255, G: 254.0 / 255, B: 254.0 / 25
 // funnel draws a funnel group: per category, from the top down, a bar
 // centred across the plot area as wide as its value is of the greatest
 // value, the greatest as wide as the plot area, its data label at its
-// centre (MS-ODRAWXML, 2.24.4.21 ST_SeriesLayout funnel).
+// centre (MS-ODRAWXML, 2.24.4.21 ST_SeriesLayout funnel). It returns the
+// drawing of the data labels.
 //
 // # Corpus evidence
 //
@@ -63,9 +64,12 @@ func (rd *renderer) funnel(g *Group, x, y *dim) []func() {
 	plot := y.inner
 	cx := plot.X + float64(plot.Width/2)
 	catW := x.length() / float64(max(x.n, 1))
-	h := catW / (1 + math.Max(0, math.Min(g.GapWidth, 500))/100)
+	h := catW / (1 + math.Max(0, math.Min(g.GapWidth, maxGapWidth))/100)
 	var labels []func()
 	for j := 0; j < sv.n && j < x.n; j++ {
+		if rd.ctx.Err() != nil {
+			return labels
+		}
 		v := sv.raw[0][j]
 		if math.IsNaN(v) {
 			continue

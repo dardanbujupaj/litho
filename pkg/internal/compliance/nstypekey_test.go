@@ -51,7 +51,7 @@ func TestRoleMapChainNulPairsStayApart(t *testing.T) {
 		t.Errorf("resolveStandardType = (%q, %q, %v), want (%q, %q, true)", gotType, gotNS, ok, "P", pdf2NamespaceURI)
 	}
 
-	if got := roleMapNSChainOutcome(ctx, doc, "b\x00T", "http://x.test/a", r.rmnsByURI); got != nsChainStandard {
+	if got := roleMapNSChainOutcome(ctx, doc, "b\x00T", "http://x.test/a", r.rmnsByURI, make(map[nsTypeKey]nsChainOutcome)); got != nsChainStandard {
 		t.Errorf("roleMapNSChainOutcome = %v, want nsChainStandard", got)
 	}
 

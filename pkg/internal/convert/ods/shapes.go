@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
@@ -128,7 +129,7 @@ func (r *reader) shape(ts *tableState, el *odf.Element, at *sheet.Anchor) {
 	if !ok {
 		return
 	}
-	if hasText(el) && el.Name.Local != "measure" {
+	if len(paragraphsOf(r.ctx, el)) > 0 && el.Name.Local != "measure" {
 		if art.logic == nil {
 			r.warn("shape-text", warn.ContentUnsupported, warn.Omitted, "the text of lines and connectors is not drawn")
 		} else {
@@ -136,16 +137,6 @@ func (r *reader) shape(ts *tableState, el *odf.Element, at *sheet.Anchor) {
 		}
 	}
 	r.place(ts, el, at, art)
-}
-
-// hasText reports a shape with text in its paragraphs.
-func hasText(el *odf.Element) bool {
-	for _, c := range el.Children {
-		if c.Is(odf.NSText, "p") && strings.TrimSpace(c.TextContent()) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // place adds the drawing of art to the sheet: anchored to the cell at,
@@ -184,7 +175,7 @@ func (r *reader) place(ts *tableState, el *odf.Element, at *sheet.Anchor, art sh
 		sx, sy := rect.Width/b.Width, rect.Height/b.Height
 		m := lb.lin
 		m.E, m.F = lb.x, lb.y
-		return mul(typeset.Matrix{A: sx, D: sy, E: rect.X - float64(b.X*sx), F: rect.Y - float64(b.Y*sy)}, m)
+		return m.Then(typeset.Matrix{A: sx, D: sy, E: rect.X - float64(b.X*sx), F: rect.Y - float64(b.Y*sy)})
 	}
 	if draw == nil {
 		pic = nil
@@ -206,7 +197,7 @@ func (r *reader) place(ts *tableState, el *odf.Element, at *sheet.Anchor, art sh
 		d.Width, d.Height = lb.w, lb.h
 		d.Painted = &typeset.Rect{X: b.X - lb.x, Y: b.Y - lb.y, Width: b.Width, Height: b.Height}
 		resized := func(rect typeset.Rect) typeset.Matrix {
-			return mul(translation(rect.X, rect.Y), mul(lb.lin, typeset.Matrix{A: rect.Width / lb.w, D: rect.Height / lb.h}))
+			return typeset.Matrix{A: rect.Width / lb.w, D: rect.Height / lb.h}.Then(lb.lin).Then(typeset.Translate(rect.X, rect.Y))
 		}
 		local = resized
 		if pic != nil {
@@ -249,7 +240,7 @@ func drawingField(cf *ctrlField, lb *logicBox, local func(typeset.Rect) typeset.
 			}
 			return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: frags}}
 		}
-		x, y := apply(m, r.X, r.Y)
+		x, y := m.ApplyXY(r.X, r.Y)
 		return typeset.Rect{X: x, Y: y, Width: r.Width * m.A, Height: r.Height * m.D}, wrap(on), wrap(off), true
 	}
 	return df
@@ -262,9 +253,8 @@ const turnEpsilon = 1e-9
 
 // shapePaint reads the fill of graphic properties p (ODF 1.3, Part 3,
 // 20.118 draw:fill and the properties it selects), nil for none: a fill
-// no style sets is solid, as LibreOffice's item pool gives it. A gradient
-// is drawn linear or axial between its colours, the other kinds radial; a
-// picture fill is drawn as the fill colour, with a warning; a hatch paints
+// no style sets is solid, as LibreOffice's item pool gives it. A picture
+// fill is drawn as the fill colour, with a warning; a hatch paints
 // the fill colour under its lines when draw:fill-hatch-solid is true,
 // nothing else ([reader.shapeHatch] draws the lines).
 func (r *reader) shapePaint(p odf.Props) *shape.Paint {
@@ -279,7 +269,9 @@ func (r *reader) shapePaint(p odf.Props) *shape.Paint {
 		alpha = math.Max(0, math.Min(1, 1-v))
 	}
 	col := func(c odf.Color) typeset.Color {
-		return typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: alpha}
+		tc := typeset.Color(c.CSS())
+		tc.A = alpha
+		return tc
 	}
 	solid := func() *shape.Paint {
 		c, ok := odf.ParseColor(p.Get("draw:fill-color"))
@@ -296,20 +288,16 @@ func (r *reader) shapePaint(p odf.Props) *shape.Paint {
 		if g == nil {
 			return solid()
 		}
-		// ODF's draw:angle turns counterclockwise from a start colour at
-		// the top (19.112); the paint's angle clockwise from the x axis.
-		pt := &shape.Paint{Kind: shape.PaintGradient, Angle: math.Mod(90-g.Angle+720, 360)}
-		s, e := col(g.Start), col(g.End)
-		switch g.Style {
-		case "", "linear":
-			pt.Stops = []typeset.ColorStop{{Offset: 0, Color: s}, {Offset: 1, Color: e}}
-		case "axial":
-			pt.Stops = []typeset.ColorStop{{Offset: 0, Color: e}, {Offset: 0.5, Color: s}, {Offset: 1, Color: e}}
-		default:
-			pt.Radial = true
-			pt.Stops = []typeset.ColorStop{{Offset: 0, Color: e}, {Offset: 1, Color: s}}
+		pt, near := g.Paint(alpha)
+		if near != "" {
+			r.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, near)
 		}
-		return pt
+		// Every shape of the style holds its own copy. A refusal stops the
+		// conversion, which reports it.
+		if !limits.BudgetFrom(r.ctx).Take(int64(len(pt.Stops)), int64(unsafe.Sizeof(typeset.ColorStop{})), "gradient stops") {
+			return nil
+		}
+		return &pt
 	case "hatch":
 		// The lines are drawn over this ([reader.shapeHatch]).
 		if p.Get("draw:fill-hatch-solid") == "true" {
@@ -352,18 +340,11 @@ func (r *reader) shapeHatch(p odf.Props) hatchArt {
 	} else if v, ok := odf.Percent(p.Get("draw:transparency")); ok {
 		alpha = math.Max(0, math.Min(1, 1-v))
 	}
-	col := typeset.Color{R: float64(h.Color.R) / 255, G: float64(h.Color.G) / 255, B: float64(h.Color.B) / 255, A: alpha}
+	col := typeset.Color(h.Color.CSS())
+	col.A = alpha
 	style := office.ParseHatchStyle(h.Style)
 	return func(ops []typeset.PathOp, box typeset.Rect) []typeset.Fragment {
-		lines := office.HatchLines(style, h.Distance, h.Rotation, box)
-		if lines == nil {
-			return nil
-		}
-		return []typeset.Fragment{&typeset.Group{
-			Transform: typeset.Identity, Opacity: 1,
-			Clip:    &typeset.Path{Ops: ops, Fill: &typeset.Fill{}},
-			Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &typeset.Stroke{Color: col, Width: office.HatchLineWidth}}},
-		}}
+		return office.Hatch(limits.BudgetFrom(r.ctx), style, h.Distance, h.Rotation, col, ops, box)
 	}
 }
 
@@ -400,7 +381,7 @@ func (r *reader) shapeLine(p odf.Props) *shapeStroke {
 	if !ok {
 		c = poolStroke
 	}
-	s := &shapeStroke{line: shape.Line{Width: w, Color: typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}, Join: typeset.RoundJoin}}
+	s := &shapeStroke{line: shape.Line{Width: w, Color: typeset.Color(c.CSS()), Join: typeset.RoundJoin}}
 	if v, ok := odf.Percent(p.Get("svg:stroke-opacity")); ok {
 		s.line.Color.A = math.Max(0, math.Min(1, v))
 	}
@@ -469,14 +450,6 @@ func arrowhead(x, y, fx, fy, w float64, c typeset.Color) typeset.Fragment {
 	}, Fill: &typeset.Fill{Color: c}}
 }
 
-// segment returns the path of the line from (x1, y1) to (x2, y2).
-func segment(x1, y1, x2, y2 float64) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x1, Y: y1}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x2, Y: y2}}},
-	}
-}
-
 // bounds returns the bounding box of the points pts, grown by pad.
 func bounds(pts [][2]float64, pad float64) typeset.Rect {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
@@ -511,7 +484,7 @@ func lineArt(el *odf.Element, s *shapeStroke, dx, dy float64) (shapeArt, bool) {
 	return shapeArt{
 		bounds: bounds([][2]float64{{x1, y1}, {x2, y2}}, pad),
 		draw: func(context.Context) []typeset.Fragment {
-			out := s.stroke(segment(x1, y1, x2, y2))
+			out := s.stroke(typeset.LineOps(x1, y1, x2, y2))
 			if s.startArrow > 0 {
 				out = appendFrag(out, arrowhead(x1, y1, x2, y2, s.startArrow, s.line.Color))
 			}
@@ -598,26 +571,26 @@ func (r *reader) geometryArt(el *odf.Element, paint *shape.Paint, hatch hatchArt
 			paint = nil
 		}
 	}
-	m := translation(x, y)
+	m := typeset.Translate(x, y)
 	if tr := el.A(odf.NSDraw, "transform"); tr != "" {
-		t, ok := parseTransform(tr)
+		t, ok := odf.ParseTransform(tr)
 		if !ok {
 			r.warn("transform", warn.ContentUnsupported, warn.Approximated, "a draw:transform that does not parse is not applied")
 		} else {
-			m = mul(t, m)
+			m = m.Then(t)
 		}
 	}
-	m = mul(translation(dx, dy), m)
+	m = m.Then(typeset.Translate(dx, dy))
 	if g != nil && g.MirrorH != g.MirrorV && (math.Abs(m.B) > turnEpsilon || math.Abs(m.C) > turnEpsilon) {
 		// LibreOffice mirrors a turned custom shape about the page's axis
 		// through its centre, after the turn: the geometry's own mirror,
 		// undone, then mirrored on the page.
-		cx, cy := apply(m, w/2, h/2)
+		cx, cy := m.ApplyXY(w/2, h/2)
 		local, page := typeset.Matrix{A: -1, D: 1, E: w}, typeset.Matrix{A: -1, D: 1, E: 2 * cx}
 		if g.MirrorV {
 			local, page = typeset.Matrix{A: 1, D: -1, F: h}, typeset.Matrix{A: 1, D: -1, F: 2 * cy}
 		}
-		m = mul(page, mul(m, local))
+		m = local.Then(m).Then(page)
 	}
 	pts := outlinePoints(g, m, w, h)
 	pad := 0.0
@@ -676,16 +649,8 @@ func outlinePoints(g *shape.Geometry, m typeset.Matrix, w, h float64) [][2]float
 	if g != nil {
 		for _, path := range shape.Paths(g, typeset.Rect{Width: w, Height: h}) {
 			for _, op := range path.Ops {
-				n := 0
-				switch op.Kind {
-				case typeset.MoveTo, typeset.LineTo:
-					n = 1
-				case typeset.CurveTo:
-					n = 3
-				case typeset.ClosePath:
-				}
-				for _, p := range op.P[:n] {
-					px, py := apply(m, p.X, p.Y)
+				for _, p := range op.P[:op.Kind.Points()] {
+					px, py := m.ApplyXY(p.X, p.Y)
 					pts = append(pts, [2]float64{px, py})
 				}
 			}
@@ -693,7 +658,7 @@ func outlinePoints(g *shape.Geometry, m typeset.Matrix, w, h float64) [][2]float
 	}
 	if len(pts) == 0 {
 		for _, c := range [][2]float64{{0, 0}, {w, 0}, {0, h}, {w, h}} {
-			px, py := apply(m, c[0], c[1])
+			px, py := m.ApplyXY(c[0], c[1])
 			pts = append(pts, [2]float64{px, py})
 		}
 	}
@@ -758,39 +723,30 @@ func (ts *tableState) colHidden(c int) bool {
 // drawn under the draw:transform tr (ODF 1.3, Part 3, 19.228) from the
 // corner of its anchor cell at, or the sheet's origin when at is nil.
 func (r *reader) transformedPicture(ts *tableState, el *odf.Element, at *sheet.Anchor, pic *layout.Picture, tr string, w, h float64) {
-	m, ok := parseTransform(tr)
+	m, ok := odf.ParseTransform(tr)
 	if !ok {
 		r.warn("transform", warn.ContentUnsupported, warn.Approximated, "a draw:transform that does not parse is not applied")
 		m = typeset.Identity
 	}
 	x, _ := odf.Length(el.A(odf.NSSVG, "x"))
 	y, _ := odf.Length(el.A(odf.NSSVG, "y"))
-	m = mul(m, translation(x, y))
+	m = typeset.Translate(x, y).Then(m)
 	if at != nil {
-		m = mul(translation(ts.colLeft(at.Column), ts.rowY), m)
+		m = m.Then(typeset.Translate(ts.colLeft(at.Column), ts.rowY))
 	}
 	pts := make([][2]float64, 0, 4)
 	for _, c := range [][2]float64{{0, 0}, {w, 0}, {0, h}, {w, h}} {
-		px, py := apply(m, c[0], c[1])
+		px, py := m.ApplyXY(c[0], c[1])
 		pts = append(pts, [2]float64{px, py})
-	}
-	local := func(ctx context.Context, box typeset.Rect) []typeset.Fragment {
-		switch {
-		case pic.Vector != nil:
-			return pic.Vector(ctx, box)
-		case pic.Source != nil:
-			return []typeset.Fragment{&typeset.Image{Rect: box, Source: pic.Source}}
-		}
-		return nil
 	}
 	lin := m
 	lin.E, lin.F = 0, 0
 	r.place(ts, el, at, shapeArt{
 		bounds: bounds(pts, 0),
 		draw: func(ctx context.Context) []typeset.Fragment {
-			return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: local(ctx, typeset.Rect{Width: w, Height: h})}}
+			return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: pic.Paint(ctx, typeset.Rect{Width: w, Height: h})}}
 		},
-		logic:   &logicBox{x: m.E, y: m.F, w: w, h: h, lin: lin, local: local},
+		logic:   &logicBox{x: m.E, y: m.F, w: w, h: h, lin: lin, local: pic.Paint},
 		picture: true,
 	})
 }

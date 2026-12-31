@@ -87,7 +87,7 @@ func (e *engine) pushedAt(b *box, y float64) (float64, bool) {
 				at = l.y
 			}
 		}
-		if depth >= maxEdgeLineDepth {
+		if depth >= maxTreeDepth {
 			return
 		}
 		for _, k := range c.kids {
@@ -132,7 +132,7 @@ func shiftBefore(b *box, cut, dy float64, depth int) {
 			case k.inline:
 			case k.y+k.borderH() <= cut+eps:
 				k.shift(0, dy)
-			case k.y < cut && depth < maxEdgeLineDepth:
+			case k.y < cut && depth < maxTreeDepth:
 				k.y, k.sy, k.anchorY = k.y+dy, k.sy+dy, k.anchorY+dy
 				k.h -= dy
 				shiftBefore(k, cut, dy, depth+1)
@@ -172,8 +172,7 @@ func (c *bfc) shiftFloats(y, dy float64) {
 	}
 	for i := range c.floats {
 		if f := &c.floats[i]; !f.initial && f.y0 >= y-eps {
-			f.y0 += dy
-			f.y1 += dy
+			c.shiftFloat(i, dy)
 		}
 	}
 }
@@ -186,8 +185,7 @@ func (c *bfc) shiftFloatsBefore(y, dy float64) {
 	}
 	for i := range c.floats {
 		if f := &c.floats[i]; !f.initial && f.y0 < y-eps {
-			f.y0 += dy
-			f.y1 += dy
+			c.shiftFloat(i, dy)
 		}
 	}
 }
@@ -209,7 +207,7 @@ func edgeLineAt(b *box, last bool, depth int) (*lineBox, *box) {
 		}
 		return b.lines[0], b
 	}
-	if depth >= maxEdgeLineDepth {
+	if depth >= maxTreeDepth {
 		return nil, nil
 	}
 	side := css.Top
@@ -264,11 +262,6 @@ func holdsNoInline(k *box) bool {
 	}
 	return true
 }
-
-// maxEdgeLineDepth caps the nested blocks edgeLine descends. Anti-DoS
-// guard, not spec-mandated: the box tree's depth is capped higher; a
-// first line some hundred blocks down is left untrimmed.
-const maxEdgeLineDepth = 256
 
 // trimEdges returns the distances from the baseline up to the over metric
 // and down to the under metric of text-box-edge for the first available

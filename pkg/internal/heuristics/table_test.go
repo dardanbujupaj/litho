@@ -1,8 +1,11 @@
 package heuristics
 
 import (
+	"errors"
+	"runtime"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -40,7 +43,7 @@ func TestDetectTables_LineBased(t *testing.T) {
 		makeElement("D", 230, 670, 10),
 	}
 
-	tables, err := DetectTables(elements, lines)
+	tables, err := DetectTables(elements, lines, 100)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -79,7 +82,7 @@ func TestDetectTables_SpatialClustering(t *testing.T) {
 		makeElement("200", 250, 660, 12),
 	}
 
-	tables, err := DetectTables(elements, nil)
+	tables, err := DetectTables(elements, nil, 100)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -110,7 +113,7 @@ func TestDetectTables_NoTable(t *testing.T) {
 		makeElement("world", 90, 700, 12),
 	}
 
-	tables, err := DetectTables(elements, nil)
+	tables, err := DetectTables(elements, nil, 100)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -124,7 +127,7 @@ func TestDetectTables_TooFewElements(t *testing.T) {
 		makeElement("A", 50, 700, 12),
 	}
 
-	tables, err := DetectTables(elements, nil)
+	tables, err := DetectTables(elements, nil, 100)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -141,12 +144,42 @@ func TestDetectTables_HiddenElementsFiltered(t *testing.T) {
 		{Text: "D", X: 250, Y: 680, FontSize: 12, Hidden: true},
 	}
 
-	tables, err := DetectTables(elements, nil)
+	tables, err := DetectTables(elements, nil, 100)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if tables != nil {
 		t.Errorf("expected nil when all elements hidden, got %v", tables)
+	}
+}
+
+// TestDetectTables_StackedGlyphs pins that a cell many glyphs share holds them
+// all, in content order, at a cost that follows their number.
+func TestDetectTables_StackedGlyphs(t *testing.T) {
+	lines := []models.Line{
+		{X1: 0, Y1: 0, X2: 300, Y2: 0},
+		{X1: 0, Y1: 300, X2: 300, Y2: 300},
+		{X1: 0, Y1: 0, X2: 0, Y2: 300},
+		{X1: 300, Y1: 0, X2: 300, Y2: 300},
+	}
+	const glyphs = 20000
+	elements := make([]models.TextElement, glyphs)
+	for i := range elements {
+		elements[i] = makeElement(string(rune('a'+i%3)), 9, 9, 9)
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	tables, err := DetectTables(elements, lines, 100)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(tables) != 1 {
+		t.Fatalf("got %d tables, %v", len(tables), err)
+	}
+	if cell := tables[0].Rows[0][0]; len(cell) != 2*glyphs-1 || cell[:9] != "a b c a b" {
+		t.Errorf("the cell holds %d bytes, want %d", len(cell), 2*glyphs-1)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > glyphs*1024 {
+		t.Errorf("%d glyphs took %d bytes", glyphs, took)
 	}
 }
 
@@ -158,5 +191,27 @@ func assertCell(t *testing.T, tbl models.Table, row, col int, expected string) {
 	}
 	if tbl.Rows[row][col] != expected {
 		t.Errorf("cell [%d][%d]: got %q, want %q", row, col, tbl.Rows[row][col], expected)
+	}
+}
+
+// TestDetectTables_CellsAreBounded pins that a table of more cells than allowed
+// is refused, whether lines or gaps part it, and that one of as many is read.
+func TestDetectTables_CellsAreBounded(t *testing.T) {
+	t.Parallel()
+	elements := []models.TextElement{
+		makeElement("A", 80, 690, 10), makeElement("B", 230, 690, 10),
+		makeElement("C", 80, 670, 10), makeElement("D", 230, 670, 10),
+	}
+	ruled := []models.Line{
+		{X1: 50, Y1: 700, X2: 350, Y2: 700}, {X1: 50, Y1: 680, X2: 350, Y2: 680}, {X1: 50, Y1: 660, X2: 350, Y2: 660},
+		{X1: 50, Y1: 660, X2: 50, Y2: 700}, {X1: 200, Y1: 660, X2: 200, Y2: 700}, {X1: 350, Y1: 660, X2: 350, Y2: 700},
+	}
+	for name, lines := range map[string][]models.Line{"ruled": ruled, "set apart": nil} {
+		if tables, err := DetectTables(elements, lines, 4); err != nil || len(tables) != 1 {
+			t.Errorf("%s, 4 cells allowed: %d tables, %v, want 1", name, len(tables), err)
+		}
+		if tables, err := DetectTables(elements, lines, 3); !errors.Is(err, limits.ErrPageContentTooLarge) || len(tables) != 0 {
+			t.Errorf("%s, 3 cells allowed: %d tables, %v, want ErrPageContentTooLarge", name, len(tables), err)
+		}
 	}
 }

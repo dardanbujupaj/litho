@@ -11,7 +11,7 @@ import (
 )
 
 // RotatePages modifies /Rotate on the specified page dictionaries. An empty
-// pageNums rotates every page, matching [StampText].
+// pageNums rotates every page, matching [EditRun.StampText].
 //
 // Without this, rotating a whole document was a silent no-op: a caller that
 // names no page passes an empty list, the loop below ran zero times, and the

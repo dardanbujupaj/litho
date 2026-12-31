@@ -209,8 +209,9 @@ type Guide struct {
 // ParseFormula parses a DrawingML guide formula (ECMA-376 Part 1,
 // 20.1.9.11 gd fmla: an operator name and its operands, space separated).
 // resolve returns the operand a name stands for; a literal operand is a
-// finite decimal number, as [Operand] reads it. A missing operand is 0. It reports false for an unknown
-// operator; the guide is then "val 0".
+// finite decimal number, as [Operand] reads it. A missing operand is 0.
+// It reports false for an empty formula or an unknown operator; the guide
+// is then "val 0".
 func ParseFormula(fmla string, resolve func(name string) Arg) (Op, [3]Arg, bool) {
 	var args [3]Arg
 	f := strings.Fields(fmla)
@@ -243,7 +244,7 @@ func Operand(s string, resolve func(name string) Arg) Arg {
 // parseNumber reads a decimal number, with an optional sign, fraction and
 // exponent, refusing what is not finite.
 func parseNumber(s string) (float64, bool) {
-	if s == "" || len(s) > maxNumberLen {
+	if s == "" {
 		return 0, false
 	}
 	digits := false
@@ -266,11 +267,6 @@ func parseNumber(s string) (float64, bool) {
 	}
 	return v, true
 }
-
-// maxNumberLen caps the length of a numeric literal. Anti-DoS guard, not
-// spec-mandated: no real coordinate needs more than a few dozen
-// characters.
-const maxNumberLen = 64
 
 // angle60k turns 60,000ths of a degree into radians (ECMA-376 Part 1,
 // 20.1.10.3 ST_Angle).

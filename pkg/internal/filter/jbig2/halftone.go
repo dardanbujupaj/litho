@@ -8,25 +8,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxPatterns bounds the patterns one pattern dictionary may define. It is an
-// anti-DoS guard, not spec-mandated: GRAYMAX is a 32-bit field, and a
-// dictionary of zero-height patterns would otherwise demand billions of them
-// at no pixel cost. 2^16 allows a full 16-bit gray scale.
-//
-// # Corpus evidence
-//
-//   - All corpora: the largest of the 21 pattern dictionaries holds 625
-//     patterns (10-bit gray-scale values).
-const maxPatterns = 1 << 16
-
-// maxGrayBits bounds GSBPP, the bits per gray-scale value. It follows from
-// maxPatterns: a halftone needs no more bits than it takes to index the
-// patterns of its dictionary.
-const maxGrayBits = 16
-
-// grayValueSize is the bytes of one value of a gray-scale image: 16 bits, as
-// many as the index of a pattern takes ([maxGrayBits]).
-const grayValueSize = 2
+// grayValueSize is the bytes of one value of a gray-scale image: 32 bits, as
+// many as GRAYMAX, the last index of a pattern dictionary (ITU-T T.88, 7.4.4.1).
+const grayValueSize = 4
 
 // cellsPerCancelCheck is how many grid cells a halftone loop walks between
 // checks of its context. It counts cells, not rows, because one row may hold
@@ -52,9 +36,6 @@ func decodePatternDict(ctx context.Context, seg segment, b *budget) (*patternDic
 	mmr := flags&1 != 0
 	template := int(flags>>1) & 3
 	count := grayMax + 1
-	if count > maxPatterns {
-		return nil, fmt.Errorf("%w: pattern dictionary of %d patterns exceeds %d", ErrLimit, count, maxPatterns)
-	}
 	// All the patterns side by side in one collective bitmap.
 	total := count * width
 	if err := b.charge(total, height); err != nil {
@@ -164,7 +145,7 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 	// The grid holds a gray-scale value a cell, not a bit, so it is held to
 	// a cell per byte of the bitmap cap rather than to a bitmap's bytes.
 	if limit := b.byteCap(); areaExceeds(h.gridW, h.gridH, limit) {
-		return nil, regionInfo{}, fmt.Errorf("%w: halftone grid of %dx%d cells exceeds %d", ErrLimit, h.gridW, h.gridH, limit)
+		return nil, regionInfo{}, fmt.Errorf("%w: halftone grid of %dx%d cells exceeds %d", ErrTooLarge, h.gridW, h.gridH, limit)
 	}
 	// A grid of no cells draws nothing, however far its other side reaches.
 	// The budget charges it no unit, so it is not walked.
@@ -204,7 +185,7 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 		}
 	}
 
-	bits := symbolCodeLen(len(dict.patterns))
+	bits := symbolCodeLen(int64(len(dict.patterns)))
 	gray, err := decodeGrayScale(ctx, grayParams{
 		width: intconv.Clamp(h.gridW), height: intconv.Clamp(h.gridH), bits: bits,
 		mmr: h.mmr, template: h.template, skip: skip,
@@ -222,8 +203,8 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 					return nil, regionInfo{}, err
 				}
 			}
-			v := int(gray[i])
-			if v >= len(dict.patterns) {
+			v := gray[i]
+			if int64(v) >= int64(len(dict.patterns)) {
 				return nil, regionInfo{}, fmt.Errorf("%w: gray-scale value %d of %d patterns", ErrMalformed, v, len(dict.patterns))
 			}
 			x, y := cell(ng, mg)
@@ -242,10 +223,11 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 // ITU-T T.88 Table C.1.
 type grayParams struct {
 	width, height int
-	bits          int
-	mmr           bool
-	template      int
-	skip          *Bitmap
+	// bits is GSBPP, as many as index the patterns of a dictionary: 32 at most.
+	bits     int
+	mmr      bool
+	template int
+	skip     *Bitmap
 }
 
 // decodeGrayScale decodes a gray-scale image, ITU-T T.88 C.5: its bitplanes,
@@ -256,13 +238,10 @@ type grayParams struct {
 // same generic statistics. With MMR each plane is its own block ending in
 // EOFB (6.2.6: the byte count is not known here), though one without it
 // decodes too, and the next starts on the following byte.
-func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) ([]uint16, error) {
-	if p.bits < 0 || p.bits > maxGrayBits {
-		return nil, fmt.Errorf("%w: %d bits per gray-scale value", ErrLimit, p.bits)
-	}
+func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) ([]uint32, error) {
 	// A dictionary of one pattern needs zero bits: every value is 0 and no
 	// plane is coded (6.6.5 step 3, HBPP = log2 of 1).
-	values := make([]uint16, p.width*p.height) // fits int: gridW*gridH <= byteCap, checked by areaExceeds in decodeHalftone
+	values := make([]uint32, p.width*p.height) // fits int: gridW*gridH <= byteCap, checked by areaExceeds in decodeHalftone
 	if p.bits == 0 {
 		return values, nil
 	}
@@ -310,7 +289,7 @@ func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) 
 				}
 				// Gray decoding: the bit is the plane's, inverted where the
 				// decoded bit above, already in v, is set.
-				bit := uint16(line[x>>3]>>(7-uint(x&7))) & 1 // fits uint: below 8
+				bit := uint32(line[x>>3]>>(7-uint(x&7))) & 1 // fits uint: below 8
 				row[x] = v | (bit^v>>(j+1)&1)<<j
 			}
 		}

@@ -1,9 +1,11 @@
 package numfmt
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -91,13 +93,22 @@ func (r Result) Measured() string {
 	return b.String()
 }
 
-// writeLit writes the literal t, recording a "_x" blank under Excel's
-// rules.
-func (r *Result) writeLit(b *strings.Builder, t token, excel bool) {
-	if excel && t.blank != 0 {
-		r.Blanks = append(r.Blanks, Blank{Start: b.Len(), End: b.Len() + len(t.text), Of: t.blank})
+// appendLit appends the literal t.
+func (s *section) appendLit(b []byte, r *Result, t token) []byte {
+	s.addBlank(r, t, len(b))
+	return append(b, t.text...)
+}
+
+// addBlank records the literal t, written at the byte at, when it is a "_x"
+// blank under Excel's rules.
+func (s *section) addBlank(r *Result, t token, at int) {
+	if !s.excel || t.blank == 0 {
+		return
 	}
-	b.WriteString(t.text)
+	if r.Blanks == nil {
+		r.Blanks = make([]Blank, 0, s.blankCount)
+	}
+	r.Blanks = append(r.Blanks, Blank{Start: at, End: at + len(t.text), Of: t.blank})
 }
 
 // Format is a parsed number format code. A Format is immutable and safe
@@ -121,7 +132,7 @@ type Format struct {
 }
 
 // General is the General format.
-var General = &Format{sections: []*section{{kind: secGeneral, toks: []token{{kind: tGeneral}}}}, standard: true}
+var General = (&Format{sections: []*section{{kind: secGeneral, toks: []token{{kind: tGeneral}}}}, standard: true}).prepare()
 
 // Parse reads a format code. "" and "General" (in any case) give
 // [General]. It returns [ErrSyntax] for a code Calc refuses.
@@ -154,7 +165,34 @@ func Parse(code string) (*Format, error) {
 		f.sections[0].toks = []token{{kind: tGeneral}}
 		f.standard = f.sections[0].color == nil && !f.sections[0].explicitCond
 	}
-	return f, nil
+	return f.prepare(), nil
+}
+
+// prepare reads once what the tokens of each section decide of every value,
+// and returns f. It ends each function that sets the tokens of a section or
+// the application it follows, before f is shared.
+func (f *Format) prepare() *Format {
+	for _, s := range f.sections {
+		s.blankCount, s.percents = 0, 0
+		for _, t := range s.toks {
+			if t.blank != 0 {
+				s.blankCount++
+			}
+			if t.kind == tPercent {
+				s.percents++
+			}
+		}
+		switch s.kind {
+		case secNumber:
+			s.num = s.analyse()
+		case secFraction:
+			s.frac = s.analyseFraction()
+		case secDate:
+			s.when = s.analyseDate()
+		case secLiteral, secGeneral, secText:
+		}
+	}
+	return f
 }
 
 // Excel returns f showing values as Excel shows them where Excel and Calc
@@ -174,6 +212,9 @@ func Parse(code string) (*Format, error) {
 //   - poi/xlsx: spreadsheet/FormatConditionTests.xlsx and
 //     DateFormatTests.xlsx, saved by Excel, hold 11 for 11 in [<10]#" Wow",
 //     -11 for -11 in [=-10]#" Wow", and 02:35:27 P for HH:MM:SS A/P.
+//   - litho/xlsx numfmt_custom: Excel prints 1234.5, -1234.5 and 0 in
+//     [Red][<=100];[Blue][>100] as 1234.5, -1234.5 and 0, and nothing for
+//     0 in 0;-0;;@.
 func (f *Format) Excel() *Format {
 	if f == nil || f.excel {
 		return f
@@ -188,21 +229,11 @@ func (f *Format) Excel() *Format {
 			if c.system == sysTime {
 				code = excelSystemLongTime
 			}
-			if ns, err := scanSection(code); err == nil {
-				ns.color, ns.op, ns.limit, ns.explicitCond = c.color, c.op, c.limit, c.explicitCond
-				ns.system = c.system
-				c = *ns
-			}
+			c = *s.systemSection(code)
 		}
 		if !c.empty && len(c.toks) == 0 {
 			// A section of a colour or a condition alone shows the number
 			// as General. One the code left blank shows nothing.
-			//
-			// # Corpus evidence
-			//
-			//   - litho/xlsx numfmt_custom: Excel prints 1234.5, -1234.5
-			//     and 0 in [Red][<=100];[Blue][>100] as 1234.5, -1234.5
-			//     and 0, and nothing for 0 in 0;-0;;@.
 			c.kind = secGeneral
 			c.toks = []token{{kind: tGeneral}}
 		}
@@ -213,7 +244,7 @@ func (f *Format) Excel() *Format {
 		// A number the one condition refuses shows as General.
 		g.sections = slices.Insert(g.sections, 1, &section{kind: secGeneral, toks: []token{{kind: tGeneral}}, excel: true, implied: true})
 	}
-	return &g
+	return g.prepare()
 }
 
 // The system date and time formats Excel for the web prints a section
@@ -402,6 +433,18 @@ func systemFormat(p string) (string, byte) {
 	return p, 0
 }
 
+// systemSection returns s, a section of a system format, showing its values
+// by code in its place; s itself for a code numfmt does not read, "" for one.
+func (s *section) systemSection(code string) *section {
+	ns, err := scanSection(code)
+	if code == "" || err != nil {
+		return s
+	}
+	ns.color, ns.op, ns.limit, ns.explicitCond = s.color, s.op, s.limit, s.explicitCond
+	ns.system, ns.excel, ns.signed = s.system, s.excel, s.signed
+	return ns
+}
+
 // The system formats a section can stand for.
 const (
 	sysDate = 'D'
@@ -502,10 +545,48 @@ func (f *Format) Apply(v Value) Result {
 	return r
 }
 
+// TextBytes returns how many bytes [Format.Apply] makes for the text t, 0
+// when it gives t itself: a code can write a long text a thousand times, which
+// the caller's budget is to hold first.
+func (f *Format) TextBytes(t string) int64 {
+	s := f.textSection()
+	if s == nil || s.asWritten() {
+		return 0
+	}
+	return s.textBytes(t)
+}
+
+// asWritten reports a text section that shows a text as it is.
+func (s *section) asWritten() bool {
+	return len(s.toks) == 1 && (s.toks[0].kind == tAt || s.toks[0].kind == tGeneral)
+}
+
+// textBytes returns the most bytes the section writes for the text t: a code
+// has at most [maxCodeBytes] tokens.
+func (s *section) textBytes(t string) int64 {
+	n := int64(0)
+	for _, tk := range s.toks {
+		if tk.kind == tAt || tk.kind == tGeneral {
+			n += int64(len(t))
+		} else {
+			n += int64(len(tk.text)) + 1
+		}
+	}
+	return n
+}
+
 // text formats the text t by the text section s.
 func (s *section) text(t string) Result {
-	var b strings.Builder
 	r := Result{}
+	if s.color != nil {
+		r.Color, r.HasColor = *s.color, true
+	}
+	if s.asWritten() {
+		r.Text = t
+		return r
+	}
+	var b strings.Builder
+	b.Grow(int(min(s.textBytes(t), math.MaxInt32))) // fits int: at most MaxInt32
 	for _, tk := range s.toks {
 		switch tk.kind {
 		case tAt, tGeneral:
@@ -513,16 +594,14 @@ func (s *section) text(t string) Result {
 		case tFill:
 			r.setFill(tk, b.Len())
 		case tLit:
-			r.writeLit(&b, tk, s.excel)
+			s.addBlank(&r, tk, b.Len())
+			b.WriteString(tk.text)
 		case tPercent:
 			b.WriteByte('%')
 		case tDigit, tDot, tComma, tExp, tSlash, tDate, tAMPM, tAP, tSecFrac:
 		}
 	}
 	r.Text = b.String()
-	if s.color != nil {
-		r.Color, r.HasColor = *s.color, true
-	}
 	return r
 }
 
@@ -538,6 +617,16 @@ func (r *Result) setFill(tk token, at int) {
 
 // number formats the number x by s; first reports the first section, the
 // only one that writes a negative number's sign (ImpGetNumberOutput).
+//
+// # Corpus evidence
+//
+//   - litho/xlsx numfmt_custom: Excel prints 1234.5, -1234.5 and 0 in
+//     "@*." and in "Value: "@ as 1234.5, -1234.5 and 0, at the cell's left,
+//     and the text "text" as "text...." and "Value: text".
+//   - litho/xlsx numfmt_custom: Excel prints -1234.5 in
+//     [<0.5]"low";[>100]"high";0.00 as -low.
+//   - probe, ods: LibreOffice prints 1234.5 in the text styles "Value: "@
+//     and @ with a fill of "." as 1234.5 at the cell's left.
 func (s *section) number(x float64, first bool) Result {
 	if s.empty {
 		return Result{Numeric: true}
@@ -555,16 +644,6 @@ func (s *section) number(x float64, first bool) Result {
 		// A number in a text section shows in the standard format, with
 		// the decimal separator of the section's locale, without the
 		// section's literals and fill.
-		//
-		// # Corpus evidence
-		//
-		//   - litho/xlsx numfmt_custom: Excel prints 1234.5, -1234.5 and 0
-		//     in "@*." and in "Value: "@ as 1234.5, -1234.5 and 0, at the
-		//     cell's left, and the text "text" as "text...." and
-		//     "Value: text".
-		//   - probe, ods: LibreOffice prints 1234.5 in the text styles
-		//     "Value: "@ and @ with a fill of "." as 1234.5 at the cell's
-		//     left.
 		g := generalString(x)
 		if s.loc != nil {
 			g = strings.Replace(g, ".", s.loc.decimal, 1)
@@ -576,11 +655,6 @@ func (s *section) number(x float64, first bool) Result {
 	if s.excel && first && x < 0 {
 		// Excel writes the sign of a negative number the first section
 		// shows before its literals.
-		//
-		// # Corpus evidence
-		//
-		//   - litho/xlsx numfmt_custom: Excel prints -1234.5 in
-		//     [<0.5]"low";[>100]"high";0.00 as -low.
 		r.Text = "-" + r.Text
 		r.FillAt += len("-")
 	}
@@ -601,28 +675,54 @@ func (s *section) general(x float64, first bool) Result {
 	if neg {
 		x = -x
 	}
-	percents := 0
-	for _, t := range s.toks {
-		if t.kind == tPercent && percents < maxPercentSigns {
-			x *= 100
-			percents++
-		}
+	x, shift := scaled(x, s.percents, 0)
+	var buf [maxNumberBytes]byte
+	g := buf[:0]
+	if neg && first {
+		g = append(g, '-')
 	}
-	var g string
+	start := len(g)
 	if s.excel {
-		g = s.dbnumGeneral(excelNarrow(x, excelGeneralChars))
+		g = appendNarrow(g, x, excelGeneralChars)
 	} else {
-		g = generalString(x)
+		g = appendGeneral(g, x)
+	}
+	if shift != 0 {
+		g = append(g[:start], raiseExponent(string(g[start:]), shift)...)
+	}
+	if s.excel && s.dbnum != 0 {
+		g = append(g[:start], s.dbnumGeneral(string(g[start:]))...)
 	}
 	if s.loc != nil {
-		g = strings.Replace(g, ".", s.loc.decimal, 1)
+		g = s.loc.localPoint(g)
 	}
-	if neg && first {
-		g = "-" + g
-	}
-	r := s.text(g)
+	r := s.text(string(g))
 	r.Numeric = true
 	return r
+}
+
+// localPoint returns the number g with the locale's decimal separator for its
+// ".".
+func (d *localeData) localPoint(g []byte) []byte {
+	i := bytes.IndexByte(g, '.')
+	if i < 0 {
+		return g
+	}
+	if len(d.decimal) == 1 {
+		g[i] = d.decimal[0]
+		return g
+	}
+	return slices.Replace(g, i, i+1, []byte(d.decimal)...)
+}
+
+// raiseExponent returns g, a positive number in scientific notation when
+// shift is not 0, times 10^shift.
+func raiseExponent(g string, shift int) string {
+	mant, exp, ok := strings.Cut(g, "E+")
+	if shift == 0 || !ok {
+		return g
+	}
+	return mant + "E+" + strconv.Itoa(decimalInt(exp)+shift)
 }
 
 // generalString returns x in Calc's standard format at unlimited
@@ -630,8 +730,14 @@ func (s *section) general(x float64, first bool) Result {
 // branch): fixed point for magnitudes in [1e-4, 1e15), scientific beyond,
 // at most 15 significant digits, an integer below 2^53 whole.
 func generalString(x float64) string {
+	var buf [maxNumberBytes]byte
+	return string(appendGeneral(buf[:0], x))
+}
+
+// appendGeneral appends [generalString] of x.
+func appendGeneral(b []byte, x float64) []byte {
 	if x == 0 {
-		return "0"
+		return append(b, '0')
 	}
 	if x > -1 && x < 1 {
 		fix := x < -expLowerBound || expLowerBound < x
@@ -644,11 +750,11 @@ func generalString(x float64) string {
 			}
 		}
 		if fix {
-			return formatFloat(x, fmtF, maxDecimals, true)
+			return appendFloat(b, x, 0, fmtF, maxDecimals, true)
 		}
-		return formatFloat(x, fmtE2, maxDecimals, true)
+		return appendFloat(b, x, 0, fmtE2, maxDecimals, true)
 	}
-	return formatFloat(x, fmtAuto, maxDecimals, true)
+	return appendFloat(b, x, 0, fmtAuto, maxDecimals, true)
 }
 
 // expLowerBound is the magnitude below which Calc prefers scientific
@@ -668,7 +774,11 @@ func roundTo(x float64, dec int) float64 {
 	if math.IsInf(p, 0) || p == 0 {
 		return x
 	}
-	return math.Copysign(math.Floor(float64(math.Abs(x)*p)+0.5)/p, x)
+	y := float64(math.Abs(x) * p)
+	if math.IsInf(y, 0) {
+		return x
+	}
+	return math.Copysign(math.Floor(y+0.5)/p, x)
 }
 
 // approxEqual reports a and b equal to about 15 significant digits

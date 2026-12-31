@@ -102,14 +102,15 @@ func (c formCopies) write(
 	}
 	// The merged view the machine resolved the page's names against, read
 	// as staged, as it read it.
-	pageXObjects, err := resolveDictAllocFirst(ctx, alloc, doc, page.Resources["XObject"])
+	resources := page.MergedResources(ctx, doc)
+	pageXObjects, err := resolveDictAllocFirst(ctx, alloc, doc, resources["XObject"])
 	if err != nil || pageXObjects == nil {
 		return nil, 0, fmt.Errorf("%w: the page's XObject resources do not resolve", ErrImageShared)
 	}
 	budget := maxFormCopiesPerPage
 	out := make([]privateCopy, 0, len(c))
 	for _, op := range slices.Sorted(maps.Keys(c)) {
-		objNum, err := copyFormForPlacement(ctx, alloc, doc, pageXObjects, page.Resources, ops, op, c[op], 1, &budget)
+		objNum, err := copyFormForPlacement(ctx, alloc, doc, pageXObjects, resources, ops, op, c[op], 1, &budget)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -164,10 +165,10 @@ func copyFormForPlacement(
 	if !ok {
 		return 0, fmt.Errorf("%w: XObject %q is no form", ErrImageShared, string(name))
 	}
-	if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype != "Form" {
+	if nameAllocFirst(ctx, alloc, doc, stream.Dict["Subtype"]) != "Form" {
 		return 0, fmt.Errorf("%w: XObject %q is no form", ErrImageShared, string(name))
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	data, err := doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return 0, fmt.Errorf("%w: decoding form %q: %w", ErrImageShared, string(name), err)
 	}

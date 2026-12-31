@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // matchEmbeddedSubtype matches the embedded-file violations fixable at the
@@ -84,9 +85,9 @@ func fixEmbeddedSubtype(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 
 	count := 0
 	if namesDict := liveDictValue(ctx, alloc, doc, catalogDict["Names"]); namesDict != nil {
-		if efDict := liveDictValue(ctx, alloc, doc, namesDict["EmbeddedFiles"]); efDict != nil {
-			walkEmbeddedFileTree(ctx, alloc, doc, efDict, &count, make(map[int]bool), 0)
-		}
+		walkLiveNameTree(ctx, alloc, doc, namesDict["EmbeddedFiles"], func(value ast.PdfObject) {
+			patchFileSpec(ctx, alloc, doc, value, &count)
+		})
 	}
 	for objNum, entry := range sweptObjects(ctx, doc) {
 		if err := ctx.Err(); err != nil {
@@ -104,7 +105,7 @@ func fixEmbeddedSubtype(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 		}
 		patchEmbeddedFileTypes(ctx, alloc, doc, spec, &count)
 	}
-	if err := rewriteInlineFileSpecs(ctx, alloc, doc, func(_ int, _ string, spec ast.PdfDict) (ast.PdfObject, bool) {
+	if err := rewriteInlineFileSpecs(ctx, alloc, doc, func(_ int, _ *treewalk.Path, spec ast.PdfDict) (ast.PdfObject, bool) {
 		patchEmbeddedFileTypes(ctx, alloc, doc, spec, &count)
 		return nil, false
 	}); err != nil {
@@ -116,42 +117,30 @@ func fixEmbeddedSubtype(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 	return []string{fmt.Sprintf("normalised /Subtype on %d embedded file(s)", count)}, nil
 }
 
-// maxNameTreeWalkDepth caps name-tree recursion in remediation fixers. Anti-DoS
-// guard, not spec-mandated: name trees in real documents rarely exceed a
-// handful of levels. It mirrors the compliance and core name-tree depth caps
-// (64).
-const maxNameTreeWalkDepth = 64
-
-// walkEmbeddedFileTree recurses through an EmbeddedFiles name tree, patching
-// every filespec's /EF stream entries. seen visits each node once and depth is
-// capped: a name tree is a strict tree, so a /Kids tree whose every node lists
-// the same child twice would otherwise fan out 2^depth (a denial of service).
-func walkEmbeddedFileTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, node ast.PdfDict, count *int, seen map[int]bool, depth int) {
-	if ctx.Err() != nil || depth > maxNameTreeWalkDepth {
-		return
-	}
-	names := liveArray(ctx, alloc, doc, node["Names"])
-	for i := 1; i < len(names); i += 2 {
-		patchFileSpec(ctx, alloc, doc, names[i], count)
-	}
-	// A /Kids array written as an object of its own is walked once, as a node
-	// is: its direct nodes can each name it again ([document.VisitedBefore]).
-	if document.VisitedBefore(node["Kids"], seen) {
-		return
-	}
-	for _, kid := range liveArray(ctx, alloc, doc, node["Kids"]) {
-		if ref, ok := kid.(ast.PdfIndirectRef); ok {
-			if seen[ref.ObjectNum] {
-				continue
-			}
-			seen[ref.ObjectNum] = true
+// walkLiveNameTree calls visit with each value of the name tree root heads (ISO
+// 32000-1, 7.9.6), reading every node as the fixers ahead left it. Each node,
+// and each /Names or /Kids array written as an object of its own, is read once:
+// direct nodes can each name the same array again.
+func walkLiveNameTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, root ast.PdfObject, visit func(value ast.PdfObject)) {
+	seen := make(map[int]bool)
+	unread := func(node ast.PdfDict, key ast.PdfName) ast.PdfArray {
+		if document.VisitedBefore(node[key], seen) {
+			return nil
 		}
-		child := liveDictValue(ctx, alloc, doc, kid)
-		if child == nil {
-			continue
-		}
-		walkEmbeddedFileTree(ctx, alloc, doc, child, count, seen, depth+1)
+		return liveArray(ctx, alloc, doc, node[key])
 	}
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		if document.VisitedBefore(obj, seen) {
+			return true
+		}
+		node := liveDictValue(ctx, alloc, doc, obj)
+		names := unread(node, "Names")
+		for i := 1; i < len(names); i += 2 {
+			visit(names[i])
+		}
+		s.Push(unread(node, "Kids")...)
+		return true
+	}, root)
 }
 
 // patchFileSpec reaches through a filespec dict's /EF entries to fix

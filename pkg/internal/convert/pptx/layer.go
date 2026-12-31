@@ -18,6 +18,9 @@ type layer struct {
 	tree   *ooxml.Element
 	parent *layer
 	sc     scope
+	// colors is the layer whose color mapping sc takes: the master, or the
+	// layer nearest l that overrides it.
+	colors *layer
 	// phs are the placeholder shapes of the layer's shape tree.
 	phs []*ooxml.Element
 	// title, body and other are a master's text styles (19.3.1.51
@@ -110,7 +113,7 @@ func (r *reader) master(part string) (*layer, error) {
 		return nil, fmt.Errorf("%w: %s is not a master", errNotPresentationPart, warn.Shown(part))
 	}
 	l := newLayer(part, root, nil)
-	l.sc = scope{theme: r.themeOf(part), cmap: readColorMap(root.Child(nsP, "clrMap"), defaultColorMap)}
+	l.sc, l.colors = scope{theme: r.themeOf(part), cmap: readColorMap(root.Child(nsP, "clrMap"), defaultColorMap)}, l
 	if ts := root.Child(nsP, "txStyles"); ts != nil {
 		l.title, l.body, l.other = ts.Child(nsP, "titleStyle"), ts.Child(nsP, "bodyStyle"), ts.Child(nsP, "otherStyle")
 	}
@@ -143,10 +146,22 @@ func (r *reader) layout(part string) (*layer, error) {
 		return nil, err
 	}
 	l := newLayer(part, root, m)
-	l.sc = scope{theme: m.sc.theme, cmap: overrideColorMap(root, m.sc.cmap)}
+	l.inheritColors()
 	r.own(l)
 	r.layers[part] = l
 	return l, nil
+}
+
+// inheritColors gives l, a layout or a slide, the color scope of its parent
+// under its own mapping override: a slide with masterClrMapping takes its
+// layout's mapping, the layout's override when it has one, as Impress applies
+// it.
+func (l *layer) inheritColors() {
+	l.sc = scope{theme: l.parent.sc.theme, cmap: overrideColorMap(l.root, l.parent.sc.cmap)}
+	l.colors = l.parent.colors
+	if l.root.Child(nsP, "clrMapOvr").Child(ooxml.NSA, "overrideClrMapping") != nil {
+		l.colors = l
+	}
 }
 
 // overrideColorMap returns the colour mapping of a slide, layout or notes
@@ -193,7 +208,7 @@ func phOf(el *ooxml.Element) (placeholder, bool) {
 		}
 		if v, ok := ph.Attr("idx"); ok {
 			if n, err := strconv.ParseUint(v, 10, 32); err == nil {
-				p.idx, p.hasIdx = int(n), true // fits int: at most 2^32-1, parsed as 32 bits
+				p.idx, p.hasIdx = int(n), true // fits int: a wrap on 32 bits keeps indexes distinct, and they are only compared for equality
 				p.skip = n == 1<<32-1
 			}
 		}

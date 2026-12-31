@@ -8,6 +8,7 @@ import (
 	"crypto/rc4" //nolint:gosec // Required for PDF standard encryption
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/subtle"
 	"fmt"
 	"maps"
 	"slices"
@@ -701,15 +702,45 @@ func (h *Handler) DecryptFunc(objNum, genNum int) func([]byte) ([]byte, error) {
 
 // StreamDecryptFunc returns a closure that decrypts the data of a stream of
 // a specific object whose dictionary is dict, or nil when that stream is
-// stored in the clear (see [Handler.StreamMethod]). In a document opened
-// without the password its embedded files need, the closure returns
-// [ErrInvalidPassword], never the ciphertext.
-func (h *Handler) StreamDecryptFunc(objNum, genNum int, dict ast.PdfDict) func([]byte) ([]byte, error) {
-	fn := h.decryptFunc(h.StreamMethod(dict), objNum, genNum)
-	if fn != nil && !h.Authenticated && h.openWithoutKey {
-		return func([]byte) ([]byte, error) { return nil, ErrInvalidPassword }
+// stored in the clear (see [Handler.StreamMethod]).
+//
+// The closure takes the stream as it is stored, and n, the length of its data
+// as the parser measured it. The bytes past n are the end-of-line bytes that
+// stand between the data and "endstream", which only the cipher tells from
+// data (see [wholeBlocks]). It overwrites stored.
+//
+// Data that is not whole AES blocks was never enciphered with AES (ISO 32000-1,
+// 7.6.2), and no key decrypts it: the closure returns [ErrUndecryptable], never
+// the ciphertext, so that no copy of the document passes it for the stream's
+// content. A /Type /Metadata stream stored in the clear is read as it is
+// stored (see [inTheClear]). In a document opened without the password its
+// embedded files need, the closure returns [ErrInvalidPassword].
+func (h *Handler) StreamDecryptFunc(objNum, genNum int, dict ast.PdfDict) func(stored []byte, n int) ([]byte, error) {
+	method := h.orDefault(h.StreamMethod(dict))
+	if !enciphers(method) {
+		return nil
 	}
-	return fn
+	if !h.Authenticated && h.openWithoutKey {
+		return func([]byte, int) ([]byte, error) { return nil, ErrInvalidPassword }
+	}
+	metadata, filtered := dict["Type"] == ast.PdfName("Metadata"), dict["Filter"] != nil
+	return func(stored []byte, n int) ([]byte, error) {
+		if n == 0 {
+			return stored[:0], nil
+		}
+		key, isAES := h.cipherKey(method, objNum, genNum)
+		if !isAES {
+			return rc4Decrypt(key, stored[:n])
+		}
+		data := wholeBlocks(stored, n)
+		if metadata && inTheClear(key, data, filtered) {
+			return stored[:n], nil
+		}
+		if len(data)%aes.BlockSize != 0 {
+			return nil, fmt.Errorf("%w: its %d bytes are not a whole number of %d-byte AES blocks", ErrUndecryptable, n, aes.BlockSize)
+		}
+		return aesDecrypt(key, data)
+	}
 }
 
 // AppliesCryptFilter reports whether the handler deciphers a stream whose
@@ -725,6 +756,8 @@ func (h *Handler) AppliesCryptFilter(name ast.PdfName) bool {
 //
 //   - its own Crypt filter, the first of its /Filter (7.4.10), whose /Name
 //     defaults to Identity (Table 14) and otherwise names a /CF entry;
+//   - for a /Type /XRef stream, none: 7.5.8.2 forbids encrypting a
+//     cross-reference stream;
 //   - for a /Type /Metadata stream when /EncryptMetadata is false, none:
 //     Table 20 leaves the metadata stream unencrypted. qpdf reads and writes
 //     every /Type /Metadata stream so, the catalog's and the others alike;
@@ -746,6 +779,8 @@ func (h *Handler) StreamMethod(dict ast.PdfDict) string {
 		return h.orDefault(h.stmMethod)
 	}
 	switch t, _ := dict["Type"].(ast.PdfName); {
+	case t == "XRef":
+		return methodIdentity
 	case t == "Metadata" && h.V >= 4 && !h.encMeta:
 		return methodIdentity
 	case t == "EmbeddedFile":
@@ -819,18 +854,23 @@ func (h *Handler) decryptFunc(method string, objNum, genNum int) func([]byte) ([
 		if len(data) == 0 {
 			return data, nil
 		}
-		key, aes := h.cipherKey(method, objNum, genNum)
-		if aes {
+		key, isAES := h.cipherKey(method, objNum, genNum)
+		if isAES {
 			return aesDecrypt(key, data)
 		}
-		c, err := rc4.NewCipher(key) //nolint:gosec // RC4 required by PDF spec
-		if err != nil {
-			return nil, fmt.Errorf("creating RC4 cipher for decryption: %w", err)
-		}
-		out := make([]byte, len(data))
-		c.XORKeyStream(out, data)
-		return out, nil
+		return rc4Decrypt(key, data)
 	}
+}
+
+// rc4Decrypt returns the plaintext of data, enciphered with RC4 under key.
+func rc4Decrypt(key, data []byte) ([]byte, error) {
+	c, err := rc4.NewCipher(key) //nolint:gosec // RC4 required by PDF spec
+	if err != nil {
+		return nil, fmt.Errorf("creating RC4 cipher for decryption: %w", err)
+	}
+	out := make([]byte, len(data))
+	c.XORKeyStream(out, data)
+	return out, nil
 }
 
 // cipherKey returns the key data of object objNum is enciphered with under
@@ -860,25 +900,9 @@ func (h *Handler) cipherKey(method string, objNum, genNum int) ([]byte, bool) {
 // error. ISO 32000-1, 7.6.2 encrypts with a 16 byte initialisation vector
 // followed by whole cipher blocks, so bytes shorter than one block, or leaving a
 // partial block after the IV, were never produced by the algorithm and no key
-// decrypts them. Leniency: such bytes are returned as they are stored.
-//
-// The relaxation is for producers that write a stream in plaintext inside an
-// encrypted file, such as a /Metadata packet under /EncryptMetadata true:
-// passing the bytes through recovers what the producer meant. Erroring instead
-// would lose the stream outright, since [github.com/gotenberg/litho/pkg/internal/core/parser]
-// turns a decryption error into an unreadable stream.
-//
-// The passthrough serves strings as well as streams: [Handler.DecryptFunc] routes
-// both here for /V 5 and for /V 4 with AESV2 or AESV3.
-//
-// # Corpus evidence
-//
-//   - pdfjs bug1826783.pdf: declares /EncryptMetadata true with AESV2 yet
-//     stores its /Metadata packet as plaintext. Its 1544 bytes leave 8 past
-//     the IV, and passing them through recovers the XMP the producer meant.
-//     veraPDF, which decrypts regardless, reports the resulting bytes as a
-//     malformed XMP packet.
-//   - All corpora, 5044 files: 1 file depends on this passthrough.
+// decrypts them. Leniency: such bytes are returned as they are stored, which
+// recovers a string a producer wrote in the clear inside an encrypted file. A
+// stream never gets here with such data (see [Handler.StreamDecryptFunc]).
 func aesDecrypt(key, data []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -903,4 +927,93 @@ func aesDecrypt(key, data []byte) ([]byte, error) {
 		}
 	}
 	return ciphertext, nil
+}
+
+// wholeBlocks returns the data of an AES stream: the first n bytes of stored
+// when they are whole blocks, and otherwise the whole blocks of stored when only
+// CR and LF bytes follow the last one. Data it finds no whole blocks in comes
+// back as measured.
+//
+// The end-of-line marker before "endstream" is no part of the data (ISO
+// 32000-1, 7.3.8.1), but a stream whose /Length is wrong, missing or an
+// indirect reference is measured up to that keyword, and a producer may count
+// the marker in /Length. A /Length a byte or two short, before data that itself ends in CR or LF, takes the end
+// of the data for the marker instead. AES data is whole blocks (7.6.2), which
+// settles where it ends in both cases, and a ciphertext that ends in CR or LF
+// keeps every byte. Data that is an initialization vector alone, or nothing,
+// reads as empty with the marker as it does without it.
+//
+// The padding has no say: [aesDecrypt] reads a stream whose padding breaks
+// 7.6.2, so the marker must not decide whether it is read.
+//
+// # Corpus evidence
+//
+//   - pdfjs bug1782186.pdf (password Hello): its content stream gives /Length
+//     as a reference to an object that is right, 512 bytes of AES-128 data
+//     followed by CR LF.
+func wholeBlocks(stored []byte, n int) []byte {
+	if n%aes.BlockSize == 0 {
+		return stored[:n]
+	}
+	whole := len(stored) - len(stored)%aes.BlockSize
+	if len(bytes.Trim(stored[whole:], "\r\n")) > 0 {
+		return stored[:n]
+	}
+	return stored[:whole]
+}
+
+// inTheClear reports whether data, a /Type /Metadata stream of a file that says
+// it is enciphered under key, is stored in the clear all the same. filtered says
+// that the stream has a /Filter.
+//
+// Leniency: ISO 32000-1, 7.6.1 enciphers every stream unless /EncryptMetadata
+// is false (Table 20), and a producer may leave the packet in the clear without
+// saying so. Data that ends in the padding 7.6.2 requires of a ciphertext is
+// one. Other data is in the clear when it opens as text, as an XMP packet does
+// in every encoding it may use (ISO 16684-1, 7.3), or as zlib data, a packet
+// under FlateDecode. A ciphertext opens with 16 random bytes, which do not read
+// as text, and a filtered one whose padding breaks 7.6.2 reads as zlib data
+// once in 8192.
+//
+// # Corpus evidence
+//
+//   - pdfjs bug1826783.pdf: declares /EncryptMetadata true with AESV2 yet
+//     stores its /Metadata packet as plaintext, 1544 bytes. veraPDF, which
+//     decrypts regardless, reports a malformed XMP packet.
+//   - All corpora: 1 file stores its packet so.
+func inTheClear(key, data []byte, filtered bool) bool {
+	if len(data)%aes.BlockSize == 0 && endsInPadding(key, data) {
+		return false
+	}
+	head := data[:min(len(data), aes.BlockSize)]
+	if filtered && len(head) > 1 && head[0] == 0x78 && (int(head[0])<<8|int(head[1]))%31 == 0 { // RFC 1950, 2.2
+		return true
+	}
+	for _, mark := range []string{"\xEF\xBB\xBF", "\xFE\xFF", "\xFF\xFE"} {
+		head = bytes.TrimPrefix(head, []byte(mark))
+	}
+	// UTF-16 and UTF-32 write the ASCII characters a packet opens with
+	// between zero bytes.
+	head = bytes.ReplaceAll(head, []byte{0}, nil)
+	text := bytes.IndexFunc(head, func(r rune) bool {
+		return r > '~' || r < ' ' && r != '\t' && r != '\n' && r != '\r'
+	}) < 0
+	return text && len(bytes.TrimSpace(head)) > 0
+}
+
+// endsInPadding reports whether data, whole blocks, is an initialization
+// vector and a ciphertext whose last block deciphers under key to one that
+// ends in PKCS#7 padding.
+func endsInPadding(key, data []byte) bool {
+	block, err := aes.NewCipher(key)
+	if err != nil || len(data) < 2*aes.BlockSize {
+		return false
+	}
+	last := len(data) - aes.BlockSize
+	var plain [aes.BlockSize]byte
+	block.Decrypt(plain[:], data[last:])
+	subtle.XORBytes(plain[:], plain[:], data[last-aes.BlockSize:last])
+	pad := int(plain[aes.BlockSize-1])
+	return pad > 0 && pad <= aes.BlockSize &&
+		bytes.Count(plain[aes.BlockSize-pad:], plain[aes.BlockSize-1:]) == pad
 }

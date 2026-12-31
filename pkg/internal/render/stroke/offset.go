@@ -8,12 +8,10 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
-// maxOutlinePoints caps the points of the outline [Outline] holds, and with it
-// the points of the flattened path and the ends of the dashes, which give the
-// outline as many or more. Anti-DoS guard, not spec-mandated. Four million
-// points (64 MB) exceed by far what a page's densest stroke needs. [NewStream]
-// strokes without holding the outline, and has no such cap.
-const maxOutlinePoints = 1 << 22
+// pointCost is what one point of an outline takes while [Outline] makes it: the
+// point and its step with the slack of growing slices, the dash it belongs to,
+// and the operator the caller turns it into.
+const pointCost = 160
 
 // maxArcSegments caps the chords of a full turn of a round join, cap or dot.
 // Anti-DoS guard, not spec-mandated: a line width huge against the
@@ -37,6 +35,11 @@ func (b *builder) moveTo(p geom.Point) {
 	if b.full() {
 		return
 	}
+	if b.out.Pts == nil {
+		// An outline takes more than four points: room for eight at once is
+		// what appending them one by one reaches in four allocations.
+		b.out.Pts = make([]geom.Point, 0, 8)
+	}
 	b.out.MoveTo(b.m.Apply(p))
 }
 
@@ -50,6 +53,15 @@ func (b *builder) lineTo(p geom.Point) {
 func (b *builder) close() {
 	if !b.over {
 		b.out.Close()
+	}
+}
+
+// reserve makes room for n points the outline is to take at the least, so a
+// long line is not copied as often while the outline grows.
+func (b *builder) reserve(n int) {
+	// Fewer than the eight of [builder.moveTo] are left to it.
+	if n = min(n, b.most-len(b.out.Pts)); n > 8 {
+		b.out.Pts = slices.Grow(b.out.Pts, n)
 	}
 }
 
@@ -69,8 +81,8 @@ type stroker struct {
 	join  Join
 	limit float64
 	tol   float64
-	// dirs, back, backDirs and backSmooth are the memory one open line hands to
-	// the next.
+	// dirs, back, backDirs and backSmooth are the memory one piece hands to the
+	// next.
 	dirs, back, backDirs []geom.Point
 	backSmooth           []bool
 }
@@ -90,7 +102,9 @@ func (s *stroker) piece(pc piece) {
 		s.dot(pc.pts[0], pc.tangent)
 	case pc.closed:
 		s.closed(pc.pts, pc.smooth)
-		s.closed(reversed(nil, pc.pts, true), reversed(nil, pc.smooth, true))
+		s.back = reversed(s.back[:0], pc.pts, true)
+		s.backSmooth = reversed(s.backSmooth[:0], pc.smooth, true)
+		s.closed(s.back, s.backSmooth)
 	default:
 		s.open(pc, s.cap, s.cap)
 	}
@@ -128,6 +142,7 @@ func (s *stroker) dot(p, tangent geom.Point) {
 func (s *stroker) open(pc piece, start, end Cap) {
 	s.dirs = directions(s.dirs[:0], pc.pts, false)
 	dirs := s.dirs
+	s.reserve(4 * len(dirs)) // each side takes two a segment
 	s.moveTo(add(pc.pts[0], scale(left(dirs[0]), s.half)))
 	s.side(pc.pts, dirs, pc.smooth)
 	s.capAt(pc.pts[len(pc.pts)-1], dirs[len(dirs)-1], end)
@@ -144,8 +159,10 @@ func (s *stroker) open(pc piece, start, end Cap) {
 // joining at every vertex, the start included. Called once forward and once
 // on the reversed polyline, it covers both sides.
 func (s *stroker) closed(pts []geom.Point, smooth []bool) {
-	dirs := directions(nil, pts, true)
+	s.dirs = directions(s.dirs[:0], pts, true)
+	dirs := s.dirs
 	m := len(dirs)
+	s.reserve(2 * m)
 	s.moveTo(add(pts[0], scale(left(dirs[0]), s.half)))
 	for i := range m {
 		if s.over {
@@ -234,7 +251,8 @@ func (s *stroker) capAt(p, d geom.Point, style Cap) {
 // arc emits the chords of the arc of radius half around c that starts in the
 // unit direction from and turns by sweep radians, the last point included
 // and the first one not. The chords are inscribed, each within tol of the
-// arc: a chord spanning angle δ deviates from it by r·(1 − cos(δ/2)).
+// arc unless [maxArcSegments] caps their count: a chord spanning angle δ
+// deviates from it by r·(1 − cos(δ/2)).
 func (s *stroker) arc(c, from geom.Point, sweep float64) {
 	n := arcSteps(s.half, s.tol, math.Abs(sweep))
 	for i := 1; i <= n && !s.over; i++ {

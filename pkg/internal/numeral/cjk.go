@@ -1,7 +1,7 @@
-// Package numeral holds the East Asian positional numeral sets the Office
-// converters share: the list and field numbering of Word and PowerPoint
-// (ECMA-376 Part 1, 17.18.59 ST_NumberFormat) and the [DBNum] number
-// formats of Excel.
+// Package numeral holds the numerals the Office converters share: Roman ones,
+// and the East Asian positional sets of the list and field numbering of Word
+// and PowerPoint (ECMA-376 Part 1, 17.18.59 ST_NumberFormat) and of the
+// [DBNum] number formats of Excel.
 package numeral
 
 import (

@@ -219,8 +219,5 @@ func (e *engine) inlineDropCap(f *box, at int, bc *bfc, y float64) {
 		return
 	}
 	f.shift(0, dy)
-	if at >= 0 && at < len(bc.floats) {
-		bc.floats[at].y0 += dy
-		bc.floats[at].y1 += dy
-	}
+	bc.shiftFloat(at, dy)
 }

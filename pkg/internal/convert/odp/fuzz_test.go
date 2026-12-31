@@ -3,6 +3,8 @@ package odp
 import (
 	"context"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/internal/odf"
 )
 
 func FuzzConvert(f *testing.F) {
@@ -35,9 +37,8 @@ func FuzzParseTransform(f *testing.F) {
 	f.Add("matrix (1 0 0 1 1cm 2cm) scale (2)")
 	f.Add("rotate (")
 	f.Fuzz(func(t *testing.T, s string) {
-		m, _, ok := parseTransform(s)
-		if ok {
-			_ = m.place(10, 10)
+		if m, ok := odf.ParseTransform(s); ok {
+			_ = place(m, 10, 10)
 		}
 	})
 }

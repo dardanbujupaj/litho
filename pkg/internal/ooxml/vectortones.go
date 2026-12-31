@@ -13,7 +13,8 @@ import (
 // paths and text, their alpha included, mapped by tone, as the pixels of
 // a raster picture are: a flat colour is mapped as a pixel of that colour
 // would be, and one mapped to alpha 0 paints nothing. Shadings, tiling
-// patterns and embedded images are kept.
+// patterns, embedded images, and the outline and palette colours of text
+// are kept.
 func TonedVector(pic *layout.Picture, tone func(imgcolor.NRGBA) imgcolor.NRGBA) *layout.Picture {
 	col := func(c typeset.Color) typeset.Color {
 		level := func(v float64) uint8 { return uint8(math.Round(max(0, min(1, v)) * 255)) } // at most 255: v is held to [0, 1]
@@ -23,14 +24,14 @@ func TonedVector(pic *layout.Picture, tone func(imgcolor.NRGBA) imgcolor.NRGBA) 
 	draw := pic.Vector
 	out := *pic
 	out.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
-		return tonedFragments(draw(ctx, r), col, 0)
+		return tonedFragments(draw(ctx, r), col)
 	}
 	return &out
 }
 
 // tonedFragments returns copies of frags whose flat fill, stroke and text
-// colours go through col, groups followed to [layout.MaxVectorDepth].
-func tonedFragments(frags []typeset.Fragment, col func(typeset.Color) typeset.Color, depth int) []typeset.Fragment {
+// colours go through col, those of its groups at every depth.
+func tonedFragments(frags []typeset.Fragment, col func(typeset.Color) typeset.Color) []typeset.Fragment {
 	out := make([]typeset.Fragment, 0, len(frags))
 	for _, f := range frags {
 		switch v := f.(type) {
@@ -60,9 +61,7 @@ func tonedFragments(frags []typeset.Fragment, col func(typeset.Color) typeset.Co
 			}
 		case *typeset.Group:
 			g := *v
-			if depth < layout.MaxVectorDepth {
-				g.Content = tonedFragments(v.Content, col, depth+1)
-			}
+			g.Content = tonedFragments(v.Content, col)
 			out = append(out, &g)
 		default:
 			out = append(out, f)

@@ -756,14 +756,14 @@ func (e *engine) rubyOverhang(p *ifcPara, i int, a *box) {
 		if info.kind != runText || e.fontSize(info.box.st) > size+eps {
 			return false
 		}
-		for _, o := range p.opens {
-			if o.pos == at && o.box != r.container {
-				return false
-			}
-		}
-		for _, c := range p.closes {
-			if c.pos == at && c.box != r.container {
-				return false
+		for _, list := range [2][]posBox{p.opens, p.closes} {
+			for _, o := range posFrom(list, at) {
+				if o.pos != at {
+					break
+				}
+				if o.box != r.container {
+					return false
+				}
 			}
 		}
 		return true
@@ -833,8 +833,11 @@ func (e *engine) tabOverhang(p *ifcPara, i int, w float64) float64 {
 		at := max(i, j)
 		touches := true
 		for _, list := range [2][]posBox{p.opens, p.closes} {
-			for _, o := range list {
-				if o.pos == at && o.box != a.ruby.container {
+			for _, o := range posFrom(list, at) {
+				if o.pos != at {
+					break
+				}
+				if o.box != a.ruby.container {
 					touches = false
 				}
 			}
@@ -1061,10 +1064,7 @@ func (s *inlineState) lowerLetter(f *box, at int, grow float64) {
 		return
 	}
 	f.shift(0, grow)
-	if at >= 0 && at < len(s.bc.floats) {
-		s.bc.floats[at].y0 += grow
-		s.bc.floats[at].y1 += grow
-	}
+	s.bc.shiftFloat(at, grow)
 }
 
 // rubyEnd returns how much the block of the inline formatting context

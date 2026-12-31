@@ -106,8 +106,8 @@ type Stream struct {
 	err      error
 	closed   bool
 
-	// resolve turns a page count into the selection written; nil writes
-	// every page.
+	// resolve turns a page count into the selection written. It is nil when
+	// every page is written, and once sel holds the resolved selection.
 	resolve func(count int) ([]int, error)
 	// sel is the resolved selection, nil until it is.
 	sel *selection
@@ -188,7 +188,7 @@ func newStream(ctx context.Context, opts Options, tagged, checked bool) (*Stream
 // turn held until it. Without it, the selection resolves at the end, and
 // every page is held until then: a document laid out by a converter that
 // cannot count its pages before it paints costs, with a selection, the
-// memory of all its pages.
+// memory of all its pages, and Close rewrites the Links of those it keeps.
 func (s *Stream) Select(resolve func(count int) ([]int, error)) {
 	if s.received > 0 {
 		s.record(fmt.Errorf("%w: a page selection after the first page", ErrInvalidPage))
@@ -335,6 +335,10 @@ func (s *Stream) keptLinks(p *Page) []Link {
 // write checks the source page n, p, with links in place of its own, and
 // writes it.
 func (s *Stream) write(ctx context.Context, n int, p *Page, links []Link) error {
+	// One call of Page or Close writes every held page whose turn has come.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("writing page %d: %w", n, err)
+	}
 	if !s.checked {
 		if err := s.v.page(ctx, p, links); err != nil {
 			return fmt.Errorf("page %d: %w", n, err)
@@ -387,12 +391,13 @@ func (s *Stream) Pages() int {
 
 // Close takes the document's end, tail, whose Pages are empty (the pages
 // came through [Stream.Page]), checks the document, finishes the file and
-// writes it to dst. With a selection it renumbers the page of tail's
-// warnings and prunes tail's structure tree as [SelectPages] does; it
-// changes tail no other way. It returns [ErrNoPages] when no page was
-// written, the faults of the document as [Document.Validate] reports them,
-// and the errors of [Write]. The Stream is done after it, and its spool
-// file removed, whatever it returns.
+// writes it to dst. With a selection it renumbers tail's warnings and
+// outline and prunes its structure tree as [SelectPages] does. For a file
+// written without tags it drops the tree and puts a warning that says why
+// first among the warnings. It changes tail no other way. It returns
+// [ErrNoPages] when no page was written, the faults of the document as
+// [Document.Validate] reports them, and the errors of [Write]. The Stream
+// is done after it, and its spool file removed, whatever it returns.
 func (s *Stream) Close(ctx context.Context, tail *Document, dst io.Writer) error {
 	defer s.Abort()
 	if s.err != nil {
@@ -467,8 +472,8 @@ func (s *Stream) closeWhole(ctx context.Context, tail *Document, dst io.Writer) 
 
 // end applies a selection to tail and checks what the pages left to the
 // end: every element the pages named in the tree, every link's
-// destination on a page written and its element in the tree, the outline.
-// It returns how a link's destination is written.
+// destination on a page written and its element in the tree, the outline,
+// the files. It returns how a link's destination is written.
 func (s *Stream) end(ctx context.Context, tail *Document) (func(Dest) Dest, error) {
 	sel := s.sel
 	if sel != nil && sel.next < len(sel.order) {

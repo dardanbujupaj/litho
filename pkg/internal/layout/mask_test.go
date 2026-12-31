@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -118,4 +119,26 @@ func TestMask_RasterImage(t *testing.T) {
 			t.Errorf("%s: red left %v, right %v, want %v, %v", tt.url, l, r, tt.left, tt.right)
 		}
 	}
+}
+
+// TestMask_NoClipReachesEveryDescendant locks that a mask of mask-clip:
+// no-clip keeps what each descendant paints outside the box (CSS Masking 1,
+// 6.8), whatever their number and through relative offsets inside one
+// another.
+func TestMask_NoClipReachesEveryDescendant(t *testing.T) {
+	rel := func(x float64) func(*css.Style) {
+		return func(s *css.Style) { s.Position, s.Left = css.Relative, css.Pts(px(x)) }
+	}
+	kids := make([]*Node, 0, 5001)
+	for range 5000 {
+		kids = append(kids, el(sty(width(1), height(0.001))))
+	}
+	last := el(sty(rel(10), width(5), height(2)), el(sty(rel(20), width(5), height(2), bg(lime))))
+	kids = append([]*Node{last}, kids...)
+	mask := func(s *css.Style) {
+		g := &css.Gradient{Stops: gstops(black, math.NaN(), black, math.NaN())}
+		s.Mask = css.Mask{Images: []css.MaskImage{{Gradient: g}}, Clips: []css.MaskClip{{None: true}}}
+	}
+	root := doc(el(sty(width(5), height(2), mask), kids...))
+	assertPixels(t, run(t, root, page(40, 2)), 1, strings.TrimSuffix(strings.Repeat(strings.Repeat("_", 30)+"GGGGG_____\n", 2), "\n"))
 }

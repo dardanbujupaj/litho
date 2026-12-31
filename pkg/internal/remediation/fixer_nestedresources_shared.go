@@ -136,7 +136,7 @@ func repairSharedNested(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 	colourOff := false
 	switch category {
 	case "XObject":
-		if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype != "Form" {
+		if subtype, _ := liveValue(ctx, alloc, doc, stream.Dict["Subtype"]).(ast.PdfName); subtype != "Form" {
 			return 0
 		}
 	case "Pattern":
@@ -158,7 +158,7 @@ func repairSharedNested(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 			return 0
 		}
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	data, err := doc.DecodeContent(ctx, stream)
 	if err != nil || len(data) == 0 {
 		return 0
 	}

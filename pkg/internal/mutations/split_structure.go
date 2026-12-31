@@ -213,8 +213,9 @@ func (w *structIndexer) run(ctx context.Context) bool {
 		w.kept[ref.ObjectNum] = true
 		return true
 	}
+	arrays := make(map[int]bool)
 	for _, key := range slices.Sorted(maps.Keys(x.parentTree)) {
-		for _, elem := range structKidList(ctx, nil, w.doc, x.parentTree[key]) {
+		for _, elem := range structKidListOnce(ctx, nil, w.doc, x.parentTree[key], arrays) {
 			if !reach(elem) {
 				return false
 			}
@@ -258,7 +259,7 @@ type structOwner struct {
 // kids indexes a /K entry as [structPrune.kids] walks it, and returns what
 // each kid reaches together. It reports false when the tree is not regular.
 func (w *structIndexer) kids(ctx context.Context, kidsObj ast.PdfObject, owner structOwner, depth int) (structReach, bool) {
-	if depth > maxStructTreeDepth || ctx.Err() != nil {
+	if depth > document.MaxTreeDepth || ctx.Err() != nil {
 		return structReach{}, false
 	}
 	if kidsObj == nil {
@@ -427,8 +428,9 @@ func (x *structIndex) namedElements(ctx context.Context, alloc *writer.ObjAlloca
 		}
 		return out
 	}
+	arrays := make(map[int]bool)
 	for _, key := range slices.Sorted(maps.Keys(x.parentTree)) {
-		out = append(out, structKidList(ctx, alloc, doc, x.parentTree[key])...)
+		out = append(out, structKidListOnce(ctx, alloc, doc, x.parentTree[key], arrays)...)
 	}
 	for _, id := range slices.Sorted(maps.Keys(x.named)) {
 		out = append(out, x.named[id])

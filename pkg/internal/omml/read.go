@@ -79,13 +79,13 @@ const (
 const checkEvery = 256
 
 // Read reads zone, an m:oMath or m:oMathPara (ECMA-376 Part 1, 22.1.2.77
-// and 22.1.2.78), nil when it holds nothing to draw. A math paragraph is
-// a display equation: its m:oMath children are set on one line, as Word
-// merges adjacent ones (MS-OI29500, 2.1.1689, a), unless a line break
-// in a run between them starts a new line. What it reads is charged to ctx's
-// memory budget until [Equation.Release]; it fails with an error wrapping
-// [limits.ErrInputTooLarge] once the budget is spent, and with ctx's error when
-// ctx ends first.
+// and 22.1.2.78), into an [Equation], nil when zone holds nothing to draw.
+// A math paragraph is a display equation: its m:oMath children are set on
+// one line, as Word merges adjacent ones (MS-OI29500, 2.1.1689, a), unless a
+// line break in a run between them starts a new line. What it reads is charged
+// to ctx's memory budget until [Equation.Release]; it fails with an error
+// wrapping [limits.ErrInputTooLarge] once the budget is spent, and with ctx's
+// error when ctx ends first.
 func Read(ctx context.Context, zone *ooxml.Element, opts Options) (*Equation, error) {
 	b := &reader{opts: opts, ctx: ctx, mem: limits.BudgetFrom(ctx)}
 	q := &Equation{font: opts.Settings.Font, justify: opts.Settings.Justify}
@@ -106,15 +106,24 @@ func Read(ctx context.Context, zone *ooxml.Element, opts Options) (*Equation, er
 			q.justify = j
 		}
 		var cur []*formula.Element
-		for _, c := range zone.Kids() {
-			switch {
-			case c.Is(ooxml.NSM, "oMath"):
-				cur = append(cur, b.row(c, 0, nil)...)
-			case c.Is(ooxml.NSW, "r") && c.Child(ooxml.NSW, "br") != nil:
-				lines = append(lines, cur)
-				cur = nil
+		var walk func(p *ooxml.Element, d int)
+		walk = func(p *ooxml.Element, d int) {
+			if d > maxDepth {
+				return
+			}
+			for _, c := range p.Kids() {
+				switch {
+				case c.Is(ooxml.NSM, "oMath"):
+					cur = append(cur, b.row(c, 0, nil)...)
+				case c.Is(ooxml.NSW, "r") && c.Child(ooxml.NSW, "br") != nil:
+					lines = append(lines, cur)
+					cur = nil
+				case wrapsMath(c):
+					walk(c, d+1)
+				}
 			}
 		}
+		walk(zone, 0)
 		lines = append(lines, cur)
 	} else {
 		lines = [][]*formula.Element{b.row(zone, 0, nil)}
@@ -232,7 +241,7 @@ func (q *Equation) Style() formula.Style {
 //
 // # Corpus evidence
 //
-//   - litho/docx: equations-basic boxes E = mc² at 11 pt in Cambria Math;
+//   - litho/docx equations-basic: boxes E = mc² at 11 pt in Cambria Math;
 //     Word's PDF draws the four lines 0.75 pt thick, the fraction bar of
 //     the same document's quadratic formula as thick, the left line's
 //     inner edge 1.76 pt before E's origin, the top line's 1.39 pt above
@@ -310,12 +319,19 @@ func (s *segmenter) add(e *formula.Element) {
 	s.segs[len(s.segs)-1] = append(s.segs[len(s.segs)-1], e)
 }
 
+// rowRoom is the elements a row first has room for: most arguments hold a
+// token or a few.
+const rowRoom = 4
+
 // row maps the content of parent, an m:oMath or an argument, to its
 // elements, depth objects deep. With seg, the content is also cut into
 // segments at its alignment marks; without it, the marks are dropped.
 func (b *reader) row(parent *ooxml.Element, depth int, seg *segmenter) []*formula.Element {
 	var out []*formula.Element
 	emit := func(e *formula.Element) {
+		if out == nil {
+			out = make([]*formula.Element, 0, rowRoom)
+		}
 		out = append(out, e)
 		if seg != nil {
 			seg.add(e)
@@ -337,19 +353,28 @@ func (b *reader) row(parent *ooxml.Element, depth int, seg *segmenter) []*formul
 				if e := b.object(c, depth+1); e != nil {
 					emit(e)
 				}
-			case c.Is(ooxml.NSW, "ins"), c.Is(ooxml.NSW, "moveTo"), c.Is(ooxml.NSW, "smartTag"),
-				c.Is(ooxml.NSW, "hyperlink"), c.Is(ooxml.NSW, "customXml"), c.Is(ooxml.NSW, "sdtContent"):
-				// Word allows hyperlinks and smart tags in an equation
-				// (MS-OI29500, 2.1.1689, c), and inserted runs print as
-				// the final text.
+			case wrapsMath(c), c.Is(ooxml.NSM, "oMath"):
 				walk(c, d+1)
-			case c.Is(ooxml.NSW, "sdt"):
-				walk(c.Child(ooxml.NSW, "sdtContent"), d+1)
 			}
 		}
 	}
 	walk(parent, 0)
 	return out
+}
+
+// wrapsMath reports an element whose content is the equation's around it.
+// Word allows hyperlinks and smart tags in an equation (MS-OI29500, 2.1.1689,
+// c), and inserted runs print as the final text. A field prints its last
+// result.
+func wrapsMath(e *ooxml.Element) bool {
+	if e.Space != ooxml.NSW {
+		return false
+	}
+	switch e.Local {
+	case "ins", "moveTo", "smartTag", "hyperlink", "customXml", "sdt", "sdtContent", "fldSimple", "dir", "bdo":
+		return true
+	}
+	return false
 }
 
 // isObject reports the math objects of 22.1.2 that [reader.object]
@@ -438,14 +463,23 @@ func charOf(pr *ooxml.Element, local, def string) string {
 	return v[:size]
 }
 
-// op returns an mo of text s and attributes kv, name and value pairs.
-func op(s string, kv ...string) *formula.Element {
-	e := &formula.Element{Name: "mo", Text: s}
+// token returns the element name of text s, its attributes kv, name and
+// value pairs, then more.
+func token(name, s string, more []formula.Attr, kv ...string) *formula.Element {
+	e := &formula.Element{Name: name, Text: s}
+	// Sized once: tokens are most of what an equation makes.
+	if n := len(kv)/2 + len(more); n > 0 {
+		e.Attrs = make([]formula.Attr, 0, n)
+	}
 	for i := 0; i+1 < len(kv); i += 2 {
 		e.Attrs = append(e.Attrs, formula.Attr{Name: kv[i], Value: kv[i+1]})
 	}
+	e.Attrs = append(e.Attrs, more...)
 	return e
 }
+
+// op returns an mo of text s and attributes kv, name and value pairs.
+func op(s string, kv ...string) *formula.Element { return token("mo", s, nil, kv...) }
 
 // el returns the element name holding children.
 func el(name string, children ...*formula.Element) *formula.Element {
@@ -832,7 +866,7 @@ func (b *reader) cell(content *formula.Element) *formula.Element {
 	if b.scaled > 0 {
 		return el("mtd", content)
 	}
-	strut := &formula.Element{Name: "mspace", Attrs: []formula.Attr{{Name: "height", Value: emOf(rowAscent)}, {Name: "depth", Value: emOf(rowDescent)}}}
+	strut := &formula.Element{Name: "mspace", Attrs: []formula.Attr{{Name: "height", Value: strutHeight}, {Name: "depth", Value: strutDepth}}}
 	td := el("mtd", strut, content)
 	b.cells = append(b.cells, td)
 	return td
@@ -856,6 +890,10 @@ const (
 	rowDescent = 0.32
 	cellSpace  = 0.5
 )
+
+// strutHeight and strutDepth are [rowAscent] and [rowDescent] as CSS
+// lengths, formatted once for the struts of every cell.
+var strutHeight, strutDepth = emOf(rowAscent), emOf(rowDescent)
 
 // matrix maps m:m (22.1.2.60): its rows (m:mr) of cells, each column
 // justified as its mcJc says (22.1.2.65, centred by default), the
@@ -940,6 +978,11 @@ func (b *reader) matrix(o, pr *ooxml.Element, depth int) *formula.Element {
 // 22.1.2.94) set its letters and digits in their mathematical
 // alphanumeric forms; a size or colour other than the equation's is
 // stated on each token. With seg, an alignment mark splits the row.
+//
+// # Corpus evidence
+//
+//   - litho/docx equations-basic: the run "bold-italic" prints U+2212
+//     between its words.
 func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*formula.Element)) {
 	if !b.admit(depth) {
 		return
@@ -948,25 +991,14 @@ func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*for
 	if seg != nil && onOff(rPr, "aln", false) {
 		seg.split()
 	}
-	var sb strings.Builder
-	for _, t := range r.Kids() {
-		if t.Is(ooxml.NSM, "t") {
-			sb.WriteString(t.Text)
-		}
-	}
-	s := sb.String()
+	s := runText(r)
 	if s == "" {
 		return
 	}
 	s = strings.ToValidUTF8(s, "�")
 	attrs := b.runAttrs(r)
 	tok := func(name, text string, kv ...string) *formula.Element {
-		e := &formula.Element{Name: name, Text: text}
-		for i := 0; i+1 < len(kv); i += 2 {
-			e.Attrs = append(e.Attrs, formula.Attr{Name: kv[i], Value: kv[i+1]})
-		}
-		e.Attrs = append(e.Attrs, attrs...)
-		return e
+		return token(name, text, attrs, kv...)
 	}
 	if onOff(rPr, "nor", false) {
 		for i, part := range strings.Split(s, "&") {
@@ -1024,15 +1056,10 @@ func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*for
 			emit(mi)
 		default:
 			marks()
-			text := string(rs[i:j])
+			text := mapRunes(rs[i:j], normal)
 			if c == '-' {
 				// Word sets a hyphen-minus in an equation as a minus
 				// sign.
-				//
-				// # Corpus evidence
-				//
-				//   - litho/docx equations-basic: the run "bold-italic"
-				//     prints U+2212 between its words.
 				text = "−" + string(rs[i+1:j])
 			}
 			// A character of a run stays at its size: only the
@@ -1047,13 +1074,38 @@ func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*for
 	}
 }
 
+// runText returns the text of the m:t elements of the run r.
+func runText(r *ooxml.Element) string {
+	// A run's one m:t, the usual case, is returned as it is, not copied.
+	first := ""
+	var joined strings.Builder
+	for _, t := range r.Kids() {
+		switch {
+		case !t.Is(ooxml.NSM, "t"):
+		case first == "":
+			first = t.Text
+		default:
+			if joined.Len() == 0 {
+				joined.WriteString(first)
+			}
+			joined.WriteString(t.Text)
+		}
+	}
+	if joined.Len() > 0 {
+		return joined.String()
+	}
+	return first
+}
+
 // mapRunes returns rs in variant v.
 func mapRunes(rs []rune, v variant) string {
-	var sb strings.Builder
+	// A token fits the buffer on the stack, so its string is all it takes.
+	var buf [32]byte
+	out := buf[:0]
 	for _, r := range rs {
-		sb.WriteRune(styled(r, v))
+		out = utf8.AppendRune(out, styled(r, v))
 	}
-	return sb.String()
+	return string(out)
 }
 
 // runAttrs returns the attributes that state the size and colour of the

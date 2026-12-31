@@ -70,13 +70,12 @@ func (l *layouter) childForms(e *Element, kids []*Element, c lctx, through *Elem
 //     an mrow alone in its math element grows to the X's ink, and one
 //     after an mspace 200px tall to 200px; an mo alone keeps its glyph.
 func (l *layouter) row(e *Element, st *Style, c lctx, depth int) *box {
-	kids, index := inFlow(e)
-	return l.rowOf(e, kids, index, st, c, depth)
+	kids := inFlow(e)
+	return l.rowOf(e, kids, st, c, depth)
 }
 
-// rowOf lays out kids, children of e at index in e's children, as row
-// does.
-func (l *layouter) rowOf(e *Element, kids []*Element, index []int, st *Style, c lctx, depth int) *box {
+// rowOf lays out kids, the in-flow children of e, as row does.
+func (l *layouter) rowOf(e *Element, kids []*Element, st *Style, c lctx, depth int) *box {
 	var through *Element
 	embellished := l.core(e, depth) != nil
 	switch {
@@ -99,7 +98,7 @@ func (l *layouter) rowOf(e *Element, kids []*Element, index []int, st *Style, c 
 				kc = c
 				kc.form = forms[i]
 			}
-			boxes[i] = l.child(e, k, index[i], st, kc, depth)
+			boxes[i] = l.child(e, k, i, st, kc, depth)
 		}
 	} else {
 		var stretchers []int
@@ -112,7 +111,7 @@ func (l *layouter) rowOf(e *Element, kids []*Element, index []int, st *Style, c 
 					continue
 				}
 			}
-			b := l.child(e, k, index[i], st, lctx{form: forms[i]}, depth)
+			b := l.child(e, k, i, st, lctx{form: forms[i]}, depth)
 			boxes[i] = b
 			if !laid {
 				uAsc, uDesc, laid = b.inkAsc, b.inkDesc, true
@@ -125,7 +124,7 @@ func (l *layouter) rowOf(e *Element, kids []*Element, index []int, st *Style, c 
 			if !laid && l.s.BrowserRules {
 				kc = lctx{form: forms[i]}
 			}
-			boxes[i] = l.child(e, kids[i], index[i], st, kc, depth)
+			boxes[i] = l.child(e, kids[i], i, st, kc, depth)
 		}
 	}
 	addSpace := e.Name == "math" || !embellished
@@ -138,7 +137,7 @@ func (l *layouter) rowOf(e *Element, kids []*Element, index []int, st *Style, c 
 		k := kids[i]
 		return opSpacing > 0 && (boxes[i].op != nil && boxes[i].op.largeop || k.Name == "munder" || k.Name == "mover" || k.Name == "munderover")
 	}
-	b := &box{}
+	b := &box{items: make([]item, 0, len(boxes))}
 	x, prevItalic := 0.0, 0.0
 	for i, kb := range boxes {
 		slanted := kb.op == nil && kb.italic != 0

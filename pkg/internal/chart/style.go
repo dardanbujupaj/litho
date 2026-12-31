@@ -1,7 +1,6 @@
 package chart
 
 import (
-	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -10,13 +9,8 @@ import (
 // colours of a chart whose reader sets no palette (chart2's
 // ChartColorPaletteHelper default palette).
 var defaultPalette = []typeset.Color{
-	rgb(0x004586), rgb(0xff420e), rgb(0xffd320), rgb(0x579d1c), rgb(0x7e0021), rgb(0x83caff),
-	rgb(0x314004), rgb(0xaecf00), rgb(0x4b1f6f), rgb(0xff950e), rgb(0xc5000b), rgb(0x0084d1),
-}
-
-// rgb returns the opaque colour 0xRRGGBB.
-func rgb(v uint32) typeset.Color {
-	return typeset.Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}
+	typeset.RGB(0x004586), typeset.RGB(0xff420e), typeset.RGB(0xffd320), typeset.RGB(0x579d1c), typeset.RGB(0x7e0021), typeset.RGB(0x83caff),
+	typeset.RGB(0x314004), typeset.RGB(0xaecf00), typeset.RGB(0x4b1f6f), typeset.RGB(0xff950e), typeset.RGB(0xc5000b), typeset.RGB(0x0084d1),
 }
 
 // AutoColor returns the automatic colour of item i of n items: the
@@ -91,33 +85,17 @@ func (c *Chart) SeriesColor(i, n int) typeset.Color {
 	}
 	t := float64(float64(cycle+1)/float64(last+2)*1.4) - 0.7
 	f := func(v float64) float64 {
-		l := linearLight(v)
+		l := typeset.LinearLight(v)
 		switch {
 		case t < -1e-9:
 			l *= 1 + t
 		case t > 1e-9:
 			l += float64((1 - l) * t)
 		}
-		return encodeLight(l)
+		return typeset.EncodeLight(l)
 	}
 	col.R, col.G, col.B = f(col.R), f(col.G), f(col.B)
 	return col
-}
-
-// linearLight and encodeLight convert an sRGB component to and from
-// linear light (IEC 61966-2-1).
-func linearLight(v float64) float64 {
-	if v <= 0.04045 {
-		return v / 12.92
-	}
-	return detmath.Pow((v+0.055)/1.055, 2.4)
-}
-
-func encodeLight(v float64) float64 {
-	if v <= 0.0031308 {
-		return v * 12.92
-	}
-	return float64(1.055*detmath.Pow(v, 1/2.4)) - 0.055
 }
 
 // SeriesCount returns the number of series the chart's colour cycles run
@@ -139,6 +117,15 @@ func (c *Chart) SeriesCount() int {
 		}
 	}
 	return max(n, last+1)
+}
+
+// seriesCount returns [Chart.SeriesCount], counted once a drawing: the
+// colour of every point asks for it.
+func (rd *renderer) seriesCount() int {
+	if rd.cycle == 0 {
+		rd.cycle = rd.c.SeriesCount()
+	}
+	return rd.cycle
 }
 
 // maxMarkerSize caps a marker's size, in points. Anti-DoS guard, not
@@ -186,7 +173,7 @@ func (rd *renderer) fillOf(g *Group, s *Series, j int) *Paint {
 	if s.Fill != nil {
 		return s.Fill
 	}
-	return &Paint{Color: rd.c.SeriesColor(s.Index, rd.c.SeriesCount())}
+	return &Paint{Color: rd.c.SeriesColor(s.Index, rd.seriesCount())}
 }
 
 // borderOf returns the outline of point j of series s, nil for none. A
@@ -199,16 +186,16 @@ func (rd *renderer) borderOf(g *Group, s *Series, j int) *Stroke {
 		return s.Border
 	}
 	if rd.c.ShadedOutlines > 0 && !lined(g.Kind) {
-		c := rd.c.SeriesColor(s.Index, rd.c.SeriesCount())
+		c := rd.c.SeriesColor(s.Index, rd.seriesCount())
 		if g.VaryColors && j >= 0 && (g.Kind == Pie || g.Kind == Doughnut || len(g.Series) == 1) {
 			c = rd.c.SeriesColor(j, s.Values.Len())
 		}
-		half := func(v float64) float64 { return encodeLight(linearLight(v) * 0.5) }
+		half := func(v float64) float64 { return typeset.EncodeLight(typeset.LinearLight(v) * 0.5) }
 		c.R, c.G, c.B = half(c.R), half(c.G), half(c.B)
 		return &Stroke{Color: c, Width: rd.c.ShadedOutlines}
 	}
 	if lined(g.Kind) && (g.Kind != Radar || !g.Filled) {
-		return &Stroke{Color: rd.c.SeriesColor(s.Index, rd.c.SeriesCount()), Width: 1}
+		return &Stroke{Color: rd.c.SeriesColor(s.Index, rd.seriesCount()), Width: 1}
 	}
 	return nil
 }
@@ -236,14 +223,14 @@ func (rd *renderer) point(s *Series, j int) *Point {
 	return idx[j]
 }
 
-// markerOf returns the marker of point j of series s, its symbol resolved.
-// outlinedOffice reports a marker m of an Excel or PowerPoint chart whose
-// border is drawn, which markerOf leaves without an automatic fill so
-// that officeSquare tells a stated fill.
+// outlinedOffice reports a marker m of a chart under [OfficeRules] whose
+// border is drawn: markerOf leaves such a marker of strokes alone without
+// an automatic fill, so that officeSquare tells a stated fill.
 func (rd *renderer) outlinedOffice(m Marker) bool {
 	return rd.office() && m.Border != nil && !m.Border.None
 }
 
+// markerOf returns the marker of point j of series s, its symbol resolved.
 func (rd *renderer) markerOf(g *Group, s *Series, j int) Marker {
 	m := s.Marker
 	if p := rd.point(s, j); p != nil && p.HasMarker {

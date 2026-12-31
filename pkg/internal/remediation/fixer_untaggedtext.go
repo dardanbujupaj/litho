@@ -18,6 +18,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/heuristics"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -48,19 +49,6 @@ const blockLineGap = 1.5
 // uprightAngle is the largest angle, in radians, of a glyph read as set
 // upright for the margin bands.
 const uprightAngle = 0.05
-
-// maxAnchorClimb bounds how many /P links [untaggedTree.kidOf] follows from an
-// element to the container. Anti-DoS guard, not spec-mandated: a structure
-// tree is a tree (ISO 32000-1, 14.7.2), and a chain past it reads as no
-// anchor, so the block goes at the end of the container.
-const maxAnchorClimb = 64
-
-// maxAnchorWalk bounds how many structure elements [untaggedTree.kidByMCID]
-// reads to find which kid of the container holds a page's tagged content.
-// Anti-DoS guard, not spec-mandated: past it the rest of the tree reads as
-// holding no anchor, so a block whose anchor is beyond goes at the end of the
-// container.
-const maxAnchorWalk = 1 << 16
 
 // pageRun is one unmarked run of a tagged page, with what its text reads.
 type pageRun struct {
@@ -1212,78 +1200,89 @@ func (t *untaggedTree) ownerOf(ctx context.Context, pageNum, mcid int) mcidOwner
 	if t.byPage == nil {
 		t.byPage = make(map[int]map[int]mcidOwner)
 		container := resolveFromAllocOrDoc(ctx, t.alloc, t.doc, t.container)
+		kids := liveArray(ctx, t.alloc, t.doc, container["K"])
+		if kids == nil {
+			kids = ast.PdfArray{container["K"]}
+		}
+		var roots []ownedKid
+		for _, item := range kids {
+			if ref, isRef := item.(ast.PdfIndirectRef); isRef {
+				roots = append(roots, ownedKid{obj: ref})
+			}
+		}
 		seen := make(map[int]bool)
-		budget := maxAnchorWalk
-		var walk func(owner mcidOwner, obj ast.PdfObject, pg ast.PdfObject)
-		walk = func(owner mcidOwner, obj ast.PdfObject, pg ast.PdfObject) {
-			var d ast.PdfDict
-			switch v := obj.(type) {
-			case ast.PdfInt:
-				if ref, isRef := pg.(ast.PdfIndirectRef); isRef && v >= 0 && v <= maxParentTreeMCID {
-					if t.byPage[ref.ObjectNum] == nil {
-						t.byPage[ref.ObjectNum] = make(map[int]mcidOwner)
-					}
-					if _, dup := t.byPage[ref.ObjectNum][intconv.Clamp(v)]; !dup {
-						t.byPage[ref.ObjectNum][intconv.Clamp(v)] = owner
-					}
-				}
-				return
-			case ast.PdfIndirectRef:
-				if seen[v.ObjectNum] || budget <= 0 {
-					return
-				}
-				seen[v.ObjectNum] = true
-				budget--
-				d = resolveFromAllocOrDoc(ctx, t.alloc, t.doc, v)
-				if _, isElem := d["S"]; isElem {
-					owner.elem = v
-					switch {
-					case owner.kid.ObjectNum == 0:
-						owner.kid = v
-					case owner.sub.ObjectNum == 0:
-						owner.sub = v
-					}
-				}
-			case ast.PdfDict:
-				d = v
-			default:
-				return
-			}
-			if d == nil {
-				return
-			}
-			if own, has := d["Pg"]; has {
-				pg = own
-			}
-			if typ, _ := document.ResolveName(ctx, t.doc, d["Type"]); typ == "MCR" {
-				walk(owner, d["MCID"], pg)
-				return
-			}
-			if _, isElem := d["S"]; !isElem {
-				return
-			}
-			k := d["K"]
-			if arr := liveArray(ctx, t.alloc, t.doc, k); arr != nil {
-				for _, item := range arr {
-					walk(owner, item, pg)
-				}
-				return
-			}
-			walk(owner, k, pg)
-		}
-		if container != nil {
-			kids := liveArray(ctx, t.alloc, t.doc, container["K"])
-			if kids == nil {
-				kids = ast.PdfArray{container["K"]}
-			}
-			for _, item := range kids {
-				if ref, isRef := item.(ast.PdfIndirectRef); isRef {
-					walk(mcidOwner{}, ref, nil)
-				}
-			}
-		}
+		treewalk.Walk(ctx, func(s *treewalk.Stack[ownedKid], at ownedKid) bool {
+			t.own(ctx, s, at, seen)
+			return true
+		}, roots...)
 	}
 	return t.byPage[pageNum][mcid]
+}
+
+// ownedKid is a /K entry, the element that lists it and the /Pg it stands
+// under.
+type ownedKid struct {
+	owner mcidOwner
+	obj   ast.PdfObject
+	pg    ast.PdfObject
+}
+
+// own records the owner of the content item the kid at is, or pushes the kids
+// of the element it is. seen marks the elements read, each once.
+func (t *untaggedTree) own(ctx context.Context, s *treewalk.Stack[ownedKid], at ownedKid, seen map[int]bool) {
+	owner, pg := at.owner, at.pg
+	var d ast.PdfDict
+	switch v := at.obj.(type) {
+	case ast.PdfInt:
+		ref, isRef := pg.(ast.PdfIndirectRef)
+		if !isRef || v < 0 || v > maxParentTreeMCID {
+			return
+		}
+		if t.byPage[ref.ObjectNum] == nil {
+			t.byPage[ref.ObjectNum] = make(map[int]mcidOwner)
+		}
+		if _, dup := t.byPage[ref.ObjectNum][intconv.Clamp(v)]; !dup {
+			t.byPage[ref.ObjectNum][intconv.Clamp(v)] = owner
+		}
+		return
+	case ast.PdfIndirectRef:
+		if document.VisitedBefore(v, seen) {
+			return
+		}
+		d = resolveFromAllocOrDoc(ctx, t.alloc, t.doc, v)
+		if _, isElem := d["S"]; isElem {
+			owner.elem = v
+			switch {
+			case owner.kid.ObjectNum == 0:
+				owner.kid = v
+			case owner.sub.ObjectNum == 0:
+				owner.sub = v
+			}
+		}
+	case ast.PdfDict:
+		d = v
+	}
+	if d == nil {
+		return
+	}
+	if own, has := d["Pg"]; has {
+		pg = own
+	}
+	if typ, _ := document.ResolveName(ctx, t.doc, d["Type"]); typ == "MCR" {
+		s.Push(ownedKid{owner: owner, obj: d["MCID"], pg: pg})
+		return
+	}
+	if _, isElem := d["S"]; !isElem {
+		return
+	}
+	kids := liveArray(ctx, t.alloc, t.doc, d["K"])
+	if kids == nil {
+		s.Push(ownedKid{owner: owner, obj: d["K"], pg: pg})
+		return
+	}
+	for _, item := range kids {
+		s.Push(ownedKid{owner: owner, obj: item, pg: pg})
+	}
 }
 
 // pageSlots returns the /StructParents key of the page dictionary and the
@@ -1314,29 +1313,36 @@ type treeSpot struct {
 // following its /P links, or the zero spot when they do not reach the
 // container.
 func (t *untaggedTree) kidOf(ctx context.Context, ref ast.PdfIndirectRef) treeSpot {
-	if sp, done := t.kids[ref.ObjectNum]; done {
-		return sp
-	}
-	cur := ref
-	var sp treeSpot
-	var below ast.PdfIndirectRef
-	for range maxAnchorClimb {
-		if cur.ObjectNum == t.container.ObjectNum {
+	// climbed holds the elements from ref up to the one whose spot is known,
+	// or that is a kid of the container, or that leads nowhere.
+	var climbed []ast.PdfIndirectRef
+	var above treeSpot
+	for cur := ref; cur.ObjectNum != t.container.ObjectNum; {
+		if sp, done := t.kids[cur.ObjectNum]; done {
+			above = sp
 			break
 		}
-		elem := resolveFromAllocOrDoc(ctx, t.alloc, t.doc, cur)
-		parent, isRef := elem["P"].(ast.PdfIndirectRef)
-		if !isRef {
+		t.kids[cur.ObjectNum] = treeSpot{} // A /P chain back to cur leads nowhere.
+		climbed = append(climbed, cur)
+		parent, isRef := resolveFromAllocOrDoc(ctx, t.alloc, t.doc, cur)["P"].(ast.PdfIndirectRef)
+		if !isRef || ctx.Err() != nil {
 			break
 		}
 		if parent.ObjectNum == t.container.ObjectNum {
-			sp = treeSpot{kid: cur, sub: below}
+			above = treeSpot{kid: cur}
+			t.kids[cur.ObjectNum] = above
+			climbed = climbed[:len(climbed)-1]
 			break
 		}
-		below, cur = cur, parent
+		cur = parent
 	}
-	t.kids[ref.ObjectNum] = sp
-	return sp
+	for _, elem := range slices.Backward(climbed) {
+		if above.kid.ObjectNum != 0 && above.sub.ObjectNum == 0 {
+			above.sub = elem
+		}
+		t.kids[elem.ObjectNum] = above
+	}
+	return t.kids[ref.ObjectNum]
 }
 
 // home returns the element a block anchored next to the content at sp goes

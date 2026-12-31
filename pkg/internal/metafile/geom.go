@@ -10,28 +10,6 @@ import (
 // pt is a point in logical or device units.
 type pt = typeset.Point
 
-// then returns the transform that applies m, then n: GDI's row-vector
-// product m·n ([MS-EMF] 2.2.28, XForm). Each product is rounded before
-// it is summed, so the result does not depend on the machine.
-func then(m, n typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(m.A*n.A) + float64(m.B*n.C),
-		B: float64(m.A*n.B) + float64(m.B*n.D),
-		C: float64(m.C*n.A) + float64(m.D*n.C),
-		D: float64(m.C*n.B) + float64(m.D*n.D),
-		E: float64(m.E*n.A) + float64(m.F*n.C) + n.E,
-		F: float64(m.E*n.B) + float64(m.F*n.D) + n.F,
-	}
-}
-
-// apply maps p through m.
-func apply(m typeset.Matrix, p pt) pt {
-	return pt{
-		X: float64(m.A*p.X) + float64(m.C*p.Y) + m.E,
-		Y: float64(m.B*p.X) + float64(m.D*p.Y) + m.F,
-	}
-}
-
 // vec maps the vector v through the linear part of m.
 func vec(m typeset.Matrix, v pt) pt {
 	return pt{X: float64(m.A*v.X) + float64(m.C*v.Y), Y: float64(m.B*v.X) + float64(m.D*v.Y)}
@@ -102,7 +80,9 @@ func intersect(a, b box) box {
 	return r
 }
 
-// rectOps returns the closed path of b.
+// rectOps returns the closed path of b, through its four corners as they
+// are: [typeset.RectOps] takes a size, whose sum with the first corner may
+// round off the second.
 func rectOps(b box) []typeset.PathOp {
 	return []typeset.PathOp{
 		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: b.x0, Y: b.y0}}},
@@ -120,7 +100,7 @@ func rectOps(b box) []typeset.PathOp {
 // at most a quarter turn, its control points at 4/3 tan(θ/4) of the radii.
 // The ops start with a curve; the caller moves or draws to the start.
 func arcSegments(c pt, rx, ry, t0, sweep float64) []typeset.PathOp {
-	n := int(math.Ceil(math.Abs(sweep) / (math.Pi / 2))) // fits int: |sweep| is at most 2π, checked by the callers
+	n := int(math.Ceil(math.Abs(sweep) / (math.Pi / 2))) // fits int: |sweep| is under 4π, checked by the callers
 	n = max(n, 1)
 	d := sweep / float64(n)
 	k := float64(4.0/3.0) * detmath.Tan(d/4)

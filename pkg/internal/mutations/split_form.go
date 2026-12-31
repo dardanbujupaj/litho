@@ -6,6 +6,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/fieldname"
 )
 
 // formIndex is the interactive form of a [SplitSource], read once so that a
@@ -84,7 +85,7 @@ func (x *formIndex) walk(ctx context.Context, doc *document.Document, obj ast.Pd
 	if !isRef {
 		return true
 	}
-	if _, seen := x.parents[ref.ObjectNum]; seen || depth > maxFieldParentDepth || ctx.Err() != nil {
+	if _, seen := x.parents[ref.ObjectNum]; seen || depth > fieldname.MaxTreeDepth || ctx.Err() != nil {
 		return false
 	}
 	x.parents[ref.ObjectNum] = parent
@@ -192,11 +193,5 @@ func leftOutFieldOverrides(ctx context.Context, doc *document.Document, allPages
 		return nil
 	}
 	dropped := droppedPageAnnots(ctx, nil, doc, allPages, elsewhere)
-	// The truncation flag is dropped here on purpose. A copy goes outward from
-	// the pages it takes, so a page it leaves is not reachable from what it
-	// copies however deep the field tree runs; measured across chain depths
-	// well past the bound, split and insert never carried the excluded page.
-	// Only delete, which rewrites whatever the catalog reaches, has to refuse.
-	overrides, _ := fieldKidOverrides(ctx, nil, doc, catalog.Dict, dropped)
-	return overrides
+	return fieldKidOverrides(ctx, nil, doc, catalog.Dict, dropped)
 }

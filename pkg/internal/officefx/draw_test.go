@@ -173,7 +173,7 @@ func TestUnder_ShadowOfOnePaint(t *testing.T) {
 		{"both", fill, line, 8, 255, 255},
 	} {
 		p := &typeset.Path{Ops: ops, Fill: tc.fill, Stroke: tc.line}
-		src := &Source{Paths: Outlines(p), Bounds: square().Bounds, Content: []typeset.Fragment{p}}
+		src := &Source{Paths: Outlines(nil, p), Bounds: square().Bounds, Content: []typeset.Fragment{p}}
 		var px effect.Page
 		frags, _, err := Under(t.Context(), src, &css.OfficeEffects{Shadow: &css.OfficeShadow{Color: css.Color{A: 1}, SX: 1, SY: 1}}, &px)
 		if err != nil || len(frags) != 1 {
@@ -202,7 +202,7 @@ func TestContent_TranslucentFill(t *testing.T) {
 	const alpha = 0.4
 	for _, line := range []*typeset.Stroke{nil, {Color: typeset.Color{A: 1}, Width: 2}} {
 		p := &typeset.Path{Ops: square().Paths[0].Ops, Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: alpha}}, Stroke: line}
-		src := &Source{Paths: Outlines(p), Bounds: square().Bounds, Content: []typeset.Fragment{p}}
+		src := &Source{Paths: Outlines(nil, p), Fills: square().Paths, Bounds: square().Bounds, Content: []typeset.Fragment{p}}
 		center := func(f typeset.Fragment) uint8 {
 			im := f.(*typeset.Image)
 			pix, err := im.Source.Decode(t.Context())
@@ -263,7 +263,7 @@ func TestReflectionMap(t *testing.T) {
 	b := typeset.Rect{X: 10, Y: 10, Width: 40, Height: 20}
 	m := ReflectionMap(&css.OfficeReflection{SX: 1, SY: -1, Dist: 5, Dir: 90, Align: css.RectAlign{X: 0, Y: 1}}, b)
 	for _, c := range [][4]float64{{10, 10, 10, 55}, {50, 30, 50, 35}} {
-		if x, y := apply(m, c[0], c[1]); math.Abs(x-c[2]) > 1e-9 || math.Abs(y-c[3]) > 1e-9 {
+		if x, y := m.ApplyXY(c[0], c[1]); math.Abs(x-c[2]) > 1e-9 || math.Abs(y-c[3]) > 1e-9 {
 			t.Errorf("(%g, %g) maps to (%g, %g), want (%g, %g)", c[0], c[1], x, y, c[2], c[3])
 		}
 	}

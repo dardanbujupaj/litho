@@ -10,6 +10,7 @@ import (
 	"iter"
 	"log/slog"
 	"maps"
+	"math"
 	"math/bits"
 	"slices"
 	"strings"
@@ -124,6 +125,29 @@ func ResolveName(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.Pdf
 	return name, nil
 }
 
+// LastFilter returns the last filter of a stream dictionary, whose output the
+// samples of an image are (ISO 32000-1, 7.4.1), or "" for none.
+func LastFilter(ctx context.Context, doc *Document, dict ast.PdfDict) ast.PdfName {
+	obj, err := ResolveObject(ctx, doc, dict["Filter"])
+	if err != nil {
+		return ""
+	}
+	switch f := obj.(type) {
+	case ast.PdfName:
+		return f
+	case ast.PdfArray:
+		if len(f) == 0 {
+			return ""
+		}
+		name, err := ResolveName(ctx, doc, f[len(f)-1])
+		if err != nil {
+			return ""
+		}
+		return name
+	}
+	return ""
+}
+
 // ResolveStream resolves obj and returns it as a [ast.PdfStream]. Returns (zero, error)
 // when the resolved object is a non-null type other than [ast.PdfStream].
 // A nil or null object returns (zero, nil).
@@ -178,6 +202,16 @@ func ResolveInt(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.PdfI
 	return i, nil
 }
 
+// ResolveNumber resolves obj and returns the value of the number it is, as
+// [Number] reads one, and false when it is none or does not resolve.
+func ResolveNumber(ctx context.Context, doc *Document, obj ast.PdfObject) (float64, bool) {
+	resolved, err := ResolveObject(ctx, doc, obj)
+	if err != nil {
+		return 0, false
+	}
+	return Number(resolved)
+}
+
 // ResolveBool resolves obj and returns it as a [ast.PdfBool]. Returns (false, error)
 // when the resolved object is a non-null type other than [ast.PdfBool].
 // A nil or null object returns (false, nil).
@@ -200,7 +234,8 @@ func ResolveBool(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.Pdf
 // For simple fonts it reads the direct /FontDescriptor key. For Type0
 // (composite) fonts it traverses /DescendantFonts[0]/FontDescriptor.
 // Returns nil if no descriptor is found. An object that fails to resolve on the
-// way is logged at Debug and passed over.
+// way is logged at Debug and passed over; one a limit refuses also ends the
+// reading of a ctx that must lose nothing ([limits.Whole]).
 func ResolveFontDescriptor(ctx context.Context, doc *Document, fontDict ast.PdfDict) ast.PdfDict {
 	if fdObj, ok := fontDict["FontDescriptor"]; ok {
 		fdDict, err := ResolveDict(ctx, doc, fdObj)
@@ -577,7 +612,7 @@ func (o *objStmData) parser(off, end int, objectLimit int64) *parser.Parser {
 // [Document.parseNormalObject] does for an uncompressed object, and a member
 // that does not parse records an empty list. The findings are the parser's
 // alone: ISO 32000-1, 7.5.7 stores the object with no "obj" header and no
-// endobj keyword, so the layout [Document.validateObjectHeaderFormat] judges
+// endobj keyword, so the layout [Document.ValidateObjectHeaderFormat] judges
 // is not there. What the parser judges is the object's own syntax, the same
 // inside an object stream as outside one: ISO 19005-1/2/3, 6.1.6 states the
 // hex string tests over every string a file writes, and a stream written in
@@ -604,16 +639,9 @@ func (o *objStmData) parser(off, end int, objectLimit int64) *parser.Parser {
 //     the catalog, an object another references or one no object references,
 //     and a stream in a member fails the keyword and /Length tests.
 func (d *Document) extractFromObjectStream(ctx context.Context, objStmNum, targetIndex, targetObjNum int, visited map[int]bool, checkFormat bool) (ast.PdfObject, int64, error) {
-	d.mu.RLock()
-	data, cached := d.objStmCache[objStmNum]
-	d.mu.RUnlock()
-	if !cached {
-		var err error
-		data, err = d.parseObjectStream(ctx, objStmNum, visited)
-		if err != nil {
-			return nil, 0, err
-		}
-		d.cacheObjStm(objStmNum, data)
+	data, err := d.objectStream(ctx, objStmNum, visited)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	// A member the stream's bytes do not hold records an empty list, as an
@@ -628,20 +656,14 @@ func (d *Document) extractFromObjectStream(ctx context.Context, objStmNum, targe
 		return nil, 0, err
 	}
 
-	slot := data.slotFor(targetIndex, targetObjNum)
-	if slot < 0 {
-		return failed(fmt.Errorf("not listed in the stream header (xref index %d of %d)", targetIndex, len(data.offsets)))
+	p, err := data.memberParser(targetIndex, targetObjNum, d.objectLimit())
+	if err != nil {
+		return failed(err)
 	}
-	targetOffset := data.offsets[slot]
-	if targetOffset < 0 || targetOffset > len(data.decoded)-data.first {
-		return failed(errors.New("invalid offset in the stream header"))
-	}
-
-	p := data.parser(targetOffset, data.objectEnd(targetOffset), d.objectLimit())
 	if checkFormat {
 		p.WithFormatChecking().WithViolationCap(limits.MaxViolationsPerRule)
 	}
-	obj, err := parseWhole(ctx, p)
+	obj, err := p.ParseObject(ctx)
 	if err != nil && checkFormat && ctx.Err() == nil && errors.Is(err, parser.ErrObjectTooLarge) {
 		// As for an uncompressed object (see [Document.parseNormalObject]):
 		// the findings recorded before the bound stand for the object, and
@@ -657,22 +679,6 @@ func (d *Document) extractFromObjectStream(ctx context.Context, objStmNum, targe
 	}
 	d.recordIntegerOverflows(targetObjNum, p.IntegerOverflows)
 	return obj, p.Held(), nil
-}
-
-// parseWhole parses the object p stands at, and fails with ctx's error when ctx
-// has ended. A parse ctx ends inside a value can close the dictionary holding
-// it at the entries read so far, as it does for a damaged value, and return
-// that with no error: cached, the cut object would stand for the whole one in
-// every later resolution.
-func parseWhole(ctx context.Context, p *parser.Parser) (ast.PdfObject, error) {
-	obj, err := p.ParseObject(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return obj, nil
 }
 
 // slotFor returns the header index of the object to extract. It trusts the
@@ -696,9 +702,42 @@ func (o *objStmData) slotFor(targetIndex, targetObjNum int) int {
 	return -1
 }
 
+// memberParser returns a parser over object objNum of the stream, which the
+// cross-reference table places at index ([objStmData.slotFor]), within its own
+// bytes ([objStmData.parser]). It fails when the header does not list the object
+// or gives it an offset past the decoded bytes.
+func (o *objStmData) memberParser(index, objNum int, objectLimit int64) (*parser.Parser, error) {
+	slot := o.slotFor(index, objNum)
+	if slot < 0 {
+		return nil, fmt.Errorf("not listed in the stream header (xref index %d of %d)", index, len(o.offsets))
+	}
+	off := o.offsets[slot]
+	if off < 0 || off > len(o.decoded)-o.first {
+		return nil, errors.New("invalid offset in the stream header")
+	}
+	return o.parser(off, o.objectEnd(off), objectLimit), nil
+}
+
+// objectStream returns the object stream objStmNum, from the cache or read
+// into it ([Document.parseObjectStream]).
+func (d *Document) objectStream(ctx context.Context, objStmNum int, visited map[int]bool) (*objStmData, error) {
+	d.mu.RLock()
+	data, cached := d.objStmCache[objStmNum]
+	d.mu.RUnlock()
+	if cached {
+		return data, nil
+	}
+	data, err := d.parseObjectStream(ctx, objStmNum, visited)
+	if err != nil {
+		return nil, err
+	}
+	d.cacheObjStm(objStmNum, data)
+	return data, nil
+}
+
 // parseObjectStream resolves, decompresses, and parses the header of the object
 // stream objStmNum. It caches nothing: a caller that reads objects one at a
-// time keeps the result ([Document.cacheObjStm]), since decompressing and lexing
+// time keeps the result ([Document.objectStream]), since decompressing and lexing
 // the header again for every object would cost O(N) each, an O(N^2) CPU-DoS on
 // a stream packed with objects (ISO 32000-1, 7.5.7). The decoded bytes are only
 // read afterwards, so concurrent resolutions share them.
@@ -989,7 +1028,9 @@ func (d *Document) cacheObjStm(objStmNum int, data *objStmData) {
 //
 // Resolve is safe for concurrent use by multiple goroutines.
 func (d *Document) Resolve(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfObject, error) {
-	return d.resolveWith(ctx, ref, nil)
+	obj, err := d.resolveWith(ctx, ref, nil)
+	limits.Refused(ctx, err)
+	return obj, err
 }
 
 // XRefEntry returns the cross-reference entry for objNum, and whether the index
@@ -1582,11 +1623,8 @@ func objectHeaderMatches(r io.ReaderAt, offset int64, expected int) bool {
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
 		i++
 	}
-	objNum, consumed := readDecimal(s, i)
-	if consumed == 0 {
-		return false
-	}
-	if objNum != expected {
+	objNum, consumed, ok := readDecimal(s, i)
+	if !ok || objNum != expected {
 		return false
 	}
 	i += consumed
@@ -1594,7 +1632,7 @@ func objectHeaderMatches(r io.ReaderAt, offset int64, expected int) bool {
 		return false
 	}
 	i++
-	_, consumed = readDecimal(s, i)
+	_, consumed, _ = readDecimal(s, i)
 	if consumed == 0 {
 		return false
 	}
@@ -1698,8 +1736,8 @@ func (d *Document) headerMatchesAt(offset int64, num int) bool {
 // resolution check every object after it, a cost quadratic in the object
 // count. A table that places the next object correctly needs one check, and
 // one that points a few objects astray still finds a header within the bound.
-// Past it the parse runs to the end of the file, and the endobj scan to its own
-// cap, [maxEndobjScanBytes].
+// Past it the parse runs to the end of the file, and the endobj scan to the
+// window it gives an object of unknown end, [unboundedEndobjScanBytes].
 //
 // # Corpus evidence
 //
@@ -1749,50 +1787,24 @@ func (d *Document) nextObjectStart(starts []objectStart, offset int64) (int64, b
 }
 
 // scanIndirectObjects returns an xref entry for every "N G obj" header
-// found in the raw document bytes. The scan reads the file in chunks
-// with a small overlap so that markers straddling chunk boundaries are
-// still detected.
+// found in the raw document bytes.
 func scanIndirectObjects(ctx context.Context, r io.ReaderAt, size int64) (map[int]xref.XRefEntry, error) {
-	const chunkSize = 256 * 1024
-	const overlap = 32
-	buf := make([]byte, chunkSize+overlap)
 	entries := make(map[int]xref.XRefEntry)
-	var offset int64
-	for offset < size {
-		if err := ctx.Err(); err != nil {
-			return entries, err
-		}
-		readSize := int64(chunkSize + overlap)
-		if remaining := size - offset; remaining < readSize {
-			readSize = remaining
-		}
-		n, err := r.ReadAt(buf[:readSize], offset)
-		if n == 0 {
-			if err != nil {
-				return entries, err
-			}
-			break
-		}
-		recordIndirectObjectOffsets(buf[:n], offset, entries)
-		// Advance by one chunk. A chunk that reached EOF (or returned
-		// fewer bytes than requested) is the last one. Otherwise step
-		// back by overlap so markers straddling the boundary land
-		// inside the next chunk.
-		if offset+int64(n) >= size || int64(n) < readSize {
-			break
-		}
-		offset += int64(n) - overlap
-	}
-	return entries, nil
+	err := scanFile(ctx, r, size, func(c scanChunk) int {
+		recordIndirectObjectOffsets(c, entries)
+		return openHeaderStart(c.data)
+	})
+	return entries, err
 }
 
-// recordIndirectObjectOffsets finds every "N G obj" header inside chunk that
-// starts a line or the file, and records its absolute offset (baseOffset +
-// local index) in entries. N and G are non-negative decimal integers separated
-// by single spaces, followed by the literal "obj" keyword and a whitespace
-// character or the end of the chunk. Malformed candidates are skipped, and of
-// two headers with one number the later offset stands.
-func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int]xref.XRefEntry) {
+// recordIndirectObjectOffsets finds every "N G obj" header inside c that
+// starts a line or the file, and records its offset in the file in entries. N
+// and G are non-negative decimal integers separated by single spaces, followed
+// by the literal "obj" keyword and a whitespace character or the end of the
+// file. Malformed candidates are skipped, and of two headers with one number
+// the later offset stands.
+func recordIndirectObjectOffsets(c scanChunk, entries map[int]xref.XRefEntry) {
+	chunk := c.data
 	// Every header holds "obj", which is far rarer than the start of a line:
 	// search for it, then read the header backward from there.
 	for from := 0; ; {
@@ -1802,8 +1814,11 @@ func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int
 		}
 		k += from
 		from = k + 3
-		if k+3 < len(chunk) {
-			trailer := chunk[k+3]
+		if !c.inner(from) {
+			continue
+		}
+		if from < len(chunk) {
+			trailer := chunk[from]
 			if trailer != '\n' && trailer != '\r' && trailer != ' ' && trailer != '\t' {
 				continue
 			}
@@ -1816,16 +1831,22 @@ func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int
 		if !ok || i > 0 && chunk[i-1] != '\n' && chunk[i-1] != '\r' {
 			continue
 		}
-		// A later chunk may start inside the object number: "7 0 obj" of
-		// "17 0 obj". The chunk before holds the header whole.
-		if i == 0 && baseOffset > 0 {
+		// The chunk may start inside the object number of a header longer than
+		// a chunk keeps: "7 0 obj" of "17 0 obj".
+		if i == 0 && c.base > 0 {
 			continue
 		}
-		objNum, _ := readDecimal(chunk, i)
-		genNum, _ := readDecimal(chunk, gen)
+		// ISO 32000-1, Annex C, Table C.1 holds both numbers to 32 bits. An
+		// object number past it names no object litho can refer to. A
+		// generation past it reads as 0, since objects resolve by number alone.
+		objNum, _, ok := readDecimal(chunk, i)
+		if !ok {
+			continue
+		}
+		genNum, _, _ := readDecimal(chunk, gen)
 		entry := xref.XRefEntry{
 			Type:       xref.XRefTypeNormal,
-			Offset:     baseOffset + int64(i),
+			Offset:     c.base + int64(i),
 			Generation: genNum,
 		}
 		if existing, ok := entries[objNum]; !ok || entry.Offset > existing.Offset {
@@ -1844,21 +1865,23 @@ func numberBefore(b []byte, end int) (int, bool) {
 	return start, start < end-1
 }
 
-// readDecimal parses a sequence of ASCII digits starting at s[pos] and
-// returns the integer value plus the number of bytes consumed. Zero
-// consumption signals that no digit was present.
-func readDecimal(s []byte, pos int) (int, int) {
-	start := pos
-	n := 0
-	for pos < len(s) {
-		c := s[pos]
-		if c < '0' || c > '9' {
-			break
+// readDecimal parses the ASCII digits that start at s[pos] and returns their
+// value with how many there are. It returns 0 and false when there are none, or
+// when the number does not fit in 32 bits.
+func readDecimal(s []byte, pos int) (n, digits int, ok bool) {
+	for pos+digits < len(s) && '0' <= s[pos+digits] && s[pos+digits] <= '9' {
+		digit := int(s[pos+digits] - '0')
+		digits++
+		if n < 0 || n > (math.MaxInt32-digit)/10 {
+			n = -1
+			continue
 		}
-		n = n*10 + int(c-'0')
-		pos++
+		n = n*10 + digit
 	}
-	return n, pos - start
+	if digits == 0 || n < 0 {
+		return 0, digits, false
+	}
+	return n, digits, true
 }
 
 // resolveWith is the internal implementation of Resolve. The visited map tracks
@@ -1961,7 +1984,11 @@ func (d *Document) resolveWith(ctx context.Context, ref ast.PdfIndirectRef, visi
 	case xref.XRefTypeCompressed:
 		obj, held, err = d.extractFromObjectStream(ctx, entry.ObjStmNum, entry.ObjStmIndex, ref.ObjectNum, visited, checkFormat)
 		if err != nil {
-			return nil, d.refuseTooLarge(ctx, ref.ObjectNum, fmt.Errorf("failed to extract object %d from stream %d: %w", ref.ObjectNum, entry.ObjStmNum, err))
+			err = fmt.Errorf("failed to extract object %d from stream %d: %w", ref.ObjectNum, entry.ObjStmNum, err)
+			if errors.Is(err, parser.ErrObjectTooLarge) {
+				err = fmt.Errorf("%w: %w", ErrMalformedPDF, err) // as one written on its own ([Document.parseNormalObject])
+			}
+			return nil, d.refuseTooLarge(ctx, ref.ObjectNum, err)
 		}
 
 		if d.Logger.Enabled(ctx, slog.LevelDebug) {
@@ -2055,7 +2082,7 @@ func (d *Document) parseNormalObject(ctx context.Context, ref ast.PdfIndirectRef
 	// already triggered the augmentation.
 	var formatViolations []error
 	if checkFormat {
-		formatViolations = d.validateObjectHeaderFormat(entry.Offset, ref.ObjectNum)
+		formatViolations = d.ValidateObjectHeaderFormat(ctx, entry.Offset, ref.ObjectNum)
 	}
 
 	lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, entry.Offset))
@@ -2080,7 +2107,7 @@ func (d *Document) parseNormalObject(ctx context.Context, ref ast.PdfIndirectRef
 		p.WithFormatChecking().WithViolationCap(limits.MaxViolationsPerRule)
 	}
 
-	obj, err := parseWhole(ctx, p)
+	obj, err := p.ParseObject(ctx)
 	if err != nil {
 		// Record the header findings even though the body did not parse. A
 		// failed parse is never cached, so every later resolution of this
@@ -2155,7 +2182,7 @@ func (d *Document) VisitObjectFormatViolations(ctx context.Context, objNum int, 
 	var p *parser.Parser
 	switch entry.Type {
 	case xref.XRefTypeNormal:
-		for _, v := range d.validateObjectHeaderFormat(entry.Offset, objNum) {
+		for _, v := range d.ValidateObjectHeaderFormat(ctx, entry.Offset, objNum) {
 			visit(v)
 		}
 		lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, entry.Offset))
@@ -2164,23 +2191,15 @@ func (d *Document) VisitObjectFormatViolations(ctx context.Context, objNum int, 
 			d.Decrypting(p, objNum, entry.Generation)
 		}
 	case xref.XRefTypeCompressed:
-		d.mu.RLock()
-		data, cached := d.objStmCache[entry.ObjStmNum]
-		d.mu.RUnlock()
-		if !cached {
-			var err error
-			if data, err = d.parseObjectStream(ctx, entry.ObjStmNum, nil); err != nil {
-				d.Logger.Debug("visiting the format violations of an object failed to read its stream",
-					slog.Int("obj", objNum), slog.Int("stream_obj", entry.ObjStmNum), slog.Any("err", err))
-				return
-			}
-			d.cacheObjStm(entry.ObjStmNum, data)
+		data, err := d.objectStream(ctx, entry.ObjStmNum, nil)
+		if err == nil {
+			p, err = data.memberParser(entry.ObjStmIndex, objNum, d.objectLimit())
 		}
-		slot := data.slotFor(entry.ObjStmIndex, objNum)
-		if slot < 0 || data.offsets[slot] < 0 || data.offsets[slot] > len(data.decoded)-data.first {
+		if err != nil {
+			d.Logger.Debug("visiting the format violations of an object failed to read its stream",
+				slog.Int("obj", objNum), slog.Int("stream_obj", entry.ObjStmNum), slog.Any("err", err))
 			return
 		}
-		p = data.parser(data.offsets[slot], data.objectEnd(data.offsets[slot]), d.objectLimit())
 	default:
 		return
 	}

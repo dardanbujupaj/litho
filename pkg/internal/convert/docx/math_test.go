@@ -58,3 +58,35 @@ func TestMath_EquationField(t *testing.T) {
 		t.Errorf("text %q: the cached result shows", got)
 	}
 }
+
+// TestMath_WhereParagraphsAndRunsStand reads an equation wherever the schema
+// puts one: in the body in place of a paragraph, inserted there or in a
+// paragraph, and in what a math paragraph wraps its equations in.
+func TestMath_WhereParagraphsAndRunsStand(t *testing.T) {
+	t.Parallel()
+	const (
+		zone = `<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>`
+		para = `<m:oMathPara>` + zone + `</m:oMathPara>`
+		ins  = `<w:ins w:id="1" w:author="A">`
+	)
+	for name, body := range map[string]string{
+		"inserted in a paragraph":      `<w:p>` + ins + zone + `</w:ins></w:p>`,
+		"in the body":                  para,
+		"inserted in the body":         ins + zone + `</w:ins>`,
+		"math paragraph inserted":      ins + para + `</w:ins>`,
+		"moved to":                     `<w:moveTo w:id="1" w:author="A">` + para + `</w:moveTo>`,
+		"in a cell":                    `<w:tbl><w:tr><w:tc>` + ins + para + `</w:ins><w:p/></w:tc></w:tr></w:tbl>`,
+		"in a content control":         `<w:sdt><w:sdtContent>` + para + `</w:sdtContent></w:sdt>`,
+		"inserted in the paragraph":    `<w:p><m:oMathPara>` + ins + zone + `</w:ins></m:oMathPara></w:p>`,
+		"smart tag in the paragraph":   `<w:p><m:oMathPara><w:smartTag>` + zone + `</w:smartTag></m:oMathPara></w:p>`,
+		"control within the paragraph": `<w:p><m:oMathPara><w:sdt><w:sdtContent>` + zone + `</w:sdtContent></w:sdt></m:oMathPara></w:p>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			formulas := role(build(t, body+`<w:p/>`, nil).root, "Formula")
+			if len(formulas) != 1 || formulas[0].Alt != "𝑥 = 1" {
+				t.Errorf("formulas %+v, want x = 1", formulas)
+			}
+		})
+	}
+}

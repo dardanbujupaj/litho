@@ -16,13 +16,12 @@ import (
 // (office:display). The page style says whether the notes print
 // (sheet.PageSetup Notes).
 func (r *reader) note(sh *sheet.Sheet, a *odf.Element, row, col int) {
-	var paras []string
-	for _, p := range a.Children {
-		if p.Is(odf.NSText, "p") || p.Is(odf.NSText, "h") {
-			var sb strings.Builder
-			r.noteRun(p, &sb, 0)
-			paras = append(paras, sb.String())
-		}
+	ps := allParagraphs(r.ctx, a)
+	paras := make([]string, 0, len(ps))
+	for _, p := range ps {
+		var sb strings.Builder
+		r.noteRun(p, &sb, 0)
+		paras = append(paras, sb.String())
 	}
 	text := strings.Join(paras, "\n")
 	if err := sheet.ChargeNote(limits.BudgetFrom(r.ctx), text); err != nil {

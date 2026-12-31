@@ -307,7 +307,7 @@ func TestRead_ParagraphSpacingTabsAndRise(t *testing.T) {
 	f := flat{
 		styles: `<style:default-style style:family="graphic"><style:paragraph-properties style:tab-stop-distance="1.25cm"/></style:default-style>`,
 		auto: `<style:style style:name="P1" style:family="paragraph"><style:paragraph-properties fo:line-height="150%" style:line-height-at-least="0.5cm"/></style:style>` +
-			`<style:style style:name="P2" style:family="paragraph"><style:paragraph-properties style:tab-stop-distance="2cm"/></style:style>` +
+			`<style:style style:name="P2" style:family="paragraph"><style:paragraph-properties fo:margin-left="1cm" style:tab-stop-distance="2cm"><style:tab-stops><style:tab-stop style:position="3cm" style:type="right" style:leader-text="."/></style:tab-stops></style:paragraph-properties></style:style>` +
 			`<style:style style:name="T1" style:family="text"><style:text-properties fo:font-size="20pt" style:text-position="-33% 50%"/></style:style>` +
 			`<style:style style:name="T2" style:family="text"><style:text-properties fo:font-size="20pt" style:text-position="10%"/></style:style>`,
 		body: page(`<draw:frame svg:width="10cm" svg:height="8cm"><draw:text-box>` +
@@ -321,6 +321,9 @@ func TestRead_ParagraphSpacingTabsAndRise(t *testing.T) {
 	}
 	if !near(ps[1].DefaultTab, cm(2)) || ps[1].LineSpacingAtLeast != 0 {
 		t.Errorf("second paragraph %+v", ps[1])
+	}
+	if s := ps[1].TabStops; len(s) != 1 || !near(s[0].Pos, cm(4)) || s[0].Align != css.TabRight || s[0].Leader != css.TabLeaderDots {
+		t.Errorf("tab stops %+v, want a right one of dots at %v", s, cm(4))
 	}
 	runs := ps[0].Runs
 	for i, want := range []struct{ rise, size float64 }{{0, 18}, {-0.33, 10}, {0.1, 11.6}} {

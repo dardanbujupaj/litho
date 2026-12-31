@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/text"
 )
 
 // boxCost is what one generated box costs the conversion's memory budget:
@@ -77,11 +78,29 @@ func (s *inlineState) chargeLine(l *lineBox) {
 			glyphs += int64(len(it.text.Glyphs))
 		}
 	}
-	if n := limits.TextCost(runs, glyphs); n > 0 {
-		s.e.charge(n, "glyph runs")
+	charge := func(n int64, what string) {
+		if n <= 0 {
+			return
+		}
+		s.e.charge(n, what)
+		if s.e.err == nil {
+			s.root.ifc.lineCharge += n
+		}
 	}
+	charge(limits.TextCost(runs, glyphs), "glyph runs")
 	if len(s.lines) > linesPerBox*(len(s.d.boxes)+1) {
-		s.e.charge(lineHeld(l), "line boxes")
+		charge(lineHeld(l), "line boxes")
+	}
+}
+
+// clearLines drops the lines a layout of b left, which another replaces, and
+// gives back what they were charged.
+func (e *engine) clearLines(b *box) {
+	b.lines = nil
+	if d := b.ifc; d != nil {
+		e.mem.Release(d.lineCharge)
+		e.held -= d.lineCharge
+		d.lineCharge = 0
 	}
 }
 
@@ -122,10 +141,13 @@ const ctxCheckEvery = 1024
 // guard, not spec-mandated: a tagged document nests a dozen roles.
 const maxStructDepth = 200
 
-// maxFloats bounds the floats one block formatting context tracks at once:
-// a float past it is laid out where it stands, without excluding the
-// content beside it, with a warning. Anti-DoS guard, not spec-mandated:
-// placing a float scans the floats tracked, and pages hold a handful.
+// maxFloats bounds the floats of one block formatting context that lie
+// beside each other: a float past it is laid out where it stands, without
+// excluding the content beside it, with a warning. Anti-DoS guard, not
+// spec-mandated: each line box scans the floats beside it, and a page as
+// wide as a page can be ([maxPageSide]) holds a thousand floats 14 points
+// wide in a row. The floats that end above a line cost it nothing
+// ([bfc.at]), so their number has no bound but the memory budget.
 const maxFloats = 1024
 
 // maxRelayouts bounds the extra layout passes of one Layout call: the
@@ -136,11 +158,18 @@ const maxFloats = 1024
 // boxes that each avoid breaks would otherwise double the work per level.
 const maxRelayouts = 10_000
 
-// maxFitPasses bounds the attempts to fit one block formatting context root
-// beside floats (CSS 2.1, 9.5) before it is placed below them. Anti-DoS
-// guard, not spec-mandated: each attempt moves past one float, and a page
-// rarely holds more than a few beside each other.
-const maxFitPasses = 16
+// freeFitPasses is how many attempts to fit a block formatting context root
+// beside floats (CSS 2.1, 9.5) cost nothing of [maxFitWork]: the first ones
+// find how narrow its content gets, and few boxes take more.
+const freeFitPasses = 16
+
+// maxFitWork bounds the boxes and paragraphs ([engine.ticks]) that the
+// attempts past [freeFitPasses] lay out again in one Layout call: 250,000,
+// a second or two. Past it a box goes below all the floats beside it with a
+// warning. Anti-DoS guard, not spec-mandated: each attempt goes past a float
+// and lays the content out again, so many floats beside a large box would
+// cost their product.
+const maxFitWork = 250_000
 
 // maxFragmentationPasses bounds the passes one inline formatting context
 // takes to honour orphans and widows. Anti-DoS guard, not spec-mandated:
@@ -169,11 +198,9 @@ const maxGroupDepth = limits.MaxSourceGroupDepth
 const maxLength = 1 << 20
 
 // maxFontSize bounds the font size the engine lays text out at, in
-// points: a larger one is laid out at this one, with a warning. Overflow
-// guard, not spec-mandated: the text stack scales glyph outlines and
-// advances by the size, and 1000 points, 35 centimetres, is taller than a
-// letter page.
-const maxFontSize = 1000
+// points: a larger one is laid out at this one, with a warning. It is the
+// bound of the text stack, which says why.
+const maxFontSize = text.MaxFontSize
 
 // maxSpacing bounds letter-spacing and word-spacing, in points, either
 // way: a longer one acts as this one. Overflow guard, not spec-mandated:

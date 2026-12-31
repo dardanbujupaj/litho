@@ -32,9 +32,8 @@ func cellHref(href string) string {
 // # Corpus evidence
 //
 //   - libreoffice/xlsx: sc/hyperlink.xlsx links a shape to Sheet2!A1, a
-//     sheet that prints nothing: its Figure stood in a Link element
-//     without an annotation; litho/xlsx: options_hidden_sheets links
-//     cells to hidden sheets alike.
+//     sheet that prints nothing; litho/xlsx: options_hidden_sheets links
+//     cells to hidden sheets.
 func (b *builder) linkHref(href string) string {
 	h := cellHref(href)
 	if target, ok := strings.CutPrefix(h, sheetLink); ok && b.links != nil {
@@ -45,17 +44,25 @@ func (b *builder) linkHref(href string) string {
 	return h
 }
 
-// sheetTarget reads a link target in the book: a sheet's name, quoted or
-// not, then optionally "!" (a workbook's) or "." (an OpenDocument's) and
-// an A1 cell, its "$" signs ignored (ECMA-376 Part 1, 18.3.1.47 location;
-// ODF 1.3 Part 3, 19.910 xlink:href). It returns the index sheetIndex
-// gives the sheet's name, the cell, whether a cell is named, and false
-// when no sheet has that name.
+// sheetTarget reads a link target in the book: a sheet's name, quoted with
+// its own quotes doubled, or not, then optionally "!" (a workbook's) or "."
+// (an OpenDocument's) and an A1 cell, its "$" signs ignored (ECMA-376 Part
+// 1, 18.3.1.47 location; ODF 1.3 Part 3, 19.910 xlink:href). It returns the
+// index sheetIndex gives the sheet's name, the cell, whether a cell is
+// named, and false when no sheet has that name.
 func sheetTarget(sheetIndex func(string) int, target string) (sheet, row, col int, cell, ok bool) {
 	name, ref := target, ""
-	if strings.HasPrefix(target, "'") {
-		if end := strings.Index(target[1:], "'"); end >= 0 {
-			name, ref = target[1:end+1], strings.TrimLeft(target[end+2:], "!.")
+	if quoted, ok := strings.CutPrefix(target, "'"); ok {
+		for end := 0; end < len(quoted); end++ {
+			if quoted[end] != '\'' {
+				continue
+			}
+			if end+1 < len(quoted) && quoted[end+1] == '\'' {
+				end++
+				continue
+			}
+			name, ref = strings.ReplaceAll(quoted[:end], "''", "'"), strings.TrimLeft(quoted[end+1:], "!.")
+			break
 		}
 	} else if i := strings.LastIndexAny(target, "!."); i >= 0 {
 		name, ref = target[:i], target[i+1:]
@@ -76,8 +83,8 @@ func sheetTarget(sheetIndex func(string) int, target string) (sheet, row, col in
 	return sheet, 0, 0, false, true
 }
 
-// pageIndex finds the page that prints a cell in a time that does not
-// grow with the pages: a book of thousands of pages and a hundred
+// pageIndex finds the page that prints a cell in a time that grows with
+// the sheet's print areas and only with the logarithm of its pages: a book of thousands of pages and a hundred
 // thousand links into it resolves each link in a few steps rather than a
 // walk of every page and every sheet name.
 //
@@ -179,7 +186,8 @@ func (ix *pageIndex) cellPage(pages []*pagePlan, si, r, c int) int {
 // sheetLinker turns the links of the pages that mark a target in the
 // book into links to the page that prints their cell, or the first page
 // of their sheet, as LibreOffice exports a link into the book; a link to a
-// sheet or a name that prints no page is dropped. pages are the planned
+// name no sheet has is dropped, as is under Excel's rules one to a sheet
+// that prints no page ([pageIndex.targetPage]). pages are the planned
 // pages, pages[k] printing as page k+1, tables[i] the Table element of
 // page i+1, which the link names as its structure destination (ISO
 // 14289-2, 8.8).

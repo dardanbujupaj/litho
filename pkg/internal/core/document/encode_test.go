@@ -25,6 +25,10 @@ func TestEncodePdfString_RoundTrips(t *testing.T) {
 		"中文標題",
 		"emoji \U0001F600 title",
 		"mixed Ω and ü and ˘",
+		"þÿ",
+		"þÿab",
+		"ÿþab",
+		"ï»¿Café",
 	}
 	for _, want := range cases {
 		got := DecodePdfString(EncodePdfString(want))

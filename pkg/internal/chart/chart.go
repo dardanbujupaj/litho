@@ -1,6 +1,8 @@
 package chart
 
 import (
+	"slices"
+
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
@@ -12,8 +14,8 @@ import (
 // automatic colours, line widths and text properties included, so the
 // renderer draws the model without knowing the file format.
 //
-// A Chart is read-only once a reader returns it and safe for concurrent
-// [Render] calls.
+// A Chart is read-only once a reader returns it. Concurrent [Render] calls on
+// it are safe when its functions, [Chart.Cells] and the others, are.
 type Chart struct {
 	// Title is the main title, nil for none.
 	Title *Title
@@ -135,6 +137,22 @@ type Chart struct {
 	FieldButtons *FieldButtons
 }
 
+// Share returns a copy of c for a caller that sets the fields of a chart and
+// of its axes. All the rest, its groups and their series above all, is shared
+// with c, and neither the caller nor this package changes it.
+func (c *Chart) Share() *Chart {
+	out := *c
+	out.Warnings = slices.Clip(out.Warnings)
+	out.Axes = make([]*Axis, len(c.Axes))
+	for i, a := range c.Axes {
+		if a != nil {
+			b := *a
+			out.Axes[i] = &b
+		}
+	}
+	return &out
+}
+
 // FieldButtons are the field buttons LibreOffice draws on a chart drawn
 // from a pivot table: the page fields in a band across the chart's top,
 // the row fields in a band across its bottom, the column fields and the
@@ -166,12 +184,11 @@ const (
 	// LibreOfficeRules lays the chart out and scales its value axes as
 	// LibreOffice's chart2 does: the rules of an OpenDocument chart.
 	LibreOfficeRules Rules = iota
-	// OfficeRules lays a two-dimensional cartesian chart out and scales
-	// its vertical value axis as Microsoft Office does: the rules of a
-	// DrawingML chart part, and a flat pie or doughnut without data
-	// labels. Labelled and three-dimensional pies, radar charts,
-	// three-dimensional plots and a plot area the file places keep
-	// LibreOffice's layout.
+	// OfficeRules scales value axes and lays the chart out as Microsoft
+	// Office does where its rules are known: the rules of a DrawingML
+	// chart part. Radar charts, a plot area the file places, and pies and
+	// doughnuts whose data labels Office's layout does not size keep
+	// LibreOffice's layout of the title, legend and plot area.
 	OfficeRules
 )
 
@@ -203,7 +220,7 @@ const (
 	// radarChart).
 	Radar
 	// Unsupported is a chart kind the renderer does not draw, as a
-	// funnel or a box and whisker chart of Office 2016 (MS-ODRAWXML,
+	// region map or a mix of kinds of Office 2016 (MS-ODRAWXML,
 	// 2.24.3.53 ST_SeriesLayout): its axes are drawn, scaled to its last
 	// series alone, its categories on the ticks, and no series; its
 	// legend keys are circles.
@@ -886,7 +903,8 @@ const (
 	// DateAxis spaces categories by their dates; it is drawn as a category
 	// axis.
 	DateAxis
-	// SeriesAxis is the depth axis of a 3D chart; it is not drawn.
+	// SeriesAxis is the depth axis of a 3D chart, whose labels name the
+	// rows of a group with [Group.Rows].
 	SeriesAxis
 )
 

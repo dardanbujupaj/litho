@@ -137,10 +137,11 @@ func (l *layouter) assemble(f *face, asm *mt.Assembly, vertical bool, t, size fl
 		return sNonExt + float64(float64(r)*sExt) - float64(o*float64(count(r)-1))
 	}
 	rmin := 0
-	if need := (t - sNonExt + float64(omin*float64(nNonExt-1))) / sExtNonOverlapping; need > 0 {
+	need := (t - sNonExt + float64(omin*float64(nNonExt-1))) / sExtNonOverlapping
+	if need > 0 {
 		rmin = int(math.Ceil(min(need, MaxAssemblyGlyphs))) // fits int: at most MaxAssemblyGlyphs
 	}
-	if count(rmin) > MaxAssemblyGlyphs {
+	if need > MaxAssemblyGlyphs || count(rmin) > MaxAssemblyGlyphs {
 		rmin = max(0, (MaxAssemblyGlyphs-nNonExt)/nExt)
 		l.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a stretched operator was cut to %d glyphs", MaxAssemblyGlyphs))
 	}

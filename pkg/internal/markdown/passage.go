@@ -54,8 +54,18 @@ type inlineMark struct {
 	mark
 	// outer is the one that holds it, nil when none does.
 	outer *inlineMark
+	// holders counts those that hold it.
+	holders int
 	// order places it among those of its passage: after those it holds.
 	order int
+}
+
+// nesting returns how many marks hold what m holds, m included.
+func (m *inlineMark) nesting() int {
+	if m == nil {
+		return 0
+	}
+	return m.holders + 1
 }
 
 // visit asks a page for content.
@@ -87,8 +97,8 @@ func (w *writer) passage(n *node) *passage {
 			at++
 		}
 		inner := outer
-		if m, ok := inlineMarks[n.role]; ok {
-			inner = &inlineMark{mark: m, outer: outer}
+		if m, ok := inlineMarks[n.role]; ok && outer.nesting() < maxMarkNesting {
+			inner = &inlineMark{mark: m, outer: outer, holders: outer.nesting()}
 		}
 		for _, kid := range n.kids {
 			walk(kid, inner)

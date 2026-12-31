@@ -1,11 +1,13 @@
 package layout
 
 import (
+	"fmt"
 	"math"
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // cblock is a containing block: the content box edges a box resolves its
@@ -304,10 +306,7 @@ func (mc *marginState) alignFloats(y float64) {
 			continue
 		}
 		f.box.shift(0, dy)
-		if f.idx >= 0 && f.idx < len(f.bc.floats) {
-			f.bc.floats[f.idx].y0 += dy
-			f.bc.floats[f.idx].y1 += dy
-		}
+		f.bc.shiftFloat(f.idx, dy)
 		f.y = y
 	}
 }
@@ -387,10 +386,7 @@ func (mc *marginState) commitFloats(y float64) {
 				continue
 			}
 			f.box.shift(0, dy)
-			if f.idx >= 0 && f.idx < len(f.bc.floats) {
-				f.bc.floats[f.idx].y0 += dy
-				f.bc.floats[f.idx].y1 += dy
-			}
+			f.bc.shiftFloat(f.idx, dy)
 		}
 	}
 	mc.floats = nil
@@ -1167,7 +1163,8 @@ func (e *engine) layoutBFCRoot(b *box, cb cblock, bc *bfc, top float64) {
 	left, right := cb.x, cb.x+cb.w
 	rtl := cb.rtl(b)
 	l, r := bc.band(top, 0, left, right)
-	for pass := range maxFitPasses {
+	for pass := 0; ; pass++ {
+		work := e.ticks
 		resolveEdges(b, cb.w)
 		// The sizing keywords resolve in the space the margin box is laid
 		// out in, a stretch fit included (CSS Sizing 4, 6.1).
@@ -1196,10 +1193,14 @@ func (e *engine) layoutBFCRoot(b *box, cb cblock, bc *bfc, top float64) {
 			return
 		}
 		l2, r2 := bc.band(top, h, left, right)
-		if fitsBeside(b, l2, r2, left, right) || pass == maxFitPasses-1 {
+		if fitsBeside(b, l2, r2, left, right) {
 			return
 		}
-		if (l2 > l+eps || r2 < r-eps) && !bc.crossed(top, h, left, right) {
+		if pass >= freeFitPasses {
+			e.fitWork += e.ticks - work
+		}
+		spent := pass >= freeFitPasses && e.fitWork > maxFitWork
+		if (l2 > l+eps || r2 < r-eps) && !spent && !bc.crossed(top, h, left, right) {
 			// Laid out in the space beside the floats at its top, the box
 			// grows down beside a float that narrows it further: try the
 			// narrower space at the same top before moving down, as a box
@@ -1217,7 +1218,22 @@ func (e *engine) layoutBFCRoot(b *box, cb cblock, bc *bfc, top float64) {
 			return
 		}
 		top = next
+		if spent {
+			e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("more than %d boxes laid out again to fit beside floats: later ones go below them", maxFitWork), top)
+			top = max(top, bc.clearTo(css.ClearBoth))
+		}
 		l, r = bc.band(top, 0, left, right)
+		// A box wider than the space it was laid out in takes no less in
+		// a narrower one: it passes the floats that leave it less room
+		// without a layout beside each.
+		for w := b.borderW(); w > r-l+eps && w > hi-lo+eps && bc.narrowed(top, 0, left, right); {
+			next := bc.below(top, 0)
+			if math.IsInf(next, 1) {
+				break
+			}
+			top = next
+			l, r = bc.band(top, 0, left, right)
+		}
 	}
 }
 
@@ -1326,7 +1342,9 @@ func (e *engine) layoutOwnContext(b *box, cb cblock) {
 	if b == e.rootBox {
 		// The document's formatting context keeps clear the boxes the
 		// previous pass wrapped (framewrap.go).
-		own.floats = e.seedWraps(e.wraps)
+		for _, r := range e.seedWraps(e.wraps) {
+			own.add(r)
+		}
 	}
 	if ratioH && contentMinimum(b) && b.st.FlexOrGrid() && !wrapsColumns(b) {
 		// A flex or grid container lays its content out against its
@@ -1467,7 +1485,7 @@ func (e *engine) layoutBlockKids(b *box, cb cblock, bc *bfc, cursor float64, mc 
 	restore := func(s snapshot) float64 {
 		e.clampRestore(s.clamp)
 		*mc = s.mc.clone()
-		bc.floats = bc.floats[:s.floats]
+		bc.truncate(s.floats)
 		e.rollbackWarnings(s.warnings)
 		return s.cursor
 	}
@@ -1895,7 +1913,7 @@ func avoidsBetween(a, b *box) bool {
 // Fragmentation 3, 4.1: a break between a box and its first child is the
 // break before the parent too).
 func avoidedBefore(b *box) bool {
-	for depth := 0; b != nil && b.parent != nil && depth < maxAvoidDepth; depth++ {
+	for b != nil && b.parent != nil {
 		var prev *box
 		for _, k := range b.parent.kids {
 			if k == b {
@@ -1912,11 +1930,6 @@ func avoidedBefore(b *box) bool {
 	}
 	return false
 }
-
-// maxAvoidDepth bounds the ancestors [avoidedBefore] climbs. Anti-DoS
-// guard, not spec-mandated: a break before a box that deep is decided
-// by its nearer ancestors already.
-const maxAvoidDepth = 64
 
 // straddles reports whether b's border box crosses a page cut.
 func (e *engine) straddles(b *box) bool {
@@ -2078,6 +2091,7 @@ func (e *engine) layoutFloat(f *box, cb cblock, bc *bfc, minY float64) int {
 		if r.area = e.fragmentedShape(f, f.st.ShapeOutside, cb.w, r.y0, r.y1); r.area == nil {
 			r.area = e.newFloatShape(f, f.st.ShapeOutside, cb.w)
 		}
+		bc.changed(i)
 	}
 	if i >= 0 && clampPage >= 0 {
 		// The text wraps around the part of the float over the page
@@ -2089,6 +2103,7 @@ func (e *engine) layoutFloat(f *box, cb cblock, bc *bfc, minY float64) int {
 		if r.area != nil {
 			r.area.moveDown(f.y - f.m[css.Top] - r.y0)
 		}
+		bc.changed(i)
 	}
 	return i
 }

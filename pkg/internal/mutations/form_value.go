@@ -25,7 +25,7 @@ const (
 	fieldFlagMultiSelect = 1 << 21
 )
 
-// fieldValue is the value [SetFormField] or [SetFormFieldValues] writes:
+// fieldValue is the value [EditRun.SetFormField] or [EditRun.SetFormFieldValues] writes:
 // values, and whether they are a list box's selections, which /V holds as an
 // array (ISO 32000-1, Table 230).
 type fieldValue struct {

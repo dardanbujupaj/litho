@@ -1,13 +1,10 @@
 package picture
 
 import (
-	"bytes"
+	"cmp"
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -34,11 +31,6 @@ const (
 // Anti-DoS guard of litho's stack, not spec-mandated.
 const maxSVGDepth = 20
 
-// maxSVGScanTokens bounds the XML tokens read to find the root's title and
-// description. Anti-DoS guard, not spec-mandated: they are the root's
-// first children in practice (SVG 2, 5.9), and the scan stops there.
-const maxSVGScanTokens = 4096
-
 // svg draws the SVG file data on a page of its own, as vector content
 // tagged as a Figure: drawn by package svg as an HTML page draws an SVG
 // picture, its text shaped in fonts and falling back as Chromium does, its
@@ -55,15 +47,11 @@ func (c *converter) svg(ctx context.Context, data []byte, fonts *text.Fonts) err
 	case err != nil:
 		return err
 	}
-	root := scanSVGRoot(data)
-	w, h := svgSize(doc.Size(), root)
+	w, h := svgSize(doc)
 	c.pages++
 	pw, ph, r := c.pageFor(w, h)
-	fig := &typeset.StructElem{Role: "Figure", Alt: root.title}
-	if fig.Alt == "" {
-		fig.Alt = root.desc
-	}
-	c.doc.Metadata.Title = root.title
+	c.doc.Metadata.Title = doc.Title()
+	fig := &typeset.StructElem{Role: "Figure", Alt: cmp.Or(c.doc.Metadata.Title, doc.Description())}
 	var content []typeset.Fragment
 	if frags := doc.Draw(ctx, r); len(frags) > 0 {
 		frags, lossy := typeset.FitDepth(frags, maxSVGDepth)
@@ -86,12 +74,13 @@ func (c *converter) svg(ctx context.Context, data []byte, fonts *text.Fonts) err
 // svgSize returns a drawing's page size in points: its width and height,
 // one of them through its ratio when the other is missing (CSS Images 3,
 // 4.3), else its view box, in CSS pixels, else 300 by 150 CSS pixels.
-func svgSize(s svg.Size, root svgRoot) (float64, float64) {
+func svgSize(doc *svg.Document) (float64, float64) {
 	w, h := defaultSVGWidth, defaultSVGHeight
+	s := doc.Size()
 	ratio := s.Ratio
-	if root.viewW > 0 && root.viewH > 0 {
-		w, h = root.viewW*cssPixel, root.viewH*cssPixel
-		ratio = root.viewW / root.viewH
+	if vw, vh, ok := doc.ViewBox(); ok {
+		w, h = vw*cssPixel, vh*cssPixel
+		ratio = vw / vh
 	}
 	switch {
 	case s.HasWidth && s.HasHeight:
@@ -109,87 +98,6 @@ func svgSize(s svg.Size, root svgRoot) (float64, float64) {
 	}
 	if !(w > 0) || !(h > 0) {
 		w, h = defaultSVGWidth, defaultSVGHeight
-	}
-	return w, h
-}
-
-// svgRoot is what the root element of an SVG file states that the page
-// needs: its view box's size and the text of its first title and desc
-// children.
-type svgRoot struct {
-	viewW, viewH float64
-	title, desc  string
-}
-
-// scanSVGRoot reads the root element of an SVG file and its first title
-// and desc children. A file that does not read as XML gives what was read
-// before the fault.
-func scanSVGRoot(data []byte) svgRoot {
-	var root svgRoot
-	d := xml.NewDecoder(bytes.NewReader(data))
-	d.Strict = false
-	depth := 0
-	var collect *string
-	var text strings.Builder
-	for range maxSVGScanTokens {
-		tok, err := d.Token()
-		if err != nil {
-			break
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			depth++
-			if depth == 1 {
-				for _, a := range t.Attr {
-					if a.Name.Local == "viewBox" {
-						root.viewW, root.viewH = viewBoxSize(a.Value)
-					}
-				}
-			}
-			if depth == 2 && collect == nil {
-				switch {
-				case t.Name.Local == "title" && root.title == "":
-					collect = &root.title
-				case t.Name.Local == "desc" && root.desc == "":
-					collect = &root.desc
-				}
-				text.Reset()
-			}
-		case xml.CharData:
-			if collect != nil && text.Len() < maxTextBytes {
-				text.Write(t)
-			}
-		case xml.EndElement:
-			if depth == 2 && collect != nil {
-				*collect = strings.Join(strings.Fields(text.String()), " ")
-				collect = nil
-			}
-			depth--
-			if depth == 0 {
-				return root
-			}
-		}
-	}
-	return root
-}
-
-// maxTextBytes caps the text of a title or a description read. Anti-DoS
-// guard, not spec-mandated: a description is read by people, a few
-// hundred characters.
-const maxTextBytes = 4096
-
-// viewBoxSize returns the width and height of a viewBox attribute (SVG 2,
-// 8.6: min-x, min-y, width, height, separated by white space or commas),
-// 0, 0 when it does not parse or a side is not positive.
-func viewBoxSize(v string) (float64, float64) {
-	f := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' })
-	if len(f) != 4 {
-		return 0, 0
-	}
-	w, err1 := strconv.ParseFloat(f[2], 64)
-	h, err2 := strconv.ParseFloat(f[3], 64)
-	if err1 != nil || err2 != nil || !(w > 0) || !(h > 0) || w > 1e9 || h > 1e9 {
-		return 0, 0
 	}
 	return w, h
 }

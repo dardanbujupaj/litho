@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"slices"
 	"unsafe"
-
-	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // Measurer measures parts of one formula that hold one another: an element
 // it has laid out keeps its box, so the parts around it cost what they add.
 // An element must not change once a part that holds it is measured.
+//
+// A Measurer is not safe for concurrent use, and it lays out with its
+// [Setter], which is not either.
 type Measurer struct{ l *layouter }
 
 // measuredBox is the box of an element laid out in style st under c, own the
@@ -30,7 +31,9 @@ const measuredCost = int64(unsafe.Sizeof(Style{})+unsafe.Sizeof(measuredBox{})) 
 // Measurer returns a measurer of the parts of one formula, whose boxes count
 // against ctx's memory budget until [Measurer.Close].
 func (s *Setter) Measurer(ctx context.Context) *Measurer {
-	return &Measurer{l: &layouter{ctx: ctx, s: s, mem: limits.BudgetFrom(ctx), boxes: map[*Element]measuredBox{}}}
+	l := newLayouter(ctx, s)
+	l.boxes = map[*Element]measuredBox{}
+	return &Measurer{l: l}
 }
 
 // Measure lays root out as [Setter.Layout] does and returns its size alone: a

@@ -408,7 +408,7 @@ var ErrFieldValueNotAddressable = errors.New("form field value has no indirect r
 
 // ErrFormFieldNotFound reports a form field name the document does not carry.
 //
-// [SetFormField] looks for the name in the interactive form's /Fields (ISO
+// [EditRun.SetFormField] looks for the name in the interactive form's /Fields (ISO
 // 32000-1, 12.7.2) and among the widget annotations the pages carry
 // (12.5.6.19). A name found in neither, including in a document with no form at
 // all, is the caller's mistake: inventing the field would leave a value no
@@ -420,8 +420,8 @@ var ErrFormFieldNotFound = errors.New("form field not found")
 // button or a signature field, a state no widget of a check box or radio
 // button group shows, a value outside the options of a choice field the user
 // cannot type into, or several selections for a field that allows one (see
-// [SetFormField] and [SetFormFieldValues]). pdf.ErrFormFieldValue is this
-// value.
+// [EditRun.SetFormField] and [EditRun.SetFormFieldValues]).
+// pdf.ErrFormFieldValue is this value.
 var ErrFormFieldValue = errors.New("value the form field cannot hold")
 
 // ErrNoFontCovers reports a line of text no program the fonts offered cover,
@@ -436,7 +436,7 @@ var ErrFlattenIncomplete = errors.New("the form cannot be flattened in full")
 
 // ErrTextNotEncodable reports stamp text a standard font cannot draw.
 //
-// [StampText] writes a standard font's text in WinAnsiEncoding (ISO 32000-1,
+// [EditRun.StampText] writes a standard font's text in WinAnsiEncoding (ISO 32000-1,
 // Annex D.2), one byte a character. A character outside it has no code to
 // show, and writing the text's UTF-8 bytes instead puts mojibake on the page,
 // so the stamp is refused and the caller supplies a font that covers the text.
@@ -509,35 +509,19 @@ var ErrSpansOverlap = errors.New("byte spans overlap")
 // Deleting a page means unhooking every reference that reaches it, and each
 // prune owns one kind: the structure tree through /Pg, the outline through
 // /Dest and /A, the named-destination trees, and a field's /Kids through its
-// widgets' /P. Each walk is bounded, and each bound stops the walk without
-// telling anyone. The rewrite then copies whatever the catalog still reaches,
-// so a reference the walk never visited keeps the page and its content stream
-// in the output: the result is a document reporting one fewer page while still
-// carrying that page's bytes, which is the shape a caller deleting a page to
-// remove what is on it least expects.
+// widgets' /P. A structure tree is read down to [document.MaxTreeDepth], and
+// the other walks stop short when ctx ends. The rewrite would then copy
+// whatever the catalog still reaches, so a reference the walk never visited
+// keeps the page and its content stream in the output: the result is a document
+// reporting one fewer page while still carrying that page's bytes, which is the
+// shape a caller deleting a page to remove what is on it least expects.
 //
 // Reporting beats performing the deletion halfway, the same judgement
 // [ErrSanitizationIncomplete] records: the error reaches the writer before
 // anything is written, so the caller gets no document rather than one that
-// silently kept what it asked to remove. Real documents nest a few dozen levels
-// in any of these structures, so none of them reaches this.
+// silently kept what it asked to remove. Real documents nest a few dozen levels,
+// so none of them reaches this.
 var ErrPagePruneIncomplete = errors.New("a page-delete prune stopped at its depth bound, so the deleted page would survive in the output")
-
-// ErrAttachmentTreeIncomplete reports an EmbeddedFiles name tree the walk could
-// not read to the bottom, because it nests deeper than maxAttachmentTreeDepth.
-//
-// Adding, removing, splitting and merging all rebuild the whole tree from what
-// the walk collected, so an entry below the bound is absent from the collection
-// and therefore absent from the rebuilt tree: it is destroyed, not kept. The
-// same truncation makes a removal match nothing and report success having
-// removed nothing.
-//
-// Reporting beats performing the edit halfway, the judgement
-// [ErrSanitizationIncomplete] already records. Every measured outcome here is
-// silent data loss or a false success, so a caller that gets an error can
-// decide what to do, where one that gets neither cannot. Real trees nest two or
-// three levels, so no ordinary document reaches this.
-var ErrAttachmentTreeIncomplete = errors.New("embedded-files tree nests deeper than the attachment walk can read, so rebuilding it would drop entries")
 
 // ErrSignatureFieldUnavailable reports a signature field name that cannot take
 // the signature: a field of that name exists and is not a signature field, is

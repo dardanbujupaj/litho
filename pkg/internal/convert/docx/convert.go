@@ -2,7 +2,6 @@ package docx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -15,6 +14,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -170,7 +170,8 @@ func (d *document) convert() (*typeset.Document, error) {
 	if d.opts.Comments == models.CommentsMargin {
 		marginComments = pg.marginComments
 	}
-	lay := func() (*layout.Result, error) {
+	pass := func() (*layout.Result, error) {
+		pg.reset()
 		return layout.Layout(d.ctx, tree, d.fonts, layout.Options{
 			NoLineGap:      d.settings.noLeading,
 			Page:           first,
@@ -191,61 +192,41 @@ func (d *document) convert() (*typeset.Document, error) {
 			Logger:         d.opts.Logger,
 		})
 	}
-	// Each pass that lays the document out again drops the result before
-	// it, which gives back what its pages hold.
-	res, err := lay()
+	// lay lays the document out. A single page whose content passes 14,400
+	// points is laid out again on the tallest one; a shorter document keeps
+	// the page it was laid out on.
+	lay := func() (*layout.Result, error) {
+		res, err := pass()
+		if err == nil && single && len(res.Pages) > 1 && fittedLimit > office.MaxPageSide && !pg.tall && pg.height == 0 {
+			pg.tall = true
+			res.Release()
+			res, err = pass()
+		}
+		if err == nil {
+			err = d.err
+		}
+		if err != nil {
+			return nil, err
+		}
+		return res, nil
+	}
+	// A footnote numbered on each page takes its page's number, a page whose
+	// running head is taller than measured or whose edges a continuous section
+	// moves a box that takes them, and a table of contents the pages its
+	// headings landed on: the document is laid out again until they settle.
+	parts := []office.Settling{
+		{Next: func(res *layout.Result) func() { return d.pageNotes.Next(res.Anchors) }, Message: office.NoteNumbersMessage},
+		{Next: func(res *layout.Result) func() { return office.NextTexts(d.tocPages(pg, res)) }, Message: office.IndexPagesMessage},
+	}
+	if !single {
+		parts = append(parts, office.Settling{Next: func(*layout.Result) func() { return pg.next() }, Message: office.RunningHeadsMessage})
+	}
+	res, unsettled, err := office.Settle(lay, parts...)
 	if err != nil {
 		return nil, err
 	}
-	if d.err != nil {
-		return nil, d.err
-	}
-	for pass := 0; len(d.pageNotes) > 0 && pass < maxNotePasses && d.renumberNotes(res.Anchors); pass++ {
-		// A footnote numbered on each page takes its page's number: the
-		// document is laid out again with it.
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-		if d.err != nil {
-			return nil, d.err
-		}
-	}
-	for pass := 0; !single && pass < maxRunningHeadPasses && pg.relayout(); pass++ {
-		// A running head made a header or footer taller than measured, or a
-		// continuous section moved the edges of the text: the pages are laid
-		// out again on boxes that take them.
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-		if d.err != nil {
-			return nil, d.err
-		}
-	}
-	// A table of contents is numbered from where the headings landed,
-	// then laid out again until the numbers settle.
-	for pass := 1; d.toc != nil && pass < maxIndexPasses && d.updateTOCPages(pg, res); pass++ {
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-		if d.err != nil {
-			return nil, d.err
-		}
-	}
-	if single && len(res.Pages) > 1 && fittedLimit > office.MaxPageSide {
-		// The content passes 14,400 points: it is laid out again on the
-		// tallest single page. A shorter document keeps the page it was
-		// laid out on.
-		pg.tall = true
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-		if d.err != nil {
-			return nil, d.err
-		}
+	for _, m := range unsettled {
+		d.warn(warn.LimitReached, warn.Approximated, m)
 	}
 	if single && len(res.Pages) == 1 && d.placeOnSinglePage(res) {
 		// The drawings positioned from the page's middle or bottom moved
@@ -256,9 +237,6 @@ func (d *document) convert() (*typeset.Document, error) {
 		again, err := lay()
 		if err != nil {
 			return nil, err
-		}
-		if d.err != nil {
-			return nil, d.err
 		}
 		if len(again.Pages) == 1 {
 			res.Release()
@@ -297,10 +275,6 @@ func (d *document) placeOnSinglePage(res *layout.Result) bool {
 // when a style was written after it was shared, which every node holding
 // it would see. The package's tests set it.
 var checkSharedStyles bool
-
-// errSharedStyleWritten reports a style written after it was shared: a
-// converter bug.
-var errSharedStyleWritten = errors.New("a node's style was written after it was shared")
 
 // share returns the style of the conversion equal to st, adopting a copy
 // of st when there is none: st stays the caller's, the result is read

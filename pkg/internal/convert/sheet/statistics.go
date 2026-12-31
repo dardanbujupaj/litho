@@ -689,7 +689,7 @@ func (p *fparser) joinTexts(fn string, args []fval) (fval, bool) {
 	size := 0
 	// add adds a text, and reports whether a cell still holds them all.
 	add := func(s string) bool {
-		if s != "" || blanks {
+		if s != "" || blanks && sep != "" {
 			parts = append(parts, s)
 			size += len(s) + len(sep)
 		}
@@ -718,7 +718,7 @@ func (p *fparser) joinTexts(fn string, args []fval) (fval, bool) {
 		// those between are empty.
 		next, fits := int64(0), true
 		fill := func(to int64) {
-			for ; blanks && fits && next < to; next++ {
+			for ; blanks && sep != "" && fits && next < to && p.e.live(); next++ {
 				fits = add("")
 			}
 		}
@@ -773,10 +773,10 @@ func (p *fparser) subtotal(args []fval) (fval, bool) {
 		return fval{v: *a.failed}, true
 	}
 	return p.aggregated(subtotalNames[int(kind)-1], args[1:], numbersOf{}, func(v fval) bool { // fits int: checked above
-		if v.sheet < 0 || v.sheet >= len(p.e.grids) || p.e.grids[v.sheet] == nil {
+		if p.e.grid(v.sheet) == nil {
 			return false
 		}
-		g := p.e.grids[v.sheet]
+		g := p.e.grid(v.sheet)
 		if r := g.rows[v.row-1]; r != nil && (r.Filtered || visible && r.Hidden) {
 			return true
 		}
@@ -843,10 +843,10 @@ func (p *fparser) anyAggregate(args []fval) (fval, bool) {
 	of := numbersOf{errors: leaves&2 != 0}
 	filtered := false
 	skip := func(v fval) bool {
-		if v.row == 0 || v.sheet < 0 || v.sheet >= len(p.e.grids) || p.e.grids[v.sheet] == nil {
+		if v.row == 0 || p.e.grid(v.sheet) == nil {
 			return false
 		}
-		g := p.e.grids[v.sheet]
+		g := p.e.grid(v.sheet)
 		if r := g.rows[v.row-1]; r != nil && r.Hidden {
 			if leaves&1 != 0 {
 				return true
@@ -884,9 +884,19 @@ func (p *fparser) anyAggregate(args []fval) (fval, bool) {
 // CallsSubtotal reports whether the formula f calls SUBTOTAL, or AGGREGATE,
 // which leave each other out.
 func CallsSubtotal(f string) bool {
-	if len(f) < len("SUBTOTAL(") {
-		return false
+	for {
+		name, rest, ok := strings.Cut(f, "(")
+		if !ok {
+			return false
+		}
+		if endsFold(name, "SUBTOTAL") || endsFold(name, "AGGREGATE") {
+			return true
+		}
+		f = rest
 	}
-	f = strings.ToUpper(f)
-	return strings.Contains(f, "SUBTOTAL(") || strings.Contains(f, "AGGREGATE(")
+}
+
+// endsFold reports whether s ends with suffix, whatever the case of either.
+func endsFold(s, suffix string) bool {
+	return len(s) >= len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix)
 }

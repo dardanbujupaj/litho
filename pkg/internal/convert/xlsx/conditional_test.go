@@ -5,6 +5,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -58,7 +59,7 @@ func TestRead_ConditionalFormats(t *testing.T) {
 		len(between.Values) != 2 || between.Values[0].Number != 1 || between.Values[1] != (sheet.Value{Kind: sheet.Text, Text: `x"y`}) {
 		t.Errorf("between %+v", between)
 	}
-	if s := between.Style; s == nil || !s.Font.Bold || s.Font.Color != rgb(0xFF0000) || s.Fill.Color != rgb(0x92D050) || s.Format != "" {
+	if s := between.Style; s == nil || !s.Font.Bold || s.Font.Color != ooxml.RGB(0xFF0000) || s.Fill.Color != ooxml.RGB(0x92D050) || s.Format != "" {
 		t.Errorf("first differential style %+v", between.Style)
 	}
 	if equal.Formula != "" || len(equal.Values) != 1 || equal.Values[0] != (sheet.Value{Kind: sheet.Text, Text: "ab"}) {
@@ -71,13 +72,13 @@ func TestRead_ConditionalFormats(t *testing.T) {
 	if len(ext) != 2 || cf[2].Ranges[0] != (sheet.Range{LastRow: 1}) {
 		t.Fatalf("extension rules %+v", cf[2])
 	}
-	if b := ext[0]; b.Kind != sheet.RuleText || b.Operator != "beginsWith" || b.Formula != "" || b.Values[0].Text != "ab" || b.Style == nil || b.Style.Fill.Color != rgb(0xFFFF00) {
+	if b := ext[0]; b.Kind != sheet.RuleText || b.Operator != "beginsWith" || b.Formula != "" || b.Values[0].Text != "ab" || b.Style == nil || b.Style.Fill.Color != ooxml.RGB(0xFFFF00) {
 		t.Errorf("extension rule %+v", b)
 	}
 	if e := ext[1]; e.Formula != "Nowhere!$B$1" {
 		t.Errorf("a reference to no sheet %+v", e)
 	}
-	if equal.Style == nil || equal.Style.Format != "0.000" || equal.Style.Border[css.Bottom].Color != rgb(0x0000FF) || equal.Style.Font.Bold {
+	if equal.Style == nil || equal.Style.Format != "0.000" || equal.Style.Border[css.Bottom].Color != ooxml.RGB(0x0000FF) || equal.Style.Font.Bold {
 		t.Errorf("equal %+v %+v", equal, equal.Style)
 	}
 	rules := cf[1].Rules
@@ -128,10 +129,10 @@ func TestRead_ConditionalFormats(t *testing.T) {
 	if v := rules[9].Values; len(v) != 2 || v[1] != (sheet.Value{Kind: sheet.Text, Text: "=$A$1*2"}) {
 		t.Errorf("formula threshold %+v", v)
 	}
-	if s := rules[8].Scale; len(s) != 2 || s[0] != rgb(0xFF0000) || s[1] != rgb(0x0000FF) {
+	if s := rules[8].Scale; len(s) != 2 || s[0] != ooxml.RGB(0xFF0000) || s[1] != ooxml.RGB(0x0000FF) {
 		t.Errorf("scale %+v", s)
 	}
-	if rules[10].Bar != rgb(0x638EC6) {
+	if rules[10].Bar != ooxml.RGB(0x638EC6) {
 		t.Errorf("bar %+v", rules[10].Bar)
 	}
 	// The extended bar's axis is automatic, the plain one's none; both
@@ -197,11 +198,11 @@ func TestRead_DataBarExtension(t *testing.T) {
 		t.Fatalf("%d rules, want 2", len(rules))
 	}
 	r := rules[0]
-	if r.BarMinLength != 0 || r.BarMaxLength != 1 || !r.BarRightToLeft || r.BarBorder != rgb(0x00FF00) || r.BarNegativeBorder != rgb(0x0000FF) || r.BarAxisColor != rgb(0x000080) {
+	if r.BarMinLength != 0 || r.BarMaxLength != 1 || !r.BarRightToLeft || r.BarBorder != ooxml.RGB(0x00FF00) || r.BarNegativeBorder != ooxml.RGB(0x0000FF) || r.BarAxisColor != ooxml.RGB(0x000080) {
 		t.Errorf("first extension %+v", r)
 	}
 	r = rules[1]
-	if r.BarMinLength != 0.1 || r.BarMaxLength != 0.9 || r.BarRightToLeft || r.BarBorder != rgb(0x63C384) || r.BarNegativeBorder != r.BarBorder {
+	if r.BarMinLength != 0.1 || r.BarMaxLength != 0.9 || r.BarRightToLeft || r.BarBorder != ooxml.RGB(0x63C384) || r.BarNegativeBorder != r.BarBorder {
 		t.Errorf("second extension, the defaults %+v", r)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"hash/adler32"
 	"io"
 	"math"
+	"slices"
 	"sync"
 
 	"github.com/andybalholm/brotli"
@@ -133,6 +134,21 @@ func collect(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
 	return out, err
 }
 
+// BehindImageCodec reports whether the filter chain of a stream of dict, whose
+// /Filter holds no reference, has a filter that decodes to the samples of an
+// image and to nothing else (ISO 32000-1, 7.4.6 to 7.4.9), named in full or by
+// its abbreviation (8.9.7, Table 94).
+func BehindImageCodec(dict ast.PdfDict) bool {
+	names, err := streamFilterNames(dict)
+	return err == nil && slices.ContainsFunc(names, func(name ast.PdfName) bool {
+		switch name {
+		case "DCTDecode", "DCT", "JPXDecode", "JBIG2Decode", "CCITTFaxDecode", "CCF":
+			return true
+		}
+		return false
+	})
+}
+
 // Decodable reports whether the built-in decoders can handle the named
 // stream filter without a plugin. It mirrors the cases of applyDecodeFilter;
 // unknown filters are excluded. Keep this in sync with applyDecodeFilter.
@@ -202,8 +218,8 @@ type DecodeReport struct {
 	// litho cannot decode them. Each left its input still encoded.
 	Skipped []ast.PdfName
 	// Damaged lists, in chain order, the filters that met damaged data and
-	// handed on only the bytes decoded before the damage (see
-	// [keepsDamagedPrefix]).
+	// handed on only the bytes decoded before the damage, or an image without
+	// the parts its data lacks (see [keepsDamagedPrefix]).
 	Damaged []ast.PdfName
 	// Salvaged lists, in chain order, the filters whose data broke a rule of
 	// its format that does not delimit it, and decoded whole all the same: a
@@ -333,6 +349,10 @@ func decodeChain(ctx context.Context, stream ast.PdfStream, d *Decoder, strict b
 // nothing to tell it from a whole image. In the first row nothing decoded
 // before it, and the decoder refuses the data as a feature it lacks.
 //
+// A DCTDecode or JPXDecode image that lacks some of its coded data keeps the
+// samples the rest gives, at the image's whole size, and so does a JBIG2Decode
+// image whose JBIG2Globals stream is damaged ([jbig2Globals]).
+//
 // Every other filter either keeps a damaged stream's output itself or fails.
 //
 // # Corpus evidence
@@ -355,6 +375,11 @@ func decodeChain(ctx context.Context, stream ast.PdfStream, d *Decoder, strict b
 //     BrotliDecode streams is damaged.
 //   - All corpora: none of the 8061 CCITTFaxDecode streams enters
 //     uncompressed mode in any row, so none is reported incomplete for it.
+//   - All corpora: no JPXDecode image lacks coded data, so none is reported
+//     incomplete.
+//   - All corpora: five DCTDecode images lack coded data and are reported
+//     incomplete, four in pdfjs issue11230.pdf and one in pdfjs bug1130815.pdf.
+//     Reporting them leaves their samples unchanged.
 func keepsDamagedPrefix(decoded []byte, err error) bool {
 	return len(decoded) > 0 && (errors.Is(err, ErrInvalidASCIIHex) || errors.Is(err, ErrInvalidASCII85) || errors.Is(err, errDamagedData))
 }
@@ -781,20 +806,18 @@ func openFlate(data []byte) (rc io.ReadCloser, framed bool, err error) {
 }
 
 // tolerantReader ends a stream where its decoder fails, once the decoder has
-// produced data, if tolerate accepts the error: the tolerance
-// decodeFlateDecode and decodeLZW apply to a whole buffer, applied to the
-// streaming path. Without it the same stream would decode through
-// DecodeStream and fail through NewStreamReader, which every image decode
-// takes: an image whose FlateDecode data stops short, or ends in a wrong
-// checksum, would fail, with "unexpected EOF" or a checksum error, where
-// PDF.js paints it.
+// produced data: the tolerance decodeFlateDecode, decodeLZW and decodeBrotli
+// apply to a whole buffer, applied to the streaming path. Without it the same
+// stream would decode through DecodeStream and fail through NewStreamReader,
+// which every image decode takes: an image whose FlateDecode data stops short,
+// or ends in a wrong checksum, would fail, with "unexpected EOF" or a checksum
+// error, where PDF.js paints it.
 //
 // The reader records what it forgave, as the chain records a damaged or
 // salvaged filter in its [DecodeReport]: see [tolerantReader.Salvage].
 type tolerantReader struct {
-	r        io.Reader
-	c        io.Closer
-	tolerate func(error) bool
+	r io.Reader
+	c io.Closer
 	// endDefect, when set, returns the defect of data the decoder read to its
 	// end without an error, or nil when its end is sound. It runs once the
 	// decoder produced data.
@@ -803,16 +826,16 @@ type tolerantReader struct {
 	filter ast.PdfName
 	// limit bounds the decoded bytes the reader hands on, the stream budget
 	// (models.Limits.MaxStreamBytes). Past it, Read fails with
-	// [ErrDecompressionBomb], which no tolerate forgives. Zero sets no bound.
+	// [ErrDecompressionBomb], which is not forgiven. Zero sets no bound.
 	limit    int64
 	read     int64
 	produced bool
 	salvage  error
 }
 
-// Read reads the next decoded bytes. Once the decoder has produced data, an
-// error tolerate accepts ends the stream with io.EOF and is recorded as its
-// salvage. Past a non-zero limit, Read fails with [ErrDecompressionBomb].
+// Read reads the next decoded bytes. Once the decoder has produced data, its
+// error ends the stream with io.EOF and is recorded as its salvage. Past a
+// non-zero limit, Read fails with [ErrDecompressionBomb].
 func (t *tolerantReader) Read(p []byte) (int, error) {
 	n, err := t.r.Read(p)
 	if n > 0 {
@@ -830,7 +853,7 @@ func (t *tolerantReader) Read(p []byte) (int, error) {
 			t.note(defect)
 		}
 	}
-	if err != nil && err != io.EOF && t.produced && t.tolerate(err) {
+	if err != nil && err != io.EOF && t.produced {
 		t.note(err)
 		return n, io.EOF
 	}
@@ -844,7 +867,7 @@ func (t *tolerantReader) Close() error {
 		return nil
 	}
 	if err := t.c.Close(); err != nil {
-		if !t.produced || !t.tolerate(err) {
+		if !t.produced {
 			return err
 		}
 		t.note(err)
@@ -1217,15 +1240,8 @@ func NewStreamReader(ctx context.Context, stream ast.PdfStream) (io.ReadCloser, 
 func ApplyEncodeFilter(data []byte, filterName ast.PdfName) ([]byte, error) {
 	switch filterName {
 	case "FlateDecode", "Fl":
-		var buf bytes.Buffer
-		w := zlib.NewWriter(&buf)
-		if _, err := w.Write(data); err != nil {
-			return nil, err
-		}
-		if err := w.Close(); err != nil {
-			return nil, err
-		}
-		return buf.Bytes(), nil
+		compressed, _, err := CompressFlate(data, -1)
+		return compressed, err
 
 	case "ASCIIHexDecode", "AHx":
 		encoded := hex.EncodeToString(data)

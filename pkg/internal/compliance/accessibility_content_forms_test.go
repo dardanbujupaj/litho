@@ -261,11 +261,9 @@ func TestContentMarking_FormBudget(t *testing.T) {
 }
 
 // TestContentMarking_DeepParentTreeDoesNotFabricate pins that an MCID, or a
-// form's /StructParent, that a ParentTree read stopped by its depth bound did
-// not reach counts as tagged: absence from a truncated read is no evidence the
-// file maps nothing, and ISO 14289-1, 7.1 t3 drawn from it would be
-// manufactured by the bound. The controls read the tree whole, find no entry,
-// and fire.
+// form's /StructParent, that a deep ParentTree maps counts as tagged: a read
+// that stopped short would draw ISO 14289-1, 7.1 t3 from an entry the file
+// holds. The controls map nothing, and fire.
 func TestContentMarking_DeepParentTreeDoesNotFabricate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -293,7 +291,7 @@ func TestContentMarking_DeepParentTreeDoesNotFabricate(t *testing.T) {
 		return objs
 	}
 
-	for _, chain := range []int{maxEFNameTreeDepth + 2, maxEFNameTreeDepth * 4} {
+	for _, chain := range []int{66, 1000} {
 		doc, catalog := parentTreeDepthDoc(t, ctx, chain, 0, "en-US")
 		if got := checkContentMarking(ctx, doc, catalog, "PDF/UA-1"); hasRule(got, Rule_14289_1_7_1_t03) {
 			t.Errorf("an MCID under a ParentTree nested %d levels: 7.1 t3 fired (%v)", chain, got)
@@ -306,10 +304,10 @@ func TestContentMarking_DeepParentTreeDoesNotFabricate(t *testing.T) {
 
 	doc, catalog := parentTreeDepthDoc(t, ctx, 3, 7, "en-US")
 	if got := checkContentMarking(ctx, doc, catalog, "PDF/UA-1"); !hasRule(got, Rule_14289_1_7_1_t03) {
-		t.Errorf("an MCID absent from a ParentTree read whole: 7.1 t3 did not fire (%v)", got)
+		t.Errorf("an MCID the ParentTree does not map: 7.1 t3 did not fire (%v)", got)
 	}
 	formDoc, formCat := objsDocPDF(t, structParentDoc(3, 7)...)
 	if got := checkContentMarking(ctx, formDoc, formCat, "PDF/UA-1"); !hasRule(got, Rule_14289_1_7_1_t03) {
-		t.Errorf("a /StructParent absent from a ParentTree read whole: 7.1 t3 did not fire (%v)", got)
+		t.Errorf("a /StructParent the ParentTree does not map: 7.1 t3 did not fire (%v)", got)
 	}
 }

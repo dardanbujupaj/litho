@@ -6,6 +6,7 @@ import (
 	"crypto/sha1" //nolint:gosec // the key of the font obfuscation (EPUB 3.3, 4.4.2)
 	"errors"
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"testing"
@@ -89,6 +90,45 @@ func TestConvert_LeavesOutWhatTheBookDoesNotHold(t *testing.T) {
 	}
 	if !warned(doc, warn.PartMalformed, "c0.xhtml") {
 		t.Errorf("warnings = %v, want one of the missing document", doc.Warnings)
+	}
+}
+
+// TestConvert_LeavesOutFilesOfAnotherKind leaves a spine item that is no text out
+// with a warning, whatever type the book states, and says where the links to it
+// go.
+func TestConvert_LeavesOutFilesOfAnotherKind(t *testing.T) {
+	for name, tc := range map[string]struct {
+		data string
+		want []string
+	}{
+		"pdf":             {"%PDF-1.7\n1 0 obj\n", []string{"one", "three"}},
+		"mp3":             {"ID3\x04\x00\x00\x00\x00", []string{"one", "three"}},
+		"text and zeros":  {strings.Repeat(" ", 100) + "<p>two</p>\x00\x00", []string{"one", "two", "three"}},
+		"utf-16":          {"<\x00p\x00>\x00t\x00w\x00o\x00", nil},
+		"utf-16 and mark": {"\xff\xfe<\x00p\x00>\x00t\x00w\x00o\x00", []string{"one", "two", "three"}},
+	} {
+		doc := convert(t, chapters("", "", []string{xhtml("", `<a href="c1.xhtml">one</a>`), tc.data, xhtml("", "three")}), Options{})
+		if got := pageTexts(doc); tc.want != nil && !slices.Equal(got, tc.want) {
+			t.Errorf("%s: pages = %q, want %q", name, got, tc.want)
+		}
+		out := len(tc.want) == 2
+		if warned(doc, warn.ContentUnsupported, "c1.xhtml") != out || warned(doc, warn.LinkUnresolved, "c1.xhtml") != out {
+			t.Errorf("%s: warnings = %v", name, doc.Warnings)
+		}
+	}
+}
+
+// TestConvert_FindsNamesInAnotherNormalizationForm reads a document and a
+// picture whose names the archive holds decomposed.
+func TestConvert_FindsNamesInAnotherNormalizationForm(t *testing.T) {
+	doc := convert(t, []file{
+		{containerPath, container},
+		{"OPS/book.opf", opf("", item("caf\u00e9.xhtml"), "<spine><itemref idref=\"caf\u00e9.xhtml\"/></spine>")},
+		{"OPS/cafe\u0301.xhtml", xhtml("", "<p>one</p><img src=\"\u00c9t\u00e9.png\"/>")},
+		{"OPS/e\u0301te\u0301.png", pngOf(t, 4, 4, color.Black)},
+	}, Options{})
+	if got := pageTexts(doc); !slices.Equal(got, []string{"one"}) || len(images(doc.Pages[0])) != 1 {
+		t.Errorf("pages %q, %d pictures, warnings %v", got, len(images(doc.Pages[0])), doc.Warnings)
 	}
 }
 

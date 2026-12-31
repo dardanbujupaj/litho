@@ -6,8 +6,6 @@ import (
 	"math"
 	"sort"
 
-	gofont "github.com/go-text/typesetting/font"
-
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/effect"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -50,6 +48,9 @@ type engine struct {
 	// searched by halves ([engine.sortedStops]).
 	stopLists map[*css.TabStop]bool
 	relayouts int
+	// fitWork counts what the attempts to fit boxes beside floats laid out
+	// again, in ticks ([maxFitWork]).
+	fitWork int
 	// ticks counts the boxes generated and laid out, for the context
 	// check of [engine.tick].
 	ticks int
@@ -105,11 +106,17 @@ type engine struct {
 	// an underline that skips ink or an initial letter reads; letters the
 	// styles of the initial letters, sized for their paragraphs
 	// (initialletter.go).
-	outlines map[*typeset.Face]*gofont.Face
+	outlines map[*typeset.Face]*glyphFace
 	// palettes holds the text stack's form of each font-palette met, so
 	// the runs of one value share one palette.
 	palettes map[*css.FontPalette]*text.Palette
 	letters  map[*box]*css.Style
+	// shapeRows holds the float areas read from images, one for each image,
+	// size and threshold ([engine.imageShape]).
+	shapeRows map[shapeKey][]shapeRow
+	// inlineEnds holds, by block container, where the inline elements on
+	// its lines start and end ([engine.inlinesOf]).
+	inlineEnds map[*box]map[inlineKey]*inlineEnds
 	// dropLines holds the lines a Writer drop cap spans when its
 	// paragraph has fewer lines than it asks ([engine.fitDropCaps]).
 	dropLines map[*box]int
@@ -553,7 +560,7 @@ func (e *engine) fontSize(st *css.Style) float64 {
 		return 0
 	}
 	if s > maxFontSize {
-		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a font size above %d points was laid out at %d points", maxFontSize, maxFontSize), -1)
+		e.warnOnce(warn.LimitReached, warn.Approximated, text.LargerSize, -1)
 		return maxFontSize
 	}
 	return s

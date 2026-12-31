@@ -3,6 +3,7 @@ package remediation
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 
@@ -233,6 +234,8 @@ func fixAnnotAppearance(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 //   - A Text annotation whose /Name is none of Table 172's: poppler 26.11.0
 //     draws an icon of its own for names Acrobat adds (Check, Circle, Cross,
 //     Star, RightArrow and others), where the synthesiser draws the Note.
+//   - A drawing longer than the content of a page may be
+//     ([limits.MaxPageContentBytes]).
 //
 // A Line, PolyLine or Ink of border width 0 is drawn as a hairline, and an
 // empty /C strokes black, as poppler 26.11.0 and PDF.js draw them. Where the
@@ -272,7 +275,11 @@ func drawnAppearance(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 	default:
 		return nil, false
 	}
-	app, ok := annot.SynthesizedAppearance(ctx, doc, annotDict)
+	app, ok, err := annot.SynthesizedAppearance(ctx, doc, annotDict)
+	if err != nil {
+		doc.Logger.Debug("annotation left without an appearance", slog.Any("err", err))
+		return nil, true
+	}
 	if !ok {
 		return nil, false
 	}
@@ -492,17 +499,13 @@ func allocateBlankForm(alloc *writer.ObjAllocator, bbox ast.PdfArray) ast.PdfInd
 	return alloc.Alloc(ast.NewStream(formDict, nil))
 }
 
-// maxFieldParentDepth bounds the walk up a form field's /Parent chain. This is
-// an anti-DoS guard, not a spec limit: ISO 32000-1, 12.7.3.1 puts no depth on
-// the field tree, but a crafted file can chain parents indefinitely and a real
-// form nests a handful at most.
-//
-// It bounds the reads of a field's inherited /Ff and /V; the field type, which
-// decides what field a widget presents, is read by [fieldname.Climb] at
-// [fieldname.MaxTreeDepth]. See mutations/acroform_split_merge.go for the
-// measurement that makes the difference unreachable, and
-// [document.ResolveFieldParent] for the visited set that ends a cyclic chain.
-const maxFieldParentDepth = 32
+// climbField is [fieldname.Inherit] on the annotation annot, objects read from
+// the document.
+func climbField(ctx context.Context, doc *document.Document, annot ast.PdfDict, visit func(dict ast.PdfDict) bool) bool {
+	return fieldname.Inherit(annot, func(obj ast.PdfObject) (ast.PdfDict, error) {
+		return document.ResolveDict(ctx, doc, obj)
+	}, visit)
+}
 
 // rendersOwnValue reports whether a viewer would draw this annotation from text
 // it already carries rather than from a stored appearance.
@@ -534,33 +537,27 @@ func rendersOwnValue(ctx context.Context, doc *document.Document, annotDict ast.
 		return false
 	}
 
-	dict := annotDict
 	var fieldType ast.PdfName
 	var value ast.PdfObject
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldParentDepth && dict != nil; depth++ {
+	whole := climbField(ctx, doc, annotDict, func(dict ast.PdfDict) bool {
 		if fieldType == "" {
-			if ft, err := document.ResolveName(ctx, doc, dict["FT"]); err == nil && ft != "" {
-				fieldType = ft
-			}
+			fieldType, _ = document.ResolveName(ctx, doc, dict["FT"])
 		}
 		if value == nil {
-			if v, ok := dict["V"]; ok {
-				value = v
-			}
+			value = dict["V"]
 		}
-		if fieldType != "" && value != nil {
-			break
-		}
-		_, parent, ok := document.ResolveFieldParent(ctx, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
+		return fieldType != "" && value != nil
+	})
+	if !whole && fieldType == "" {
+		return true // As below.
 	}
-
 	if fieldType != "Tx" && fieldType != "Ch" {
 		return false
+	}
+	if !whole {
+		// A field past the levels read may hold a value: a blank appearance
+		// would erase it, so the violation stays.
+		return true
 	}
 	return hasRenderableValue(ctx, doc, value)
 }

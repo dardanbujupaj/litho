@@ -1,7 +1,9 @@
 package remediation
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // stripsActionType reports whether the fixer removes an action of type s under
@@ -136,30 +139,28 @@ func stripActions(ctx context.Context, alloc *writer.ObjAllocator, doc *document
 	outlineFixes := fixForbiddenActionsOnOutlines(ctx, s, catalogDict)
 	fixes = append(fixes, outlineFixes...)
 
+	if err := cmp.Or(ctx.Err(), s.err); err != nil {
+		return fixes, fmt.Errorf("cutting forbidden actions: %w", err)
+	}
 	return fixes, nil
 }
 
-// maxActionChainDepth bounds how deep [actionSplice] follows the /Next tree of
-// one action (ISO 32000-1, 12.6.2, Table 193), which it walks recursively.
-// Anti-DoS guard, not spec-mandated: the spec puts no length on a chain, and a
-// crafted one of direct dictionaries nested thousands deep would otherwise grow
-// the goroutine stack with it. Fan-out needs no cap of its own: the splice
-// handles each indirect action, and each /Next array written as an object of
-// its own, once and reuses its result, so a /Next array that repeats an
-// action, a chain that loops back on itself, or an array whose direct actions
-// name it again, adds no work.
-// The value is the depth compliance's walkActionChain judges to (its
-// maxActionChainDepth), so the splice reaches every action the validator
-// flags, and an action beyond it is neither flagged nor cut. The structure
-// destination fixer walks a chain as deep ([structElemPicker.fixAction]), the
-// depth compliance judges its GoTo actions to under ISO 14289-2, 8.8.
-const maxActionChainDepth = 200
+// maxActionSpliceSteps bounds the actions one [actionSplice] reads below the
+// ones it cuts. Anti-DoS guard, not spec-mandated: a cut action gives its
+// successors to every action naming it, so a crafted file whose actions share
+// long chains of cut ones costs, and holds, the product of the two. A run past
+// it fails with [errActionSpliceTooLarge].
+const maxActionSpliceSteps = 1 << 20
+
+// errActionSpliceTooLarge reports actions that share more successors than
+// [maxActionSpliceSteps].
+var errActionSpliceTooLarge = errors.New("action chains too large")
 
 // actionSplice cuts the actions a profile forbids out of action trees. An
 // action's /Next holds one action dictionary or an array of them, performed
 // after it (ISO 32000-1, 12.6.2, Table 193), so the actions form a tree, and
 // ISO 19005-1 6.6.1, ISO 19005-2/3 6.5.1 and ISO 19005-4 6.6.1 restrict every
-// action in it: compliance's walkActionChain judges each one.
+// action in it: compliance judges each one.
 //
 // A forbidden action is replaced, in its parent's sequence, by its own /Next
 // actions, spliced in turn. The tree runs in pre-order (the action, then its
@@ -170,11 +171,11 @@ const maxActionChainDepth = 200
 // the first forbidden one, such as the navigation of every outline item whose
 // GoTo is followed by a script.
 //
-// Every action is read through the allocator. An indirect action, or /Next
-// array, is rewritten at its own object number, since its spliced form is the
-// same whichever parent reaches it; a direct one is rebuilt in its parent. One splice serves a
-// whole fixer run, so an action several parents share is spliced once. Not
-// safe for concurrent use.
+// Every action is read through the allocator. A permitted indirect action, or
+// the /Next array of one, is rewritten at its own object number, since its
+// spliced form is the same whichever parent reaches it; a direct one is rebuilt
+// in its parent. One splice serves a whole fixer run, so an action several
+// parents share is rewritten once. Not safe for concurrent use.
 //
 // # Corpus evidence
 //
@@ -193,28 +194,17 @@ type actionSplice struct {
 	// Only the action itself is judged: the splice walks its /Next.
 	forbids func(ctx context.Context, action ast.PdfDict) bool
 
-	// done holds, per indirect action spliced, the actions that replace it
-	// in a parent's sequence: itself, or its successors when it is cut.
-	done map[int]splicedAction
-	// active holds the verdict of each indirect action whose splice is under
-	// way, so a /Next cycle back to it ends there.
-	active map[int]bool
-	// arrays holds, per /Next array written as an object of its own, the
-	// actions its splice left, and nil while that splice is under way (see
-	// [actionSplice.spliceNext]).
-	arrays map[int][]ast.PdfObject
+	// spliced marks the permitted actions, and their /Next arrays, written as
+	// objects of their own that were rewritten or wait in pending.
+	spliced map[int]bool
+	pending []ast.PdfIndirectRef
 	// cut counts the forbidden actions cut out of the entries spliced so far.
 	// An action two entries share counts in each.
 	cut int
-}
-
-// splicedAction is the outcome of splicing one action: the actions that take
-// its place, whether they differ from the action itself, and whether the
-// action itself is cut.
-type splicedAction struct {
-	actions []ast.PdfObject
-	changed bool
-	cut     bool
+	// steps counts the actions read below a cut one ([maxActionSpliceSteps]),
+	// and err is set once the splice gave up.
+	steps int
+	err   error
 }
 
 // newActionSplice returns an [actionSplice] for one run of the fixer, cutting
@@ -232,9 +222,7 @@ func newActionSpliceFunc(alloc *writer.ObjAllocator, doc *document.Document, for
 		alloc:   alloc,
 		doc:     doc,
 		forbids: forbids,
-		done:    make(map[int]splicedAction),
-		active:  make(map[int]bool),
-		arrays:  make(map[int][]ast.PdfObject),
+		spliced: make(map[int]bool),
 	}
 }
 
@@ -248,28 +236,29 @@ func newActionSpliceFunc(alloc *writer.ObjAllocator, doc *document.Document, for
 // others appended to its /Next, which performs them in the same order. It is a
 // direct copy: another parent may share the original.
 func (s *actionSplice) entry(ctx context.Context, obj ast.PdfObject) (value ast.PdfObject, keep, changed bool) {
-	out := s.splice(ctx, obj, 0)
-	if !out.changed {
+	actions, changed := s.sequence(ctx, nil, obj)
+	s.finish(ctx)
+	if !changed || s.err != nil {
 		return obj, true, false
 	}
-	switch len(out.actions) {
+	switch len(actions) {
 	case 0:
 		return nil, false, true
 	case 1:
-		return out.actions[0], true, true
+		return actions[0], true, true
 	}
 	// A leading entry that is no dictionary, such as a reference to a missing
 	// object, performs nothing, and only a dictionary can head the entry.
-	for i, obj := range out.actions {
+	for i, obj := range actions {
 		first := liveDictValue(ctx, s.alloc, s.doc, obj)
 		if first == nil {
 			continue
 		}
 		head := maps.Clone(first)
-		head["Next"] = ast.PdfArray(slices.Concat(s.nextActions(ctx, first["Next"]), out.actions[i+1:]))
+		head["Next"] = ast.PdfArray(slices.Concat(s.nextActions(ctx, first["Next"]), actions[i+1:]))
 		return head, true, true
 	}
-	return out.actions[0], true, true
+	return actions[0], true, true
 }
 
 // report returns the fix description for one entry spliced when the count of
@@ -285,124 +274,134 @@ func (s *actionSplice) report(cut int, keep bool, removed, at string) string {
 	return ""
 }
 
-// splice returns the actions that replace obj in its parent's sequence. See
-// [actionSplice].
-func (s *actionSplice) splice(ctx context.Context, obj ast.PdfObject, depth int) splicedAction {
-	unchanged := splicedAction{actions: []ast.PdfObject{obj}}
-	ref, isRef := obj.(ast.PdfIndirectRef)
-	isRef = isRef && ref.ObjectNum > 0
-	if isRef {
-		if out, ok := s.done[ref.ObjectNum]; ok {
-			if out.cut {
-				s.cut++
-			}
-			return out
-		}
-		// A /Next cycle came back to an action under way. A permitted one keeps
-		// the reference, since it stays in the tree; a forbidden one is cut, so
-		// the edge back to it goes.
-		if forbidden, ok := s.active[ref.ObjectNum]; ok {
-			if forbidden {
-				return splicedAction{changed: true}
-			}
-			return unchanged
-		}
-	}
-	if ctx.Err() != nil || depth > maxActionChainDepth {
-		return unchanged
-	}
-	action := liveDictValue(ctx, s.alloc, s.doc, obj)
-	if action == nil {
-		return unchanged
-	}
-
-	forbidden := s.forbids(ctx, action)
-	if isRef {
-		s.active[ref.ObjectNum] = forbidden
-	}
-
-	var next []ast.PdfObject
-	nextChanged := false
-	if nextObj, hasNext := action["Next"]; hasNext {
-		next, nextChanged = s.spliceNext(ctx, nextObj, depth+1)
-	}
-
-	out := unchanged
-	switch {
-	case forbidden:
-		s.cut++
-		out = splicedAction{actions: next, changed: true, cut: true}
-	case nextChanged:
-		rewritten := maps.Clone(action)
-		switch len(next) {
-		case 0:
-			delete(rewritten, "Next")
-		case 1:
-			rewritten["Next"] = next[0]
-		default:
-			rewritten["Next"] = ast.PdfArray(next)
-		}
-		if isRef {
-			s.alloc.AllocAt(ref.ObjectNum, rewritten)
-		} else {
-			out = splicedAction{actions: []ast.PdfObject{rewritten}, changed: true}
-		}
-	}
-
-	if isRef {
-		delete(s.active, ref.ObjectNum)
-		s.done[ref.ObjectNum] = out
-	}
-	return out
+// splicedAction is an action [actionSplice.sequence] reads. below is set for a
+// successor of a cut one.
+type splicedAction struct {
+	obj   ast.PdfObject
+	below bool
 }
 
-// spliceNext splices the actions the /Next value nextObj lists (see
-// [actionSplice]), and returns the actions that replace them in a parent's
-// sequence and whether the action holding nextObj must change.
+// sequence returns the actions that take the place of items, a run of actions
+// performed in turn, and whether any differs from the item it replaces: a
+// permitted action stays, a direct one with its /Next spliced, and a forbidden
+// one gives way to its successors. A permitted action written as an object of
+// its own is left to [actionSplice.finish].
 //
-// A /Next array written as an object of its own is spliced once a run and
-// rewritten at its own object number, so the action holding it keeps its
-// reference, while a cut parent takes its entries in its place. Its direct
-// actions can each name it again in their own /Next: spliced anew wherever it
-// is reached, it would fan out 2^depth up to [maxActionChainDepth], and the
-// structure destination fixer walks such an array once for the same reason
-// ([structElemPicker.fixNext]). An array reached again while its splice is
-// under way, a /Next cycle back to it, keeps its reference in a permitted
-// action and lists nothing in the place of a cut one, so the edge back goes as
-// it does for an action under way.
-func (s *actionSplice) spliceNext(ctx context.Context, nextObj ast.PdfObject, depth int) ([]ast.PdfObject, bool) {
-	arr, isArr := s.nextArray(ctx, nextObj)
-	if !isArr {
-		out := s.splice(ctx, nextObj, depth)
-		return out.actions, out.changed
+// within is the /Next array the items are read from, nil when they are not an
+// object of their own. A cut action, or a /Next array of one, gives its
+// successors once in a sequence, so an edge back to one ends there and a chain
+// that names an action twice at each step does not double.
+func (s *actionSplice) sequence(ctx context.Context, within ast.PdfObject, items ...ast.PdfObject) ([]ast.PdfObject, bool) {
+	var out []ast.PdfObject
+	changed := false
+	seen := make(map[int]bool)
+	document.VisitedBefore(within, seen)
+	roots := make([]splicedAction, len(items))
+	for i, item := range items {
+		roots[i].obj = item
 	}
-	ref, isRef := nextObj.(ast.PdfIndirectRef)
-	if !isRef || ref.ObjectNum <= 0 {
-		return s.spliceArray(ctx, arr, depth)
+	whole := treewalk.Walk(ctx, func(w *treewalk.Stack[splicedAction], at splicedAction) bool {
+		if at.below {
+			if s.steps++; s.steps > maxActionSpliceSteps {
+				s.err = errActionSpliceTooLarge
+				return false
+			}
+		}
+		action := liveDictValue(ctx, s.alloc, s.doc, at.obj)
+		_, isRef := at.obj.(ast.PdfIndirectRef)
+		switch {
+		case action == nil:
+			out = append(out, at.obj)
+			return true
+		case !s.forbids(ctx, action):
+			if isRef {
+				s.splice(at.obj)
+				out = append(out, at.obj)
+				return true
+			}
+			rewritten, rewrote := s.withNext(ctx, action)
+			out = append(out, rewritten)
+			changed = changed || rewrote
+			return true
+		}
+		changed = true
+		if document.VisitedBefore(at.obj, seen) {
+			return true
+		}
+		s.cut++
+		next := action["Next"]
+		if _, isArr := s.nextArray(ctx, next); isArr && document.VisitedBefore(next, seen) {
+			return true
+		}
+		for _, obj := range s.nextActions(ctx, next) {
+			w.Push(splicedAction{obj: obj, below: true})
+		}
+		return true
+	}, roots...)
+	if !whole {
+		return items, false
 	}
-	if actions, ok := s.arrays[ref.ObjectNum]; ok {
-		return actions, false
-	}
-	s.arrays[ref.ObjectNum] = nil
-	actions, changed := s.spliceArray(ctx, arr, depth)
-	if changed {
-		s.alloc.AllocAt(ref.ObjectNum, ast.PdfArray(slices.Clone(actions)))
-	}
-	s.arrays[ref.ObjectNum] = actions
-	return actions, false
+	return out, changed
 }
 
-// spliceArray splices each action arr lists, and returns the actions that
-// replace them and whether any differs from the entry it replaces.
-func (s *actionSplice) spliceArray(ctx context.Context, arr ast.PdfArray, depth int) ([]ast.PdfObject, bool) {
-	var next []ast.PdfObject
-	changed := false
-	for _, item := range arr {
-		out := s.splice(ctx, item, depth)
-		next = append(next, out.actions...)
-		changed = changed || out.changed
+// withNext returns the permitted action with the actions its /Next holds
+// spliced, and whether it changed. A /Next array written as an object of its
+// own keeps its reference, and is left to [actionSplice.finish].
+func (s *actionSplice) withNext(ctx context.Context, action ast.PdfDict) (ast.PdfDict, bool) {
+	nextObj, hasNext := action["Next"]
+	if !hasNext {
+		return action, false
 	}
-	return next, changed
+	items, isArr := s.nextArray(ctx, nextObj)
+	if _, isRef := nextObj.(ast.PdfIndirectRef); isArr && isRef {
+		s.splice(nextObj)
+		return action, false
+	}
+	if !isArr {
+		items = ast.PdfArray{nextObj}
+	}
+	next, changed := s.sequence(ctx, nil, items...)
+	if !changed {
+		return action, false
+	}
+	rewritten := maps.Clone(action)
+	switch len(next) {
+	case 0:
+		delete(rewritten, "Next")
+	case 1:
+		rewritten["Next"] = next[0]
+	default:
+		rewritten["Next"] = ast.PdfArray(next)
+	}
+	return rewritten, true
+}
+
+// splice queues the permitted action, or the /Next array of one, obj names, to
+// be rewritten at its own object number, once a run.
+func (s *actionSplice) splice(obj ast.PdfObject) {
+	if ref, isRef := obj.(ast.PdfIndirectRef); isRef && ref.ObjectNum > 0 && !document.VisitedBefore(ref, s.spliced) {
+		s.pending = append(s.pending, ref)
+	}
+}
+
+// finish rewrites the objects queued, those they queue in turn included.
+func (s *actionSplice) finish(ctx context.Context) {
+	for len(s.pending) > 0 && s.err == nil && ctx.Err() == nil {
+		last := len(s.pending) - 1
+		ref := s.pending[last]
+		s.pending = s.pending[:last]
+		if arr, isArr := s.nextArray(ctx, ref); isArr {
+			if actions, changed := s.sequence(ctx, ref, arr...); changed {
+				s.alloc.AllocAt(ref.ObjectNum, ast.PdfArray(actions))
+			}
+			continue
+		}
+		if action := liveDictValue(ctx, s.alloc, s.doc, ref); action != nil {
+			if rewritten, changed := s.withNext(ctx, action); changed {
+				s.alloc.AllocAt(ref.ObjectNum, rewritten)
+			}
+		}
+	}
 }
 
 // nextArray returns the array a /Next value is, read through the allocator,
@@ -485,61 +484,34 @@ func fixForbiddenActionsOnOutlines(ctx context.Context, s *actionSplice, catalog
 	}
 	visited := make(map[int]bool)
 	var fixes []string
-	walkOutlineItem(ctx, s, outlinesObj, visited, &fixes, 0)
+	treewalk.Walk(ctx, func(w *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		if document.VisitedBefore(obj, visited) {
+			return true
+		}
+		dict := liveDictValue(ctx, s.alloc, s.doc, obj)
+		if dict == nil {
+			return true
+		}
+		if aObj, hasA := dict["A"]; hasA {
+			cut := s.cut
+			value, keep, changed := s.entry(ctx, aObj)
+			if ref, isRef := obj.(ast.PdfIndirectRef); isRef && changed {
+				rewritten := maps.Clone(dict)
+				if keep {
+					rewritten["A"] = value
+				} else {
+					delete(rewritten, "A")
+				}
+				s.alloc.AllocAt(ref.ObjectNum, rewritten)
+			}
+			if fix := s.report(cut, keep, "removed forbidden /A action from outline item", "/A of outline item"); fix != "" {
+				fixes = append(fixes, fix)
+			}
+		}
+		w.Push(dict["First"], dict["Next"])
+		return true
+	}, outlinesObj)
 	return fixes
-}
-
-// walkOutlineItem recurses into /First and /Next sibling chains, bounded
-// by visited to break cycles in malformed outlines.
-func walkOutlineItem(ctx context.Context, s *actionSplice, obj ast.PdfObject, visited map[int]bool, fixes *[]string, depth int) {
-	if ctx.Err() != nil || depth > document.MaxPageTreeDepth {
-		return
-	}
-	ref, isRef := obj.(ast.PdfIndirectRef)
-	if isRef {
-		if visited[ref.ObjectNum] {
-			return
-		}
-		visited[ref.ObjectNum] = true
-	}
-
-	var dict ast.PdfDict
-	if isRef && ref.ObjectNum > 0 {
-		dict = resolveFromAllocOrDoc(ctx, s.alloc, s.doc, ref)
-	}
-	if dict == nil {
-		resolved, err := document.ResolveDict(ctx, s.doc, obj)
-		if err != nil || resolved == nil {
-			return
-		}
-		dict = resolved
-	}
-
-	if aObj, hasA := dict["A"]; hasA {
-		cut := s.cut
-		value, keep, changed := s.entry(ctx, aObj)
-		if changed {
-			dict = maps.Clone(dict)
-			if keep {
-				dict["A"] = value
-			} else {
-				delete(dict, "A")
-			}
-			if isRef && ref.ObjectNum > 0 {
-				s.alloc.AllocAt(ref.ObjectNum, dict)
-			}
-		}
-		if fix := s.report(cut, keep, "removed forbidden /A action from outline item", "/A of outline item"); fix != "" {
-			*fixes = append(*fixes, fix)
-		}
-	}
-
-	if first, ok := dict["First"]; ok {
-		walkOutlineItem(ctx, s, first, visited, fixes, depth+1)
-	}
-	if next, ok := dict["Next"]; ok {
-		walkOutlineItem(ctx, s, next, visited, fixes, depth+1)
-	}
 }
 
 // fixForbiddenActionsOnPages walks the page tree and removes forbidden /A and
@@ -676,15 +648,6 @@ func stripAnnotationActions(ctx context.Context, s *actionSplice, annotDict ast.
 	return newAnnot, fixes
 }
 
-// maxFieldTreeDepth bounds the descent of the AcroForm field tree through /Kids
-// in [fieldActionWalk]. Anti-DoS guard, not spec-mandated: ISO 32000-1,
-// 12.7.3.1 puts no depth on the field tree, and the visited set is what ends a
-// cyclic /Kids. The value is the bound compliance's walkFormFields descends to
-// (its maxActionChainDepth), so the fixer reaches every field whose actions
-// the validator judges. [maxFieldParentDepth] bounds the upward /Parent walk,
-// a different shape.
-const maxFieldTreeDepth = 200
-
 // fixForbiddenActionsOnFields strips the forbidden actions from the /AA of
 // every form field the AcroForm /Fields tree lists (ISO 19005-1 6.6.1, ISO
 // 19005-2/3 6.5.1, ISO 19005-4 6.6.1: the action-type restrictions reach every
@@ -732,8 +695,31 @@ func rewriteFieldAA(ctx context.Context, alloc *writer.ObjAllocator, doc *docume
 	}
 
 	w := fieldActionWalk{alloc: alloc, doc: doc, cleanAA: cleanAA, seen: make(map[int]bool)}
-	newFields, changed := w.array(ctx, fieldsObj, true, 0)
-	if !changed {
+	var newFields ast.PdfArray
+	treewalk.Walk(ctx, func(s *treewalk.Stack[fieldEntry], at fieldEntry) bool {
+		if document.VisitedBefore(at.obj, w.seen) {
+			return true
+		}
+		ref, isRef := at.obj.(ast.PdfIndirectRef)
+		if at.array {
+			newArr := w.array(ctx, s, liveArray(ctx, alloc, doc, at.obj), at)
+			switch {
+			case newArr == nil:
+			case isRef:
+				alloc.AllocAt(ref.ObjectNum, newArr)
+			default:
+				newFields = newArr
+			}
+			return true
+		}
+		if field := liveDictValue(ctx, alloc, doc, at.obj); field != nil {
+			if newField := w.field(ctx, s, field, fmt.Sprintf("form field %d", ref.ObjectNum), at); newField != nil {
+				alloc.AllocAt(ref.ObjectNum, newField)
+			}
+		}
+		return true
+	}, fieldEntry{obj: fieldsObj, array: true, listedByField: true, root: true})
+	if newFields == nil {
 		return w.fixes, nil
 	}
 	newAcroForm := maps.Clone(acroForm)
@@ -764,66 +750,38 @@ type fieldActionWalk struct {
 	fixes   []string
 }
 
-// array walks one /Fields or /Kids array. It returns the value the parent
-// holds and true when that value changed: an indirect array is written at its
-// own object number and the parent keeps its reference.
-//
-// listedByField says whether arrObj is the /Fields array or a form field's
-// /Kids, the only lists compliance's walkFormFields draws form fields from.
-func (w *fieldActionWalk) array(ctx context.Context, arrObj ast.PdfObject, listedByField bool, depth int) (ast.PdfObject, bool) {
-	if ctx.Err() != nil || depth > maxFieldTreeDepth {
-		return arrObj, false
-	}
-	// An indirect array is walked once too: its direct fields can each name
-	// it again as their /Kids, and walked anew wherever it is reached it
-	// fans out 2^depth. It is rewritten at its own object number, so a parent
-	// reaching it again keeps its reference and loses nothing
-	// ([document.VisitedBefore]).
-	if document.VisitedBefore(arrObj, w.seen) {
-		return arrObj, false
-	}
-	arr := liveArray(ctx, w.alloc, w.doc, arrObj)
+// fieldEntry is an object the walk reads: the /Fields or /Kids array obj names
+// when array is set, a field otherwise.
+type fieldEntry struct {
+	obj   ast.PdfObject
+	array bool
+	// listedByField holds for the /Fields array or a form field's /Kids, the
+	// only lists compliance's walkFormFields draws form fields from, and for
+	// what they list; root for the /Fields array and what it lists.
+	listedByField, root bool
+}
+
+// array returns the /Fields or /Kids array arr at holds with the fields written
+// directly in it rewritten, or nil when none changed, and pushes the fields it
+// names.
+func (w *fieldActionWalk) array(ctx context.Context, s *treewalk.Stack[fieldEntry], arr ast.PdfArray, at fieldEntry) ast.PdfArray {
 	var newArr ast.PdfArray
 	for i, item := range arr {
-		if ctx.Err() != nil {
-			break
-		}
-		ref, isRef := item.(ast.PdfIndirectRef)
-		if isRef {
-			if w.seen[ref.ObjectNum] {
-				continue
+		switch v := item.(type) {
+		case ast.PdfIndirectRef:
+			if v.ObjectNum > 0 {
+				s.Push(fieldEntry{obj: v, listedByField: at.listedByField, root: at.root})
 			}
-			w.seen[ref.ObjectNum] = true
+		case ast.PdfDict:
+			if newField := w.field(ctx, s, v, "inline form field", at); newField != nil {
+				if newArr == nil {
+					newArr = slices.Clone(arr)
+				}
+				newArr[i] = newField
+			}
 		}
-		field := liveDictValue(ctx, w.alloc, w.doc, item)
-		if field == nil {
-			continue
-		}
-		location := "inline form field"
-		if isRef {
-			location = fmt.Sprintf("form field %d", ref.ObjectNum)
-		}
-		newField := w.field(ctx, field, location, listedByField, depth)
-		if newField == nil {
-			continue
-		}
-		if isRef && ref.ObjectNum > 0 {
-			w.alloc.AllocAt(ref.ObjectNum, newField)
-			continue
-		}
-		if newArr == nil {
-			newArr = slices.Clone(arr)
-		}
-		newArr[i] = newField
 	}
-	if newArr == nil {
-		return arrObj, false
-	}
-	if ref, isRef := arrObj.(ast.PdfIndirectRef); isRef && ref.ObjectNum > 0 {
-		w.alloc.AllocAt(ref.ObjectNum, newArr)
-		return arrObj, false
-	}
-	return newArr, true
+	return newArr
 }
 
 // field returns a copy of one field dictionary with the /AA the walk's cleaner
@@ -834,8 +792,8 @@ func (w *fieldActionWalk) array(ctx context.Context, arrObj ast.PdfObject, liste
 // non-null partial name /T (ISO 32000-1, 12.7.3.1; a null entry is absent per
 // 7.3.7). Any other kid is a widget, whose /AA the page walk judges as an
 // annotation's.
-func (w *fieldActionWalk) field(ctx context.Context, field ast.PdfDict, location string, listedByField bool, depth int) ast.PdfDict {
-	isField := listedByField && (depth == 0 || hasNonNullEntry(field, "T"))
+func (w *fieldActionWalk) field(ctx context.Context, s *treewalk.Stack[fieldEntry], field ast.PdfDict, location string, at fieldEntry) ast.PdfDict {
+	isField := at.listedByField && (at.root || hasNonNullEntry(field, "T"))
 
 	var newField ast.PdfDict
 	if aaObj, hasAA := field["AA"]; hasAA && isField {
@@ -852,7 +810,10 @@ func (w *fieldActionWalk) field(ctx context.Context, field ast.PdfDict, location
 	}
 
 	if kidsObj, hasKids := field["Kids"]; hasKids {
-		if newKids, changed := w.array(ctx, kidsObj, isField, depth+1); changed {
+		kids := fieldEntry{obj: kidsObj, array: true, listedByField: isField}
+		if arr, direct := kidsObj.(ast.PdfArray); !direct {
+			s.Push(kids)
+		} else if newKids := w.array(ctx, s, arr, kids); newKids != nil {
 			if newField == nil {
 				newField = maps.Clone(field)
 			}

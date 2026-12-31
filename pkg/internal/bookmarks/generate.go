@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -36,8 +37,13 @@ type PageTextElements = pageTextElements
 // Once ctx is done it returns ctx's error. Each source skips what a lookup
 // failed and stops where ctx ends, and the callers leave out each page whose
 // text the ended context failed to extract, so what an ended run found is a
-// part of the outline.
-func Generate(ctx context.Context, input Input, opts Options) ([]models.Bookmark, error) {
+// part of the outline. A page that does not read costs its own headings, not the
+// outline, unless a limit refuses it: the page is sound, and so are its headings
+// ([limits.Whole]).
+func Generate(ctx context.Context, input Input, opts Options) (_ []models.Bookmark, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	opts.applyDefaults()
 
 	read := readPages(ctx, input.Pages, opts)
@@ -83,6 +89,10 @@ func readPages(ctx context.Context, pages iter.Seq[PageTextElements], opts Optio
 	for p := range pages {
 		if ctx.Err() != nil {
 			break
+		}
+		if p.Err != nil {
+			limits.Refused(ctx, p.Err)
+			continue
 		}
 		r.pages++
 		for _, el := range p.Elements {

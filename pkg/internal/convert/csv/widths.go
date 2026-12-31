@@ -52,14 +52,30 @@ const factorText = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567
 
 // columns tracks what the column widths are computed from.
 type columns struct {
-	// head holds the kinds of each column's first four rows.
-	head map[int]*[4]kind
-	// cells holds each column's non-empty fields in row order.
-	cells map[int][]colCell
-	last  int
+	list []column
 	// show is the text a value shows in the format of a kind: [display]
 	// under en-US, the locale's under another.
 	show func(k kind, v float64) string
+}
+
+// headRows is how many first rows give a column the number format its width
+// is measured with ([column.format]).
+const headRows = 4
+
+// column is what is kept of a column's fields: the kinds and the fields of
+// its first rows until the format they give is known, then its longest string
+// so far alone.
+type column struct {
+	head [headRows]kind
+	// first holds the non-empty fields of the first rows, nil once they are
+	// measured.
+	first []colCell
+	// settled is set once the first rows are measured, in the format shown.
+	settled bool
+	shown   kind
+	// best is the longest string, n its UTF-16 length.
+	best string
+	n    int
 }
 
 // colCell is one non-empty field of a column.
@@ -70,67 +86,74 @@ type colCell struct {
 }
 
 // newColumns returns an empty tracker.
-func newColumns() *columns {
-	return &columns{head: map[int]*[4]kind{}, cells: map[int][]colCell{}, last: -1, show: display}
+func newColumns() *columns { return &columns{show: display} }
+
+// add records the field raw of column col, row row, read as d. The rows come
+// in order.
+func (c *columns) add(col, row int, raw string, d detected) {
+	if col >= len(c.list) {
+		c.list = append(c.list, make([]column, col+1-len(c.list))...)
+	}
+	k := &c.list[col]
+	cell := colCell{text: raw, kind: d.kind, value: d.value}
+	if row < headRows {
+		k.head[row] = d.kind
+		k.first = append(k.first, cell)
+		return
+	}
+	k.settle(c.show)
+	k.measure(cell, c.show)
 }
 
-// add records the field raw of column col, row row, read as d.
-func (c *columns) add(col, row int, raw string, d detected) {
-	if row < 4 {
-		h := c.head[col]
-		if h == nil {
-			h = &[4]kind{}
-			c.head[col] = h
-		}
-		h[row] = d.kind
+// settle measures the first rows, once the format they give is known.
+func (k *column) settle(show func(kind, float64) string) {
+	if k.settled {
+		return
 	}
-	c.cells[col] = append(c.cells[col], colCell{text: raw, kind: d.kind, value: d.value})
-	c.last = max(c.last, col)
+	k.settled, k.shown = true, k.format()
+	for _, cell := range k.first {
+		k.measure(cell, show)
+	}
+	k.first = nil
 }
 
 // standard reports a kind of Calc's standard number format.
 func standard(k kind) bool { return k == kText || k == kGeneral }
 
-// format returns the number format column col's width is measured with:
+// format returns the number format the column's width is measured with:
 // the first row's, or, when it is the standard format, the first of the
 // next three rows' that is not (a header row above typed data).
-func (c *columns) format(col int) kind {
-	h := c.head[col]
-	if h == nil {
-		return kGeneral
-	}
-	for _, k := range h {
-		if !standard(k) {
-			return k
+func (k *column) format() kind {
+	for _, h := range k.head {
+		if !standard(h) {
+			return h
 		}
 	}
 	return kGeneral
 }
 
-// longest returns the longest string of column col by UTF-16 length, the
-// first of the longest, a text field's longest line: a text field as it
-// reads, a value as the column's format shows it.
-func (c *columns) longest(col int) string {
-	f := c.format(col)
-	best, n := "", 0
-	for _, cell := range c.cells[col] {
-		s := cell.text
-		if cell.kind != kText {
-			s = c.show(f, cell.value)
-		}
-		if cell.kind == kText && strings.Contains(s, "\n") {
-			for line := range strings.SplitSeq(s, "\n") {
-				if l := u16len(line); l > n {
-					best, n = line, l
-				}
-			}
-			continue
-		}
-		if l := u16len(s); l > n {
-			best, n = s, l
-		}
+// measure keeps the string of cell when it is longer than those before it by
+// UTF-16 length: a text field's longest line, as it reads, or a value as the
+// column's format shows it.
+func (k *column) measure(cell colCell, show func(kind, float64) string) {
+	if cell.kind != kText {
+		k.keep(show(k.shown, cell.value))
+		return
 	}
-	return best
+	for line := range strings.SplitSeq(cell.text, "\n") {
+		k.keep(line)
+	}
+}
+
+// keep keeps s when it is longer than the longest string so far.
+func (k *column) keep(s string) {
+	// A UTF-8 text has no fewer bytes than UTF-16 units.
+	if len(s) <= k.n {
+		return
+	}
+	if l := u16len(s); l > k.n {
+		k.best, k.n = s, l
+	}
 }
 
 // u16len returns the UTF-16 length of s, the length Calc compares.
@@ -145,7 +168,7 @@ func u16len(s string) int {
 // widths returns the columns' widths in points, one Column per column
 // with content.
 func (c *columns) widths(ctx context.Context, fonts *text.Fonts) []sheet.Column {
-	if fonts == nil || c.last < 0 {
+	if fonts == nil || len(c.list) == 0 {
 		return nil
 	}
 	factor := outputFactor(ctx, fonts)
@@ -154,15 +177,13 @@ func (c *columns) widths(ctx context.Context, fonts *text.Fonts) []sheet.Column 
 	}
 	pptx := screenPPTX / factor
 	var out []sheet.Column
-	for col := 0; col <= c.last; col++ {
-		if len(c.cells[col]) == 0 {
+	for col := range c.list {
+		k := &c.list[col]
+		k.settle(c.show)
+		if k.best == "" {
 			continue
 		}
-		s := c.longest(col)
-		if s == "" {
-			continue
-		}
-		px, ok := pixels(ctx, fonts, s)
+		px, ok := pixels(ctx, fonts, k.best)
 		if !ok {
 			continue
 		}

@@ -3,6 +3,7 @@ package docx
 import (
 	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // measureSide is the height of the page a header or footer is measured
@@ -42,15 +44,14 @@ type pages struct {
 	// notices holds the footnote continuation notice laid out at each
 	// text width of the sections, none when the document has none.
 	notices map[float64]*layout.FootnoteNotice
-	// grown holds, by 0-based page index, the heights of the header and
-	// footer of the pages whose running heads (STYLEREF) made them taller
-	// than measured, which their page boxes take; seen collects them as
-	// the pages are painted, for the next layout ([document.convert]).
-	grown, seen map[int][2]float64
+	// heads holds the heights of the header and footer of the pages whose
+	// running heads (STYLEREF) made them taller than measured, which their
+	// page boxes take.
+	heads office.RunningHeads
 	// owners holds, by 0-based page index, the section whose header, footer
 	// and margins above and below the text a page takes, where it is a later
 	// one than its box is named for ([pages.noteOwner]); owning collects
-	// them as seen does.
+	// them as the pages are painted, for the next layout.
 	owners, owning map[int]*section
 	// lineMarks holds the line numbers of each page by its 0-based index
 	// ([pages.linesPlaced]).
@@ -63,29 +64,39 @@ type pages struct {
 	// document they lead to.
 	hfLinks []typeset.Link
 	anchors map[string]typeset.Dest
+	// bands holds the headers and footers measured, and shared the margins
+	// laid out that the pages after may show again.
+	bands  map[bandKey]band
+	shared office.SharedMargins[marginsKey]
+	// starts is where the sections start, nil until a page asks for its
+	// number and again once the sections are placed ([pages.sectionStarts]).
+	starts *sectionStarts
 }
-
-// maxRunningHeadPasses caps the layouts the running heads of a document
-// add: a page whose header grows with the heading it shows, or with the
-// continuous section that starts on the page before it, is laid out
-// again on a page box that holds it, which may move the headings. Anti-DoS
-// guard, not spec-mandated: one more layout settles a header that grows
-// on some pages, a second one the pages it moved.
-const maxRunningHeadPasses = 2
 
 // heightSlack is how much taller than measured a header or footer may lay
 // out, in points, before its page box grows: rounding of the layout, not
 // a line.
 const heightSlack = 0.01
 
-// relayout reports whether the headers and footers of the pages just painted
-// need page boxes other than those they were laid out on, and takes them
-// for the next layout.
-func (p *pages) relayout() bool {
-	same := maps.Equal(p.seen, p.grown) && maps.Equal(p.owning, p.owners)
-	p.grown, p.seen = p.seen, nil
-	p.owners, p.owning = p.owning, nil
-	return !same
+// reset forgets what the pages of a layout decided, before another one.
+func (p *pages) reset() {
+	p.heads.Reset()
+	p.owning = nil
+}
+
+// next is an [office.Settling] Next: it gives the next layout page boxes for
+// the headers and footers of the pages just painted.
+func (p *pages) next() func() {
+	heads, owning := p.heads.Next(), p.owning
+	if heads == nil && maps.Equal(owning, p.owners) {
+		return nil
+	}
+	return func() {
+		if heads != nil {
+			heads()
+		}
+		p.owners = owning
+	}
 }
 
 // newPages measures the headers and footers of every section and returns
@@ -99,19 +110,22 @@ func (d *document) newPages(secs []*section) *pages {
 		for _, kind := range []string{"default", "first", "even"} {
 			probe := &fieldValues{page: 1, pages: 1, sectionPages: 1, format: "decimal"}
 			if part := s.headers[kind]; part != "" {
-				s.headerH[kind], s.areas[kind] = p.measure(s, part, probe, false)
+				b := p.measured(s, part, probe, false)
+				s.headerH[kind], s.areas[kind] = b.height, b.areas
 			}
 			if part := s.footers[kind]; part != "" {
-				var areas []layout.PageExclusion
-				s.footerH[kind], areas = p.measure(s, part, probe, true)
-				s.areas[kind] = append(s.areas[kind], areas...)
+				b := p.measured(s, part, probe, true)
+				s.footerH[kind], s.areas[kind] = b.height, slices.Concat(s.areas[kind], b.areas)
 			}
 		}
-		if d.footNotice != nil && p.notices[s.contentWidth()] == nil {
-			if p.notices == nil {
-				p.notices = map[float64]*layout.FootnoteNotice{}
+		if d.footNotice != nil {
+			width := s.contentWidth()
+			if _, ok := p.notices[width]; !ok {
+				if p.notices == nil {
+					p.notices = map[float64]*layout.FootnoteNotice{}
+				}
+				p.notices[width] = p.notice(width)
 			}
-			p.notices[s.contentWidth()] = p.notice(s.contentWidth())
 		}
 	}
 	return p
@@ -132,7 +146,9 @@ func (p *pages) notice(width float64) *layout.FootnoteNotice {
 	d := p.d
 	ns := &story{part: d.footnotesPart}
 	d.nested++
+	release := d.holdPart()
 	content := d.finish(d.blocks(ns, nil, d.footNotice, 1), false)
+	release()
 	d.nested--
 	if !showsText(content, 0) {
 		return nil
@@ -149,15 +165,22 @@ func (p *pages) notice(width float64) *layout.FootnoteNotice {
 	})
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
-		// A notice that does not lay out prints nothing.
-		d.stop(err)
+		d.notLaidOut("a footnote continuation notice", err)
 		return nil
 	}
 	r, ok := res.Extents[n.ID]
 	if !ok || !(r.Height > 0) {
 		return nil
 	}
-	return &layout.FootnoteNotice{Height: r.Height, Content: artifacts(res.Pages[0].Content)}
+	return &layout.FootnoteNotice{Height: r.Height, Content: layout.ArtifactContent(res.Pages[0].Content)}
+}
+
+// notLaidOut settles err, met laying out what: one that ends the conversion
+// is recorded, any other leaves what out with a warning.
+func (d *document) notLaidOut(what string, err error) {
+	if err != nil && !d.stop(err) {
+		d.warn(warn.TextNotLaidOut, warn.Omitted, what+" does not lay out and is left out: "+err.Error())
+	}
 }
 
 // content builds the blocks of a header or footer part with the page
@@ -187,11 +210,29 @@ func (p *pages) content(sec *section, part string, v *fieldValues) (*layout.Node
 	p.d.inMargin, p.d.marginAnchors, p.d.page = true, nil, sec
 	// No comment range of the body reaches into the part.
 	restore := p.d.comments.apart()
+	release := p.d.holdPart()
 	n.Children = p.d.finish(p.d.blocks(s, nil, r, 1), false)
+	release()
 	restore()
+	p.d.restoreCounts()
 	anchors := p.d.marginAnchors
 	p.d.inMargin, p.d.marginAnchors, p.d.page = false, nil, page
 	return n, anchors
+}
+
+// measured returns the header or footer part measured on the pages of s,
+// once for the sections alike.
+func (p *pages) measured(s *section, part string, v *fieldValues, foot bool) band {
+	key := bandKey{at: s.geometry(), part: part, foot: foot}
+	b, ok := p.bands[key]
+	if !ok {
+		b.height, b.areas = p.measure(s, part, v, foot)
+		if p.bands == nil {
+			p.bands = map[bandKey]band{}
+		}
+		p.bands[key] = b
+	}
+	return b
 }
 
 // measure returns the height of a header or footer part laid out at the
@@ -222,8 +263,7 @@ func (p *pages) measure(s *section, part string, v *fieldValues, foot bool) (flo
 	})
 	defer res.Release()
 	if err != nil {
-		// A header or footer that does not lay out takes no room.
-		p.d.stop(err)
+		p.d.notLaidOut("a header or footer", err)
 		return 0, nil
 	}
 	h := 0.0
@@ -240,7 +280,7 @@ func (p *pages) measure(s *section, part string, v *fieldValues, foot bool) (flo
 			a.resolve(s)
 		}
 	}
-	clearBand(anchors, s.width)
+	p.d.clearBand(anchors, s.width)
 	var areas []layout.PageExclusion
 	for _, a := range anchors {
 		if r, ok := res.Extents[a.n.ID]; ok && a.area {
@@ -263,21 +303,30 @@ func (p *pages) measure(s *section, part string, v *fieldValues, foot bool) (flo
 //     of allowOverlap 0, 453 and 454 points wide, at 99.75 and 92.6
 //     points from the page's top, Word prints the second 156.5 points
 //     down, under the first, which ends at 156.
-func clearBand(anchors []pendingAnchor, width float64) {
+func (d *document) clearBand(anchors []pendingAnchor, width float64) {
 	placed := func(a pendingAnchor) bool {
 		return a.area && a.page && !a.inPart && a.p.h > 0 && a.st.Left.Kind == css.Points && a.st.Top.Kind == css.Points
 	}
-	for i, a := range anchors {
-		if !placed(a) || !a.p.noOverlap {
+	// before holds the drawings placed so far.
+	var before []pendingAnchor
+	for _, a := range anchors {
+		if !placed(a) {
 			continue
 		}
+		before = append(before, a)
+		if !a.p.noOverlap {
+			continue
+		}
+		others := before[:len(before)-1]
 		x, y, x0 := a.st.Left.Value, a.st.Top.Value, a.st.Left.Value
-		for range i + 1 {
-			moved := false
-			for _, b := range anchors[:i] {
-				if !placed(b) {
-					continue
-				}
+		// Each move passes the right edge of a drawing or, for good, its
+		// bottom edge, so the drawing comes to rest.
+		for moved := true; moved; {
+			if d.stop(d.ctx.Err()) {
+				return
+			}
+			moved = false
+			for _, b := range others {
 				bx, by := b.st.Left.Value, b.st.Top.Value
 				if x < bx+b.p.w && x+a.p.w > bx && y < by+b.p.h && y+a.p.h > by {
 					if bx+b.p.w+a.p.w <= width {
@@ -287,9 +336,6 @@ func clearBand(anchors []pendingAnchor, width float64) {
 					}
 					moved = true
 				}
-			}
-			if !moved {
-				break
 			}
 		}
 		a.st.Left, a.st.Top = css.Pts(x), css.Pts(y)
@@ -479,7 +525,7 @@ func (p *pages) sectionBox(s *section, index int, titlePage bool) layout.PageBox
 	case p.d.settings.evenAndOdd && index%2 == 1:
 		kind = "even"
 	}
-	if g, ok := p.grown[index]; ok {
+	if g, ok := p.heads.Room(index); ok {
 		hh, fh = max(hh, g[0]), max(fh, g[1])
 	}
 	var areas *[]layout.PageExclusion
@@ -569,81 +615,13 @@ func (p *pages) place(anchors map[string]typeset.Dest) {
 	if p.d.refs != nil {
 		p.d.refs.setAnchors(anchors)
 	}
+	p.starts = nil
+	p.shared.Reset()
 	for _, s := range p.secs {
 		if d, ok := anchors[s.id]; ok {
 			s.start = d.Page
 		}
 	}
-}
-
-// numbering returns the section owning page (1-based) and the page's
-// number: a section owns the pages from the
-// page it starts on, a continuous section from the next one; a section
-// numbers its pages from its pgNumType start, else on from the previous
-// section (17.6.12).
-func (p *pages) numbering(page, total int) (*section, int) {
-	owner := 0
-	starts := make([]int, len(p.secs))
-	for i, s := range p.secs {
-		st := s.start
-		if st == 0 {
-			st = total + 1
-		}
-		if s.host != nil {
-			st++
-		}
-		starts[i] = st
-		if st <= page {
-			owner = i
-		}
-	}
-	number := 0
-	for i := 0; i <= owner; i++ {
-		first := starts[i]
-		if i == owner {
-			first = min(first, page)
-		}
-		if s := p.secs[i]; s.pageStart != nil {
-			number = *s.pageStart - 1
-			if s.host != nil {
-				// The page a continuous section starts on counts, though
-				// it shows the number of the section before.
-				number++
-			}
-		}
-		if i < owner {
-			next := starts[i+1]
-			if next > first {
-				number += next - first
-			}
-			continue
-		}
-		number += page - first + 1
-	}
-	return p.secs[owner], number
-}
-
-// sectionPages returns the count of the pages of the section that owns
-// page (1-based) in a document of total pages, as [pages.numbering]
-// assigns pages to sections: what SECTIONPAGES shows (17.16.5.53).
-func (p *pages) sectionPages(page, total int) int {
-	first, last := 1, total
-	for _, s := range p.secs {
-		st := s.start
-		if st == 0 {
-			st = total + 1
-		}
-		if s.host != nil {
-			st++
-		}
-		if st <= page {
-			first = st
-		} else {
-			last = min(last, st-1)
-			break
-		}
-	}
-	return max(last-first+1, 1)
 }
 
 // margins returns what the margins of a page show (MarginContent): its
@@ -676,6 +654,24 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		pb.Height = info.Height
 	}
 	areaW := max(pb.Width-pb.Margin[css.Left]-pb.Margin[css.Right], minPageArea)
+	headH, footH := s.headerH[kind], foot.footerH[footKind]
+	if g, ok := p.heads.Room(info.Index); ok {
+		headH, footH = max(headH, g[0]), max(footH, g[1])
+	}
+	key := marginsKey{
+		head: s.geometry(), foot: foot.geometry(), headPart: s.headers[kind], footPart: foot.footers[footKind],
+		width: pb.Width, height: pb.Height, left: pb.Margin[css.Left], textWidth: areaW, headH: headH, footH: footH,
+	}
+	measured := [2]float64{s.headerH[kind], foot.footerH[footKind]}
+	numbers := p.lineNumberNodes(info.Index)
+	if m := p.shared.Get(key); m != nil && len(numbers) == 0 {
+		p.noteGrown(info.Index, m.Heights, measured)
+		p.noteOwner(info, s)
+		p.hfLinks = m.PageLinks()
+		return m.Content
+	}
+	// paged is set once a field of the header or the footer reads the page.
+	paged := false
 	root := &layout.Node{Kind: layout.Element, Style: p.d.blockStyle()}
 	place := func(s *section, part string, y float64, fromBottom bool, h float64) {
 		if part == "" {
@@ -683,6 +679,7 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		}
 		v := &fieldValues{page: number, pages: total, sectionPages: sectionPages, format: pageFormat(s.pageFormat), sheet: info.Index + 1}
 		n, anchors := p.content(s, part, v)
+		paged = paged || v.read
 		if p.d.refs != nil {
 			n.ID = "\x00head"
 			if fromBottom {
@@ -703,7 +700,7 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		for _, a := range anchors {
 			a.resolve(&geo)
 		}
-		clearBand(anchors, geo.width)
+		p.d.clearBand(anchors, geo.width)
 		for _, a := range anchors {
 			// The page is the drawing's containing block, whichever
 			// paragraph of the part anchors it.
@@ -711,13 +708,9 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		}
 		root.Children = append(root.Children, n)
 	}
-	headH, footH := s.headerH[kind], foot.footerH[footKind]
-	if g, ok := p.grown[info.Index]; ok {
-		headH, footH = max(headH, g[0]), max(footH, g[1])
-	}
 	place(s, s.headers[kind], s.headerAt(headH), false, headH)
 	place(foot, foot.footers[footKind], foot.footerAt(footH), true, footH)
-	root.Children = append(root.Children, p.lineNumberNodes(info.Index)...)
+	root.Children = append(root.Children, numbers...)
 	if len(root.Children) == 0 {
 		return nil
 	}
@@ -728,20 +721,26 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		Image:     p.d.loadShade,
 		CellMarks: true,
 		Targets:   p.anchors,
+		// A single page may be taller than the pages a file is cut into.
+		FittedLimit: pb.Height,
 	})
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
-		// A header or footer that does not lay out prints nothing.
-		p.d.stop(err)
+		p.d.notLaidOut("a header or footer", err)
 		return nil
 	}
-	if p.d.refs != nil {
-		p.noteGrown(info.Index, res, [2]float64{s.headerH[kind], foot.footerH[footKind]})
+	m := &office.LaidMargins{Content: layout.ArtifactContent(res.Pages[0].Content), Links: res.Pages[0].Links}
+	for side, id := range [2]string{"\x00head", "\x00foot"} {
+		m.Heights[side] = res.Extents[id].Height
 	}
+	if !paged && len(numbers) == 0 && p.d.comments == nil {
+		p.shared.Keep(key, m)
+	}
+	p.noteGrown(info.Index, m.Heights, measured)
 	p.noteOwner(info, s)
 	p.hfComments = res.Pages[0].Comments
-	p.hfLinks = layout.ArtifactLinks(res.Pages[0])
-	return artifacts(res.Pages[0].Content)
+	p.hfLinks = m.PageLinks()
+	return m.Content
 }
 
 // marginLinks is the layout's MarginLinks: the links of the header and
@@ -766,26 +765,22 @@ func (p *pages) marginComments(layout.PageInfo) []typeset.CommentMark {
 	return out
 }
 
-// noteGrown records the heights of the header and footer of page index
-// laid out in res where they pass measured, the heights they were
-// measured at: their running heads (STYLEREF) show another heading than
+// noteGrown records heights, those the header and footer of page index were
+// laid out at, where they pass measured, the heights they were measured at:
+// their running heads (STYLEREF) show another heading than
 // the one measured. Word grows the page's margin to hold its header and
 // footer (17.10.1), as [pages.sectionBox] does for the measured ones.
-func (p *pages) noteGrown(index int, res *layout.Result, measured [2]float64) {
+func (p *pages) noteGrown(index int, heights, measured [2]float64) {
 	var g [2]float64
 	grew := false
-	for side, id := range [2]string{"\x00head", "\x00foot"} {
-		if r, ok := res.Extents[id]; ok && r.Height > measured[side]+heightSlack {
-			g[side], grew = r.Height, true
+	for side, h := range heights {
+		if h > measured[side]+heightSlack {
+			g[side], grew = h, true
 		}
 	}
-	if !grew {
-		return
+	if grew {
+		p.heads.Draw(index, g)
 	}
-	if p.seen == nil {
-		p.seen = map[int][2]float64{}
-	}
-	p.seen[index] = g
 }
 
 // noteOwner records the section s whose header and footer the page info
@@ -839,22 +834,4 @@ func (p *pages) singleParts() (head *section, number int, headKind string, foot 
 		footKind = "even"
 	}
 	return head, number, headKind, foot, footKind
-}
-
-// artifacts returns frags with no structure element: headers and footers
-// are pagination artifacts (ISO 32000-1, 14.8.2.2.2).
-func artifacts(frags []typeset.Fragment) []typeset.Fragment {
-	for _, f := range frags {
-		switch v := f.(type) {
-		case *typeset.Text:
-			v.Parent = nil
-		case *typeset.Image:
-			v.Parent = nil
-		case *typeset.Path:
-			v.Parent = nil
-		case *typeset.Group:
-			artifacts(v.Content)
-		}
-	}
-	return frags
 }

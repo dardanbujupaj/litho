@@ -97,6 +97,30 @@ func TestWriter_Redact_CopiesANestedFormImageDrawnUncovered(t *testing.T) {
 	}
 }
 
+// TestWriter_Redact_ReadsAnIndirectFormSubtype checks that a form whose
+// /Subtype is written as a reference (ISO 32000-1, 7.3.10) counts among what
+// draws an image: the page that draws it uncovered keeps every sample.
+func TestWriter_Redact_ReadsAnIndirectFormSubtype(t *testing.T) {
+	t.Parallel()
+	src := formImageDoc([]string{placeFormLeft, placeFormLeft})
+	src = bytes.Replace(src, []byte("/Subtype /Form"), []byte("/Subtype 40 0 R"), 1)
+	src = bytes.Replace(src, []byte("trailer\n"), []byte("40 0 obj\n/Form\nendobj\ntrailer\n"), 1)
+	regions := []models.RedactRegion{{Page: 1, Rect: wholeLeft}}
+	out, report, err := redactWith(t, src, regions)
+	if err != nil {
+		t.Fatalf("Redact: %v", err)
+	}
+	if got := report.FormsCopied[1]; got != 1 {
+		t.Errorf("FormsCopied[1] = %d, want 1", got)
+	}
+	if got := renderedGray(t, out, 1, copyLeftTop); !nearGray(got, 0) {
+		t.Errorf("covered placement = %d, want 0", got)
+	}
+	if got := renderedGray(t, out, 2, copyLeftTop); !nearGray(got, 0x40) {
+		t.Errorf("page 2 = %d, want 0x40", got)
+	}
+}
+
 // TestWriter_Redact_CopiesAnImageDrawnPastTheFormDepthBudget pins that an
 // image a form drawn past the document's form depth budget also paints is
 // blanked in a copy. The redaction reads no deeper than the budget, so that

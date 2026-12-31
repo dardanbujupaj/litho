@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typography/cmap"
 )
 
@@ -86,7 +87,7 @@ func embeddedEncodingCIDMapAt(ctx context.Context, doc *document.Document, encOb
 	if conformance {
 		return cmap.ParseConformanceCIDMapOver(ctx, data, base)
 	}
-	return cmap.ParseEmbeddedCIDMapOver(ctx, data, base)
+	return cmap.ParseEmbeddedCIDMapOver(ctx, data, base, doc.Limits())
 }
 
 // maxEncodingCodeBytes is the widest character code a CMap codespace can
@@ -138,7 +139,9 @@ func resolveEncodingCIDs(ctx context.Context, doc *document.Document, fontDict a
 	case ast.PdfStream:
 		out := &encodingCIDs{cids: EmbeddedEncodingCIDMap(ctx, doc, encObj)}
 		if data, err := doc.DecodeStream(ctx, enc); err == nil {
-			if bf, err := cmap.Parse(ctx, data); err == nil && bf != nil && len(bf.Mapping) > 0 {
+			bf, err := cmap.ParseWithin(ctx, data, doc.Limits())
+			limits.Refused(ctx, err)
+			if err == nil && bf != nil && len(bf.Mapping) > 0 {
 				out.bf = bf
 			}
 		}

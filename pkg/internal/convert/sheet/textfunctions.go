@@ -459,7 +459,13 @@ func (a *arguments) formatted(v Value, code string) fval {
 			f = f.SignedDates()
 		}
 	}
-	r := f.WithLocale(a.e.locale).Apply(numValue(v))
+	f = f.WithLocale(a.e.locale)
+	if v.Kind == Text && f.TextBytes(v.Text) > 4*maxCellText+maxFormulaLen {
+		// No character takes more than four bytes, and the count is over by two
+		// a character of the code at most: the text is past what a cell holds.
+		return errorValue(errValue)
+	}
+	r := f.Apply(numValue(v))
 	if r.Fill == '#' {
 		// A date before the first one.
 		return errorValue(errValue)

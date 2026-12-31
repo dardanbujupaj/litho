@@ -46,8 +46,8 @@ func annotPaintsNothing(ctx context.Context, doc *document.Document, dict ast.Pd
 	}
 	switch subtype {
 	case "Link":
-		_, _, drawn := annot.SynthesizedBox(ctx, doc, dict, rotate)
-		return !drawn
+		_, _, drawn, err := annot.SynthesizedBox(ctx, doc, dict, rotate)
+		return err == nil && !drawn
 	case "Popup":
 		open, err := document.ResolveObject(ctx, doc, dict["Open"])
 		if err != nil {

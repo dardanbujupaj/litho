@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -207,8 +206,12 @@ func (g *imageGroup) read() ([]byte, []int64, error) {
 		return nil, nil, fmt.Errorf("program of %d bytes past the %d-byte bound", size, maxFontFileBytes)
 	}
 	program := make([]byte, size)
-	if _, err := file.ReadAt(program, 0); err != nil && !errors.Is(err, io.EOF) {
-		return nil, nil, err
+	// ReadAt may report io.EOF beside a whole read.
+	if n, err := file.ReadAt(program, 0); n < len(program) {
+		if err == io.EOF { // a failed read may wrap it
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, nil, fmt.Errorf("font file: %d of %d bytes read: %w", n, len(program), err)
 	}
 	return program, []int64{0}, nil
 }

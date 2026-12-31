@@ -413,7 +413,7 @@ func (cr *contentRewriter) judgeDo(ctx context.Context, index int, op content.Op
 			res = r
 		}
 		cr.judgeContent(ctx, "form", ref.ObjectNum, res, func() ([]content.Operation, error) {
-			data, err := s.doc.DecodeStream(ctx, stream)
+			data, err := s.doc.DecodeContent(ctx, stream)
 			if err != nil {
 				return nil, fmt.Errorf("decoding a form: %w", err)
 			}
@@ -573,7 +573,7 @@ func (s *session) glyphOps(ctx context.Context, ref ast.PdfIndirectRef) ([]conte
 	if err != nil {
 		return nil, fmt.Errorf("resolving a glyph description: %w", err)
 	}
-	data, err := s.doc.DecodeStream(ctx, stream)
+	data, err := s.doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return nil, fmt.Errorf("decoding a glyph description: %w", err)
 	}

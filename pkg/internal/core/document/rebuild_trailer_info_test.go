@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -124,76 +127,166 @@ func TestRebuild_RecoversInfoFromEarlierTrailer(t *testing.T) {
 	})
 }
 
-// trailerBudgetPDF places a stub trailer keyword inside the chunk overlap
-// region the trailer scan uses, so the scan sights that one keyword twice, and
-// follows it with enough further stubs that exactly [maxRecoveredTrailers]
-// distinct trailers exist. The /Info trailer is the oldest of them, so it sits
-// precisely at the budget edge: it is reachable only when a repeated sighting
-// does not spend a slot.
-func trailerBudgetPDF(t *testing.T) []byte {
-	t.Helper()
-
-	// Mirrors the overlap in Document.findTrailerInfoRef. A keyword is read
-	// by two consecutive chunks when it starts within the trailing overlap of
-	// one chunk yet still ends before that chunk does.
-	const scanOverlap = 16
-
-	const keyword = "trailer"
-	start := rebuildChunkSize - scanOverlap
-	if start+len(keyword) > rebuildChunkSize {
-		t.Fatalf("overlap %d cannot double-sight a %d-byte keyword", scanOverlap, len(keyword))
-	}
-
-	var buf bytes.Buffer
-	buf.WriteString("%PDF-1.4\n")
-	buf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
-	buf.WriteString("2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n")
-	buf.WriteString("3 0 obj\n<< /ModDate (D:20200101000000Z) /Creator (Acme) >>\nendobj\n")
-	buf.WriteString("trailer<< /Size 4 /Info 3 0 R /Root 1 0 R >>\n")
-	if buf.Len() > start {
-		t.Fatalf("prefix of %d bytes already runs past the overlap window at %d", buf.Len(), start)
-	}
-	buf.Write(bytes.Repeat([]byte(" "), start-buf.Len()))
-
-	for range maxRecoveredTrailers - 1 {
-		buf.WriteString("trailer<< /Size 4 /ID [<aa> <aa>] >>\n")
-	}
-	buf.WriteString("startxref\n0\n%%EOF\n")
-	return buf.Bytes()
-}
-
-// TestRebuild_TrailerBudgetCountsDistinctTrailers pins that a trailer keyword
-// read by two consecutive chunks spends one slot of [maxRecoveredTrailers],
-// not two. The scan overlaps its chunks so a boundary cannot split a keyword,
-// which means a keyword inside the overlap is seen twice; counting both
-// sightings pushed the oldest trailer out of range and lost the /Info only it
-// declares.
-func TestRebuild_TrailerBudgetCountsDistinctTrailers(t *testing.T) {
+// TestRebuild_RecoversInfoFromTheOldestOfManyTrailers asserts that /Info comes
+// back from the only trailer that states it however many stubs follow, and with
+// a stub cut by the end of a chunk of the scan.
+func TestRebuild_RecoversInfoFromTheOldestOfManyTrailers(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 
-	data := trailerBudgetPDF(t)
-	doc, err := NewDocument(ctx, bytes.NewReader(data), int64(len(data)), nil)
+	head := "%PDF-1.4\n" +
+		"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+		"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n" +
+		"3 0 obj\n<< /Creator (Acme) >>\nendobj\n" +
+		"trailer<< /Size 4 /Info 3 0 R /Root 1 0 R >>\n"
+	data := []byte(head + strings.Repeat(" ", scanChunkSize-len(head)-3) +
+		strings.Repeat("trailer<< /Size 4 /ID [<aa> <aa>] >>\n", 40) + "startxref\n0\n%%EOF\n")
+	doc, err := NewDocument(t.Context(), bytes.NewReader(data), int64(len(data)), nil)
 	if err != nil {
-		t.Fatalf("NewDocument: %v", err)
+		t.Fatal(err)
 	}
 	if !doc.Rebuilt {
-		t.Fatalf("fixture must exercise the rebuild path, got Rebuilt=false")
+		t.Fatal("fixture must exercise the rebuild path, got Rebuilt=false")
 	}
-	infoObj, ok := doc.Index.Trailer["Info"]
-	if !ok {
-		t.Fatalf("/Info lost across %d distinct trailers; trailer = %v", maxRecoveredTrailers, doc.Index.Trailer)
-	}
-	ref, ok := infoObj.(ast.PdfIndirectRef)
-	if !ok || ref.ObjectNum != 3 {
-		t.Fatalf("/Info = %v, want a reference to object 3", infoObj)
+	if ref, _ := doc.Index.Trailer["Info"].(ast.PdfIndirectRef); ref.ObjectNum != 3 {
+		t.Errorf("/Info = %v, want a reference to object 3", doc.Index.Trailer["Info"])
 	}
 }
 
-// TestRebuild_TrailerInfoScanHonoursCancellation pins that the whole-file
-// trailer scan stops once the caller cancels. The scan reads every chunk of the
-// document, so on a large file an unbounded run would keep working long after
-// the request that wanted it went away.
+// TestRebuild_FindsTheTrailerPastALongTable asserts that the trailer a startxref
+// pointer leads to is read whatever the length of the table before it, and that
+// a pointer far from the end of the file is followed when nothing newer gives a
+// trailer.
+func TestRebuild_FindsTheTrailerPastALongTable(t *testing.T) {
+	t.Parallel()
+
+	objects := "%PDF-1.4\n" +
+		"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+		"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
+	table := "xref\n0 1\n" + strings.Repeat("0000000000 65535 f \n", 5000)
+	pointer := fmt.Sprintf("startxref\n%d\n%%%%EOF\n", len(objects))
+	for name, tc := range map[string]struct {
+		data string
+		mark ast.PdfInt
+	}{
+		"long table": {
+			objects + table + "trailer\n<< /Size 3 /Root 1 0 R /Mark 1 >>\n" + pointer + "trailer\n<< /Size 3 /Mark 2 >>\n",
+			1,
+		},
+		"stream far from the end": {
+			objects + "9 0 obj\n<< /Type /XRef /Mark 3 >>\nstream\nendstream\nendobj\n" + pointer + strings.Repeat("%", 2*recoveryTailBytes),
+			3,
+		},
+		"stream behind white space": {
+			objects + strings.Repeat(" ", 2000) + "9 0 obj\n<< /Type /XRef /Mark 4 >>\nstream\nendstream\nendobj\n" + pointer,
+			4,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc := &Document{r: strings.NewReader(tc.data), size: int64(len(tc.data)), Logger: NopLogger()}
+			if err := doc.rebuildXRef(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := doc.Index.Trailer["Mark"]; got != tc.mark {
+				t.Errorf("the rebuild read trailer %v, want the one marked %d", doc.Index.Trailer, tc.mark)
+			}
+		})
+	}
+}
+
+// TestRebuild_ReadsEachTrailerOnce asserts that a rebuild over many trailers and
+// cross-reference streams left open reads the file a bounded number of times:
+// each candidate ends at the next one.
+func TestRebuild_ReadsEachTrailerOnce(t *testing.T) {
+	t.Parallel()
+
+	var b strings.Builder
+	b.WriteString("%PDF-1.4\n")
+	const candidates = 2000
+	for i := range candidates {
+		at := b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n<< /A 1 /B [\n", i+1)
+		fmt.Fprintf(&b, "trailer << /A 1 /B [\nstartxref %d\n%%%%EOF\n", at)
+	}
+	data := &countingReader{ReaderAt: strings.NewReader(b.String())}
+	doc := &Document{r: data, size: int64(b.Len()), Logger: NopLogger()}
+	if err := doc.rebuildXRef(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if data.bytes > 20*int64(b.Len()) {
+		t.Errorf("the rebuild read %d bytes of a file of %d", data.bytes, b.Len())
+	}
+}
+
+// TestRebuild_ReadsWhatPointersShareOnce asserts that startxref pointers to as
+// many bytes of one object, of the white space before it or of what precedes
+// that, and pointers to one table, read the file a bounded number of times, and
+// that a cancelled context reads nothing for them.
+func TestRebuild_ReadsWhatPointersShareOnce(t *testing.T) {
+	t.Parallel()
+
+	const (
+		pointers = 1000
+		filler   = 200_000
+	)
+	for name, body := range map[string]string{
+		"inside an object":      "1 0 obj\n" + strings.Repeat("(", pointers) + strings.Repeat("1 ", filler/2),
+		"white space before it": "%" + strings.Repeat(" ", filler) + "\n1 0 obj\n[" + strings.Repeat("1 ", filler/2),
+		"before white space":    strings.Repeat("x", pointers) + strings.Repeat(" ", filler) + "1 0 obj\n[",
+		"one table": "1 0 obj\n<<>>\nendobj" + strings.Repeat(" ", pointers) + "xref\n0 0\ntrailer\n[" +
+			strings.Repeat("1 ", filler/2),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var b strings.Builder
+			b.WriteString("%PDF-1.4\n" + body + "\n")
+			start := len("%PDF-1.4\n")
+			if name == "one table" {
+				start = strings.Index(b.String(), " xref") - pointers + 10
+			}
+			for i := range pointers {
+				fmt.Fprintf(&b, "startxref %d\n%%%%EOF\n", start+i)
+			}
+			data := &countingReader{ReaderAt: strings.NewReader(b.String())}
+			doc := &Document{r: data, size: int64(b.Len()), Logger: NopLogger()}
+			if err := doc.rebuildXRef(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if data.bytes > 10*int64(b.Len()) {
+				t.Errorf("the rebuild read %d bytes of a file of %d", data.bytes, b.Len())
+			}
+
+			found, err := doc.scanForRebuild(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			data.bytes = 0
+			doc.trailerViaStartXRef(ctx, found, found.eofs, make(map[int64]struct{}))
+			if data.bytes != 0 {
+				t.Errorf("a cancelled context read %d bytes", data.bytes)
+			}
+		})
+	}
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	io.ReaderAt
+	bytes int64
+}
+
+func (r *countingReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.ReaderAt.ReadAt(p, off)
+	r.bytes += int64(n)
+	return n, err
+}
+
+// TestRebuild_TrailerInfoScanHonoursCancellation pins that the search for /Info
+// stops once the caller cancels. It parses every trailer of the document, so on
+// a file full of them an unbounded run would keep working long after the request
+// that wanted it went away.
 func TestRebuild_TrailerInfoScanHonoursCancellation(t *testing.T) {
 	t.Parallel()
 
@@ -203,25 +296,28 @@ func TestRebuild_TrailerInfoScanHonoursCancellation(t *testing.T) {
 		t.Fatalf("NewDocument: %v", err)
 	}
 
+	found, err := doc.scanForRebuild(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// Control: the same document does offer a recoverable /Info under a live
 	// context, so the cancelled arm below reports cancellation rather than an
 	// unrelated failure to find a trailer.
-	if _, ok := doc.findTrailerInfoRef(context.Background()); !ok {
+	if _, ok := doc.findTrailerInfoRef(context.Background(), found); !ok {
 		t.Fatalf("fixture must offer a recoverable /Info under a live context")
 	}
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, ok := doc.findTrailerInfoRef(cancelled); ok {
+	if _, ok := doc.findTrailerInfoRef(cancelled, found); ok {
 		t.Errorf("a cancelled context must stop the trailer scan")
 	}
 }
 
-// TestRebuild_FindLastTrailerHonoursCancellation pins that the trailer search
-// stops once the caller cancels. Both of its passes read large regions of the
-// document: the startxref pass walks every %%EOF marker in the tail, and the
-// keyword pass doubles its window until it has read almost the whole file.
-func TestRebuild_FindLastTrailerHonoursCancellation(t *testing.T) {
+// TestRebuild_RecoverTrailerHonoursCancellation pins that the trailer search
+// stops once the caller cancels: it walks every %%EOF marker of the file.
+func TestRebuild_RecoverTrailerHonoursCancellation(t *testing.T) {
 	t.Parallel()
 
 	data := minimalPDF()
@@ -230,16 +326,21 @@ func TestRebuild_FindLastTrailerHonoursCancellation(t *testing.T) {
 		t.Fatalf("NewDocument: %v", err)
 	}
 
+	found, err := doc.scanForRebuild(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// Control: a live context does locate the trailer, so the cancelled arm
 	// below reports cancellation rather than an unrelated failure to find one.
-	dict, err := doc.findLastTrailer(context.Background())
+	dict, err := doc.recoverTrailer(context.Background(), found)
 	if err != nil || dict == nil {
-		t.Fatalf("findLastTrailer under a live context: dict=%v err=%v", dict, err)
+		t.Fatalf("recoverTrailer under a live context: dict=%v err=%v", dict, err)
 	}
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := doc.findLastTrailer(cancelled); !errors.Is(err, context.Canceled) {
-		t.Errorf("findLastTrailer(cancelled) error = %v, want one wrapping context.Canceled", err)
+	if _, err := doc.recoverTrailer(cancelled, found); !errors.Is(err, context.Canceled) {
+		t.Errorf("recoverTrailer(cancelled) error = %v, want one wrapping context.Canceled", err)
 	}
 }

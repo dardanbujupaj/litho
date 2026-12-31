@@ -25,7 +25,8 @@ func (c lctx) constrained() lctx { return lctx{form: c.form} }
 
 // boxCost is what one element's box and the items it holds are charged
 // against the conversion's memory budget. Not measured to the byte: a box
-// is about 130 bytes, its items 64 each, and an element holds a few.
+// is about 100 bytes, its items about 50 each, and an element holds a
+// few.
 const boxCost = 512
 
 // layoutRoot lays the formula root out, styled st, as an mrow whose
@@ -112,21 +113,18 @@ func centred(name string) bool {
 
 // admit counts one more element laid out depth levels below the root,
 // checks the context and charges its box, and reports whether the
-// layout goes on: past [MaxDepth] or the memory budget it fails.
+// layout goes on: past [depthLimit] or the memory budget it fails.
 func (l *layouter) admit(depth int) bool {
 	if l.err != nil {
 		return false
 	}
-	if depth > MaxDepth {
-		l.fail(fmt.Errorf("%w: a formula nested deeper than %d", limits.ErrInputTooLarge, MaxDepth))
+	if depth > l.maxDepth {
+		l.fail(limits.Raisable("MaxConvertDepth", fmt.Errorf("%w: elements of a formula nested deeper than %d", limits.ErrInputTooLarge, l.maxDepth)))
 		return false
 	}
 	l.elements++
-	if l.elements%256 == 0 {
-		if err := l.ctx.Err(); err != nil {
-			l.fail(err)
-			return false
-		}
+	if l.elements%256 == 0 && l.stopped() {
+		return false
 	}
 	if err := l.mem.Charge(boxCost, "formula boxes"); err != nil {
 		l.fail(err)
@@ -136,19 +134,32 @@ func (l *layouter) admit(depth int) bool {
 	return true
 }
 
-// inFlow returns the in-flow children of e with their indexes among its
-// children: all of them but those past the first of semantics and
-// maction, which the user agent stylesheet displays none (MathML Core,
-// 3.6 and 3.7).
-func inFlow(e *Element) (kids []*Element, index []int) {
-	for i, k := range e.Children {
-		if i > 0 && (e.Name == "semantics" || e.Name == "maction") {
-			break
+// stopped reports whether the layout failed, or fails it when its context
+// ended.
+func (l *layouter) stopped() bool {
+	if l.err == nil {
+		if err := l.ctx.Err(); err != nil {
+			l.fail(err)
 		}
-		kids = append(kids, k)
-		index = append(index, i)
 	}
-	return kids, index
+	return l.err != nil
+}
+
+// look counts one more element read before the layout reaches it, checks the
+// context and reports whether the layout goes on.
+func (l *layouter) look() bool {
+	l.looked++
+	return l.looked%256 != 0 && l.err == nil || !l.stopped()
+}
+
+// inFlow returns the in-flow children of e, each at its index among the
+// children: all of them but those past the first of semantics and maction,
+// which the user agent stylesheet displays none (MathML Core, 3.6 and 3.7).
+func inFlow(e *Element) []*Element {
+	if len(e.Children) > 1 && (e.Name == "semantics" || e.Name == "maction") {
+		return e.Children[:1]
+	}
+	return e.Children
 }
 
 // isGrouping reports the grouping elements of MathML Core, 3.1.3 and
@@ -182,11 +193,12 @@ func (l *layouter) core(e *Element, depth int) *Element {
 	}
 	var c *Element
 	switch {
-	case depth > MaxDepth:
+	case !l.look():
+	case depth > l.maxDepth:
 	case e.Name == "mo":
 		c = e
 	case isScripted(e.Name) || e.Name == "mfrac":
-		if kids, _ := inFlow(e); len(kids) > 0 {
+		if kids := inFlow(e); len(kids) > 0 {
 			c = l.core(kids[0], depth+1)
 		}
 	case isGrouping(e.Name) || e.Name == "mpadded":
@@ -206,7 +218,7 @@ func (l *layouter) core(e *Element, depth int) *Element {
 // embellished operator child, the others space-like; nil when there is
 // none.
 func (l *layouter) embellishingChild(e *Element, depth int) *Element {
-	kids, _ := inFlow(e)
+	kids := inFlow(e)
 	var found *Element
 	for _, k := range kids {
 		if l.spaceLike(k, depth+1) {
@@ -229,12 +241,13 @@ func (l *layouter) spaceLike(e *Element, depth int) bool {
 	}
 	v := false
 	switch {
-	case depth > MaxDepth:
+	case !l.look():
+	case depth > l.maxDepth:
 	case e.Name == "mtext" || e.Name == "mspace":
 		v = true
 	case isGrouping(e.Name) || e.Name == "mpadded":
 		v = true
-		kids, _ := inFlow(e)
+		kids := inFlow(e)
 		for _, k := range kids {
 			if !l.spaceLike(k, depth+1) {
 				v = false

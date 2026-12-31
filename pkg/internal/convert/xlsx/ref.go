@@ -50,6 +50,22 @@ func columnPart(s string) (int, string, bool) {
 	return col - 1, s[n:], true
 }
 
+// pastColumns reports whether the cell reference s names a column past the
+// last: letters past XFD before a row number.
+func pastColumns(s string) bool {
+	s = strings.TrimPrefix(s, "$")
+	n := 0
+	for n < len(s) && (s[n]|0x20 >= 'a' && s[n]|0x20 <= 'z') {
+		n++
+	}
+	if n == 0 {
+		return false
+	}
+	_, rest, row := rowPart(s[n:])
+	_, _, col := columnPart(s)
+	return !col && row && rest == ""
+}
+
 // rowPart reads the row number at the start of s, after an optional $,
 // returning the 0-based row and the rest.
 func rowPart(s string) (int, string, bool) {

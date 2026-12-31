@@ -62,7 +62,7 @@ func (d *document) vmlHorizontalRule(k *ooxml.Element, st *css.Style, w, h float
 	pic := &layout.Picture{Width: max(w, 1), Height: max(h, 0.1), NoNaturalWidth: w <= 0, Rule: true}
 	pic.Vector = func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 		bar := func(x, y, w, h float64, c typeset.Color) typeset.Fragment {
-			return &typeset.Path{Ops: rectOps(x, y, w, h), Fill: &typeset.Fill{Color: c}}
+			return &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x, Y: y, Width: w, Height: h}), Fill: &typeset.Fill{Color: c}}
 		}
 		out := []typeset.Fragment{bar(r.X, r.Y, r.Width, r.Height, fill)}
 		if shaded && r.Width > 2*hrEdgeInset && r.Height > 2*hrEdge {
@@ -83,16 +83,4 @@ func vmlTrue(v string) bool {
 		return true
 	}
 	return false
-}
-
-// rectOps returns the outline of the rectangle x, y, w, h.
-func rectOps(x, y, w, h float64) []typeset.PathOp {
-	pt := func(x, y float64) [3]typeset.Point { return [3]typeset.Point{{X: x, Y: y}} }
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: pt(x, y)},
-		{Kind: typeset.LineTo, P: pt(x+w, y)},
-		{Kind: typeset.LineTo, P: pt(x+w, y+h)},
-		{Kind: typeset.LineTo, P: pt(x, y+h)},
-		{Kind: typeset.ClosePath},
-	}
 }

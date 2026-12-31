@@ -372,6 +372,7 @@ func WithJPEGQuality(q int) ColorOption {
 // rewrite (see [Writer.DroppedSignatures]).
 func (w *Writer) ConvertColors(ctx context.Context, target ColorTarget, opts ...ColorOption) (_ *models.ColorReport, err error) {
 	defer recoverToError(w.logger(), "Writer.ConvertColors", &err)
+	defer nameLimit(&err, w.reader)
 
 	if w.closed {
 		return nil, ErrWriterClosed
@@ -415,10 +416,8 @@ func (w *Writer) ConvertColors(ctx context.Context, target ColorTarget, opts ...
 	// Build on what earlier stages produced, as [Writer.Redact] does, so the
 	// conversion reads the document as the caller staged it.
 	seedAllocator(alloc, w.rewriteOverrides)
-	for i, m := range w.unfoldedMutations() {
-		if applyErr := m.run(ctx, alloc, doc, w.folded+i); applyErr != nil {
-			return nil, fmt.Errorf("applying the edits queued before Writer.ConvertColors: %w", applyErr)
-		}
+	if applyErr := w.applyQueued(ctx, alloc, doc); applyErr != nil {
+		return nil, fmt.Errorf("applying the edits queued before Writer.ConvertColors: %w", applyErr)
 	}
 	staged := alloc.Writes()
 	preTrailer := maps.Clone(doc.Index.Trailer)

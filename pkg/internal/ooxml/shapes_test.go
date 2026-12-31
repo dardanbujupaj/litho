@@ -23,7 +23,7 @@ func TestParseShapeStyle_Line(t *testing.T) {
 		t.Errorf("arrowheads %+v %+v", s.Head, s.Tail)
 	}
 	// The line, its oval at the start and its open arrow at the end.
-	if got := s.Paint(&shape.Geometry{Preset: "line"}, typeset.Rect{Width: 100}); len(got) != 3 {
+	if got := s.Paint(nil, &shape.Geometry{Preset: "line"}, typeset.Rect{Width: 100}); len(got) != 3 {
 		t.Errorf("%d fragments", len(got))
 	}
 }
@@ -40,7 +40,7 @@ func TestParseShapeStyle_LeastLine(t *testing.T) {
 		if math.Abs(s.LineWidth-tc.want) > 1e-9 {
 			t.Errorf("w %s: width %v, want %v", tc.w, s.LineWidth, tc.want)
 		}
-		if got := s.Paint(&shape.Geometry{Preset: "rect"}, typeset.Rect{Width: 10, Height: 10}); len(got) == 0 {
+		if got := s.Paint(nil, &shape.Geometry{Preset: "rect"}, typeset.Rect{Width: 10, Height: 10}); len(got) == 0 {
 			t.Errorf("w %s: nothing painted", tc.w)
 		}
 	}
@@ -54,7 +54,7 @@ func TestParseShapeStyle_CompoundLine(t *testing.T) {
 	if s.Compound != shape.CompoundDouble {
 		t.Fatalf("compound %v, want dbl", s.Compound)
 	}
-	got := s.Paint(nil, typeset.Rect{Width: 100, Height: 50})
+	got := s.Paint(nil, nil, typeset.Rect{Width: 100, Height: 50})
 	if len(got) != 2 {
 		t.Fatalf("%d fragments, want the two bands", len(got))
 	}
@@ -196,7 +196,7 @@ func TestParseShapeStyle_Gradient(t *testing.T) {
 	if s.Gradient == nil || len(s.Gradient.Stops) < 3 || s.Gradient.Stops[0].Color.R != 1 || s.Gradient.Stops[len(s.Gradient.Stops)-1].Color.B != 1 || s.Gradient.Angle != 90 || s.Fill == nil || s.Fill.R != 1 {
 		t.Fatalf("%+v", s.Gradient)
 	}
-	frags := s.Paint(nil, typeset.Rect{Width: 10, Height: 10})
+	frags := s.Paint(nil, nil, typeset.Rect{Width: 10, Height: 10})
 	if p, ok := frags[0].(*typeset.Path); !ok || p.Fill.Shading == nil {
 		t.Errorf("%+v", frags)
 	}
@@ -206,10 +206,39 @@ func TestParseShapeStyle_Gradient(t *testing.T) {
 	}
 }
 
+// TestGradientScaled checks that lin scaled, false when absent, reaches the
+// paint of a shape and of a chart, where it turns the gradient's direction
+// with the box.
+func TestGradientScaled(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		attrs string
+		want  float64 // the axis's direction over a box of 200 by 100, in degrees
+	}{
+		{``, 45},
+		{` scaled="0"`, 45},
+		{` scaled="1"`, math.Atan(2) * 180 / math.Pi},
+	} {
+		props := `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="2700000"` + tc.attrs + `/></a:gradFill>`
+		box := typeset.Rect{Width: 200, Height: 100}
+		style := ParseShapeStyle(spPrOf(t, props), nil, nil)
+		c := readChart(t, chartXML("", "", `<c:barChart><c:barDir val="col"/>`+ser(0, "A", `<c:spPr>`+props+`</c:spPr>`, "1")+`</c:barChart>`), false)
+		for name, frags := range map[string][]typeset.Fragment{
+			"shape": style.Paint(nil, nil, box),
+			"chart": shape.Fill(typeset.RectOps(box), box, *c.Groups[0].Series[0].Fill.Shape),
+		} {
+			sh := frags[0].(*typeset.Path).Fill.Shading
+			if got := math.Atan2(sh.To.Y-sh.From.Y, sh.To.X-sh.From.X) * 180 / math.Pi; math.Abs(got-tc.want) > 1e-9 {
+				t.Errorf("%s, lin%s: a direction of %v degrees, want %v", name, tc.attrs, got, tc.want)
+			}
+		}
+	}
+}
+
 // TestShapeStylePaint_Shades checks a 3D-looking preset's darkened face.
 func TestShapeStylePaint_Shades(t *testing.T) {
 	s := ParseShapeStyle(spPrOf(t, `<a:solidFill><a:srgbClr val="808080"/></a:solidFill><a:ln><a:noFill/></a:ln>`), nil, nil)
-	frags := s.Paint(&shape.Geometry{Preset: "cube"}, typeset.Rect{Width: 100, Height: 100})
+	frags := s.Paint(nil, &shape.Geometry{Preset: "cube"}, typeset.Rect{Width: 100, Height: 100})
 	var colors []float64
 	for _, f := range frags {
 		if p, ok := f.(*typeset.Path); ok && p.Fill != nil {
@@ -282,7 +311,7 @@ func TestParseShapeStyle_PatternPictureLineGradient(t *testing.T) {
 		t.Errorf("tile paint %+v", p)
 	}
 	line := ParseShapeStyle(spPrOf(t, `<a:noFill/><a:ln w="76200"><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></a:ln>`), nil, nil)
-	frags := line.Paint(&shape.Geometry{Preset: "ellipse"}, typeset.Rect{Width: 280, Height: 64})
+	frags := line.Paint(nil, &shape.Geometry{Preset: "ellipse"}, typeset.Rect{Width: 280, Height: 64})
 	if p, ok := frags[0].(*typeset.Path); len(frags) != 1 || !ok || p.Fill == nil || p.Fill.Shading == nil {
 		t.Errorf("gradient line drew %+v", frags)
 	}
@@ -302,7 +331,7 @@ func TestParseShapeStyle_PatternPictureLineGradient(t *testing.T) {
 func TestParseShapeStyle_PictureFillRect(t *testing.T) {
 	ss := ParseShapeStyle(spPrOf(t, `<a:blipFill><a:blip r:embed="rId6" xmlns:r="`+NSR+`"><a:alphaModFix amt="70000"/></a:blip><a:stretch><a:fillRect l="-20000" t="-10000" r="-20000" b="-10000"/></a:stretch></a:blipFill>`), nil, nil)
 	ss.Blip.Picture = &typeset.ImageSource{}
-	frags := ss.Paint(&shape.Geometry{Preset: "ellipse"}, typeset.Rect{Width: 100, Height: 200})
+	frags := ss.Paint(nil, &shape.Geometry{Preset: "ellipse"}, typeset.Rect{Width: 100, Height: 200})
 	if len(frags) != 1 {
 		t.Fatalf("%d fragments", len(frags))
 	}
@@ -317,7 +346,7 @@ func TestParseShapeStyle_PictureFillRect(t *testing.T) {
 	}
 	gone := ParseShapeStyle(spPrOf(t, `<a:blipFill><a:blip r:embed="rId6" xmlns:r="`+NSR+`"><a:alphaModFix amt="0"/></a:blip><a:stretch/></a:blipFill>`), nil, nil)
 	gone.Blip.Picture = &typeset.ImageSource{}
-	if frags := gone.Paint(nil, typeset.Rect{Width: 10, Height: 10}); len(frags) != 0 {
+	if frags := gone.Paint(nil, nil, typeset.Rect{Width: 10, Height: 10}); len(frags) != 0 {
 		t.Errorf("a fully faded picture paints %d fragments", len(frags))
 	}
 }
@@ -325,8 +354,8 @@ func TestParseShapeStyle_PictureFillRect(t *testing.T) {
 // TestShapeStylePaint_VectorPicture fills a shape with a vector picture as
 // with a raster one (20.1.8.14 blipFill): over the fill rectangle, clipped
 // to the shape, over the colour under it and faded; repeated at its size
-// when it tiles, a pattern's cell when it takes many tiles, and stretched when
-// it would take more than a page shows.
+// when it tiles, a pattern's cell when it takes many tiles, and larger when it
+// would take more of them than a page shows.
 func TestShapeStylePaint_VectorPicture(t *testing.T) {
 	t.Parallel()
 	var drawn []typeset.Rect
@@ -342,7 +371,7 @@ func TestShapeStylePaint_VectorPicture(t *testing.T) {
 		if b.Draw != nil {
 			t.Error("the caller's fill was changed")
 		}
-		return ss.Paint(&shape.Geometry{Preset: "ellipse"}, box)
+		return ss.Paint(nil, &shape.Geometry{Preset: "ellipse"}, box)
 	}
 	frags := paint(BlipFill{ScaleX: 1, ScaleY: 1, FillRect: [4]float64{0.25, 0, 0.25, 0}, Fade: 0.5, Under: css.Color{R: 1, A: 1}})
 	if len(frags) != 2 || len(drawn) != 1 || drawn[0] != (typeset.Rect{X: 110, Width: 20, Height: 10}) {
@@ -357,8 +386,8 @@ func TestShapeStylePaint_VectorPicture(t *testing.T) {
 	if paint(BlipFill{Tile: true, ScaleX: 0.01, ScaleY: 0.01}); len(drawn) != 1 || drawn[0] != (typeset.Rect{Width: 0.1, Height: 0.05}) {
 		t.Errorf("tiles %v, want one, the cell of a pattern", drawn)
 	}
-	if paint(BlipFill{Tile: true, ScaleX: 0.0001, ScaleY: 0.0001}); len(drawn) != 1 || drawn[0] != box {
-		t.Errorf("%d tiles, want the picture stretched over the shape", len(drawn))
+	if paint(BlipFill{Tile: true, ScaleX: 0.0001, ScaleY: 0.0001}); len(drawn) != 1 || drawn[0] != (typeset.Rect{Width: 0.032, Height: 0.016}) {
+		t.Errorf("tiles %v, want one of 0.032 by 0.016 points, the cell of a pattern", drawn)
 	}
 	if frags := paint(BlipFill{ScaleX: 1, ScaleY: 1, Fade: 1}); len(frags) != 0 {
 		t.Errorf("a picture faded whole paints %d fragments", len(frags))

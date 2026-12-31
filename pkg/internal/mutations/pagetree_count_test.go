@@ -96,9 +96,9 @@ func TestDeletePages_RootCountMatchesAFlattenedTree(t *testing.T) {
 }
 
 // TestInsertPages_RootCountMatchesAFlattenedTree pins the same for
-// [InsertPages].
+// [EditRun.InsertPages].
 //
-// [InsertPages] derives its /Count from a different expression than its /Kids:
+// [EditRun.InsertPages] derives its /Count from a different expression than its /Kids:
 // totalCount is len(targetPages)+len(copiedRefs) while the array is assembled
 // from three slices in insert_pages.go. They can drift apart here in a way
 // they cannot in [DeletePages], where both come from one slice, so the equality

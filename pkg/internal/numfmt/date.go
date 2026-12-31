@@ -1,9 +1,9 @@
 package numfmt
 
 import (
+	"bytes"
 	"math"
 	"strconv"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -21,21 +21,16 @@ const epoch1904 = 1462
 // null date: Excel fills the cell of a later date with "#".
 const excelLastDay = 2958465
 
-// maxSerialDays bounds the serial numbers a date section formats, about
-// 27,000 years either side of the null date. Anti-DoS guard, not
-// spec-mandated: Calc's dates end in the year 32767.
-const maxSerialDays = 1e7
+// maxSerialDays is the serial of December 31, 32767, the last day of Calc's
+// dates (tools Date, a year of 16 bits): a later date or time shows "###",
+// and one as far before the null date. Not a DoS guard.
+const maxSerialDays = 11274306
 
-// maxSecondDigits caps the digits of a fraction of a second shown: a
-// nanosecond. Anti-DoS guard, not spec-mandated: a double holds a time of
-// day to about ten microseconds.
+// maxSecondDigits is how many digits of a fraction of a second are the
+// value's, a nanosecond; those after it show 0. Not a DoS guard: the serial
+// number of a date of this century holds its time of day to about a
+// microsecond, that of a time alone to a hundredth of a nanosecond.
 const maxSecondDigits = 9
-
-// maxElapsedDigits caps the width an elapsed time keyword ([hh], [mm],
-// [ss]) pads its count to. Anti-DoS guard, not spec-mandated: a code
-// writes two or three letters, and nine digits hold any count of hours
-// within maxSerialDays.
-const maxElapsedDigits = 9
 
 // nullDate is Calc's day 0 (ECMA-376 Part 1, 18.17.4.1, the 1900 date
 // system as Calc counts it, without the 1900 leap day).
@@ -51,6 +46,47 @@ const (
 	caseGenitive
 	casePartitive
 )
+
+// dateLayout is what a date section's tokens say.
+type dateLayout struct {
+	// hasDate reports a part of a date, elapsed an elapsed time, ampm a
+	// 12-hour clock, seconds whole seconds.
+	hasDate, elapsed, ampm, seconds bool
+	// frac is how many digits of a second the section shows, scale that
+	// power of ten.
+	frac  int
+	scale float64
+	// monthCase is the case of the month names ([section.monthCase]).
+	monthCase int
+}
+
+// analyseDate returns the layout of the date section's tokens.
+func (s *section) analyseDate() dateLayout {
+	l := dateLayout{monthCase: s.monthCase()}
+	for _, t := range s.toks {
+		switch t.kind {
+		case tDate:
+			switch t.key {
+			case kYear, kMonth, kDay, kEra, kEraYear:
+				l.hasDate = true
+			case kElapsedHour, kElapsedMinute:
+				l.elapsed = true
+			case kElapsedSecond:
+				l.elapsed, l.seconds = true, true
+			case kSecond:
+				l.seconds = true
+			case kHour, kMinute:
+			}
+		case tAMPM, tAP:
+			l.ampm = true
+		case tSecFrac:
+			l.frac = max(l.frac, min(t.n, maxSecondDigits))
+		case tLit, tDigit, tDot, tComma, tPercent, tExp, tSlash, tAt, tFill, tGeneral:
+		}
+	}
+	l.scale = detmath.Pow(10, float64(l.frac))
+	return l
+}
 
 // monthCase returns the case a section writes its month names in: the
 // nominative when a literal other than a space or a comma follows a month
@@ -93,7 +129,7 @@ func (s *section) monthName(mo time.Month, n int) string {
 	full, abbr := monthNames[mo-1], monthNames[mo-1][:3]
 	if loc := s.loc; loc != nil {
 		names := loc.months
-		switch s.monthCase() {
+		switch s.when.monthCase {
 		case casePartitive:
 			if loc.partitive != nil {
 				names = loc.partitive
@@ -174,10 +210,10 @@ func calendarDay(days int64, excel bool) (int, time.Month, int, time.Weekday) {
 // (ECMA-376 Part 1, 18.17.4.1). It returns false for a number that is
 // not finite or lies past the serial numbers a format writes.
 func CalendarDay(x float64, excel bool) (int, time.Month, int, time.Weekday, bool) {
-	if math.IsNaN(x) || math.Abs(x) > maxSerialDays {
+	if math.IsNaN(x) || math.Abs(x) >= maxSerialDays+1 {
 		return 0, 0, 0, 0, false
 	}
-	y, m, d, wd := calendarDay(int64(approxFloor(x)), excel) // fits int64: |x| is at most maxSerialDays, checked above
+	y, m, d, wd := calendarDay(int64(approxFloor(x)), excel) // fits int64: |x| is under maxSerialDays+1, checked above
 	return y, m, d, wd, true
 }
 
@@ -250,29 +286,7 @@ const buddhistEra = 543
 //     1000 and 43573, and in [HH]:MM as 11:24, 35:24 and 24011:24.
 func (s *section) date(x float64, first bool) Result {
 	r := Result{Numeric: true}
-	hasDate, elapsed, ampm, seconds := false, false, false, false
-	frac := 0
-	for _, t := range s.toks {
-		switch t.kind {
-		case tDate:
-			switch t.key {
-			case kYear, kMonth, kDay, kEra, kEraYear:
-				hasDate = true
-			case kElapsedHour, kElapsedMinute:
-				elapsed = true
-			case kElapsedSecond:
-				elapsed, seconds = true, true
-			case kSecond:
-				seconds = true
-			case kHour, kMinute:
-			}
-		case tAMPM, tAP:
-			ampm = true
-		case tSecFrac:
-			frac = max(frac, min(t.n, maxSecondDigits))
-		case tLit, tDigit, tDot, tComma, tPercent, tExp, tSlash, tAt, tFill, tGeneral:
-		}
-	}
+	hasDate, elapsed, frac := s.when.hasDate, s.when.elapsed, s.when.frac
 	neg := false
 	if s.signed && hasDate && x < epoch1904 {
 		// A date before the 1904 system's day 0 is a negative serial of
@@ -289,17 +303,17 @@ func (s *section) date(x float64, first bool) Result {
 		neg = first
 		x = -x
 	}
-	if math.Abs(x) > maxSerialDays {
+	if math.Abs(x) >= maxSerialDays+1 {
 		r.Text = "###"
 		return r
 	}
-	scale := detmath.Pow(10, float64(frac))
+	scale := s.when.scale
 	// An elapsed time that shows whole seconds is cut to the second, the
 	// value first rounded to 15 significant digits; one that shows
 	// fractions of a second, or no seconds, is rounded to the precision it
 	// keeps.
 	whole := func(v float64) float64 {
-		if seconds && frac == 0 && !s.excel {
+		if s.when.seconds && frac == 0 && !s.excel {
 			return approxFloor(v)
 		}
 		return math.Floor(v + 0.5)
@@ -338,34 +352,28 @@ func (s *section) date(x float64, first bool) Result {
 	if h12 == 0 {
 		h12 = 12
 	}
-	var b strings.Builder
+	var buf [maxNumberBytes]byte
+	b := buf[:0]
 	if neg {
-		b.WriteByte('-')
-	}
-	pad := func(v int64, n int) {
-		str := strconv.FormatInt(v, 10)
-		for len(str) < n {
-			str = "0" + str
-		}
-		b.WriteString(str)
+		b = append(b, '-')
 	}
 	elapsedHour := false
 	elapsedMinute := false
 	for _, t := range s.toks {
 		switch t.kind {
 		case tLit:
-			r.writeLit(&b, t, s.excel)
+			b = s.appendLit(b, &r, t)
 		case tFill:
-			r.setFill(t, b.Len())
+			r.setFill(t, len(b))
 		case tAMPM:
 			am, pmText := "AM", "PM"
 			if s.loc != nil {
 				am, pmText = s.loc.am, s.loc.pm
 			}
 			if pm {
-				b.WriteString(pmText)
+				b = append(b, pmText...)
 			} else {
-				b.WriteString(am)
+				b = append(b, am...)
 			}
 		case tAP:
 			mark := "a/p"
@@ -373,17 +381,16 @@ func (s *section) date(x float64, first bool) Result {
 				mark = t.text
 			}
 			if pm {
-				b.WriteByte(mark[2])
+				b = append(b, mark[2])
 			} else {
-				b.WriteByte(mark[0])
+				b = append(b, mark[0])
 			}
 		case tSecFrac:
-			ds := strconv.FormatFloat(sub, 'f', min(t.n, maxSecondDigits), 64)
-			if i := strings.IndexByte(ds, '.'); i >= 0 {
-				b.WriteString(s.time100Sep() + ds[i+1:])
-			} else {
-				b.WriteString(s.time100Sep() + strings.Repeat("0", min(t.n, maxSecondDigits)))
-			}
+			b = append(b, s.time100Sep()...)
+			n := min(t.n, maxSecondDigits)
+			var digits [32]byte
+			_, dp, _ := bytes.Cut(strconv.AppendFloat(digits[:0], sub, 'f', n, 64), []byte("."))
+			b = appendZeros(append(b, dp...), t.n-n)
 		case tDate:
 			switch t.key {
 			case kYear:
@@ -392,11 +399,11 @@ func (s *section) date(x float64, first bool) Result {
 					y += buddhistEra
 				}
 				if t.n <= 2 {
-					pad(int64(y%100), 2)
+					b = appendPadded(b, int64(y%100), 2)
 				} else if d, ok := s.dbnumDate(y, true); ok {
-					b.WriteString(d)
+					b = append(b, d...)
 				} else {
-					pad(int64(y), 4)
+					b = appendPadded(b, int64(y), 4)
 				}
 			case kEra, kEraYear:
 				era, ey, ok := eraOf(year, month, mday)
@@ -405,56 +412,56 @@ func (s *section) date(x float64, first bool) Result {
 					// Calc's era comes from the calendar a data style
 					// names, which numfmt does not follow: the letters
 					// stay as written.
-					b.WriteString(t.text)
+					b = append(b, t.text...)
 				case !s.eraSection():
 					if t.key == kEraYear {
-						pad(int64(year), 4)
+						b = appendPadded(b, int64(year), 4)
 					}
 				case !ok:
 				case t.key == kEraYear && t.n == 1 && ey == 1 && s.gannen:
-					b.WriteString(gannen)
+					b = append(b, gannen...)
 				case t.key == kEraYear:
-					pad(int64(ey), min(t.n, 2))
+					b = appendPadded(b, int64(ey), min(t.n, 2))
 				case t.n == 1:
-					b.WriteString(era.letter)
+					b = append(b, era.letter...)
 				case t.n == 2:
-					b.WriteString(era.short)
+					b = append(b, era.short...)
 				default:
-					b.WriteString(era.name)
+					b = append(b, era.name...)
 				}
 			case kMonth:
 				mo := month
 				switch t.n {
 				case 1:
 					if d, ok := s.dbnumDate(int(mo), false); ok {
-						b.WriteString(d)
+						b = append(b, d...)
 					} else {
-						pad(int64(mo), 1)
+						b = appendPadded(b, int64(mo), 1)
 					}
 				case 2:
-					pad(int64(mo), 2)
+					b = appendPadded(b, int64(mo), 2)
 				default:
-					b.WriteString(s.monthName(mo, t.n))
+					b = append(b, s.monthName(mo, t.n)...)
 				}
 			case kDay:
 				switch t.n {
 				case 1:
 					if d, ok := s.dbnumDate(mday, false); ok {
-						b.WriteString(d)
+						b = append(b, d...)
 					} else {
-						pad(int64(mday), 1)
+						b = appendPadded(b, int64(mday), 1)
 					}
 				case 2:
-					pad(int64(mday), 2)
+					b = appendPadded(b, int64(mday), 2)
 				default:
-					b.WriteString(s.dayName(weekday, t.n))
+					b = append(b, s.dayName(weekday, t.n)...)
 				}
 			case kHour:
 				h := hour
-				if ampm {
+				if s.when.ampm {
 					h = h12
 				}
-				pad(h, min(t.n, 2))
+				b = appendPadded(b, h, min(t.n, 2))
 			case kMinute:
 				mi := minute
 				if elapsedMinute {
@@ -462,21 +469,21 @@ func (s *section) date(x float64, first bool) Result {
 				} else if !elapsedHour && elapsed {
 					mi = total % 3600 / 60
 				}
-				pad(mi, min(t.n, 2))
+				b = appendPadded(b, mi, min(t.n, 2))
 			case kSecond:
-				pad(sec, min(t.n, 2))
+				b = appendPadded(b, sec, min(t.n, 2))
 			case kElapsedHour:
 				elapsedHour = true
-				pad(total/3600, min(t.n, maxElapsedDigits))
+				b = appendPadded(b, total/3600, t.n)
 			case kElapsedMinute:
 				elapsedMinute = true
-				pad(total/60, min(t.n, maxElapsedDigits))
+				b = appendPadded(b, total/60, t.n)
 			case kElapsedSecond:
-				pad(total, min(t.n, maxElapsedDigits))
+				b = appendPadded(b, total, t.n)
 			}
 		case tDigit, tDot, tComma, tPercent, tExp, tSlash, tAt, tGeneral:
 		}
 	}
-	r.Text = b.String()
+	r.Text = string(b)
 	return r
 }

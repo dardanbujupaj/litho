@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
@@ -142,7 +143,7 @@ func (m *type2Machine) exec(cs []byte, depth int) error {
 	}
 	for i := 0; i < len(cs) && !m.ended; {
 		if m.run.budget--; m.run.budget < 0 {
-			return fmt.Errorf("%w: more than %d operators", ErrInvalidCharstring, maxCharstringOps)
+			return fmt.Errorf("%w: more than %d operators: %w", ErrInvalidCharstring, max(m.run.font.maxOps, maxCharstringOps), limits.ErrStreamTooLarge)
 		}
 		b := cs[i]
 		switch {

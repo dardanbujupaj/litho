@@ -1,6 +1,7 @@
 package page
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,21 +17,28 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/annot"
 	"github.com/gotenberg/litho/pkg/internal/render/blend"
-	"github.com/gotenberg/litho/pkg/internal/render/colorconv"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/glyph"
-	"github.com/gotenberg/litho/pkg/internal/render/shade"
+	"github.com/gotenberg/litho/pkg/internal/render/recent"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// maxRenderOperators bounds the operators one render executes, across the
-// page and every form XObject it paints, each painting counted as often as it
-// runs. Anti-DoS, not spec-mandated: ISO 32000-1, 8.10 lets forms paint forms
-// any number of times, so a few kilobytes of forms that each paint the next
-// twice run 2^depth times their operators, which [models.Limits.MaxFormDepth]
-// bounds only in depth. 1<<26 is a hundred times the operators of the
-// heaviest real page, 608,043 on page 1 of pdfjs issue21089.pdf.
+// maxRenderOperators bounds the work of one render, in operators: those it runs
+// across the page and every form XObject, pattern cell and soft mask it paints,
+// each painting counted as often as it runs, and what they paint counted by its
+// pixels ([costPaint] and the others). Anti-DoS, not spec-mandated: ISO
+// 32000-1, 8.10 lets forms paint forms any number of times, so a few kilobytes of
+// forms that each paint the next twice run 2^depth times their operators,
+// whatever [maxNesting] allows in depth. 1<<26 is about a minute of work, and
+// room for every real page up to the default render pixel budget.
+//
+// # Corpus evidence
+//
+//   - pdfjs bug1260585.pdf: two hundred shadings the size of the page take 63%
+//     of it at 600 dpi, the most of any page.
+//   - pdfjs issue8078.pdf: 7,409,305 operators on its page, the most of any, take
+//     15% of it with what they paint at 72 dpi.
 const maxRenderOperators = 1 << 26
 
 // opsPerContextCheck is how many operators run between two checks of ctx.
@@ -62,12 +70,13 @@ const (
 	UnreadableGlyph = "unreadable glyph"
 	// TransparencyOverBudget counts transparency groups, soft masks and the
 	// knockout groups of text objects (ISO 32000-1, 11.4, 11.6.5.2, 9.3.8)
-	// whose rasters would pass the render pixel budget, drawn other than the
-	// file draws them. A group's content is painted into the enclosing
+	// whose rasters would pass the render pixel budget. A group is drawn
+	// other than the file draws it, its content painted into the enclosing
 	// group, each element through the group's blend mode, alpha and soft
-	// mask; a soft mask that does not fit even at a fraction of the device
-	// resolution hides what it masks ([Report.CoarseMasks] counts those that
-	// fit); a knockout text object paints glyph by glyph.
+	// mask, and a knockout text object paints glyph by glyph. A soft mask
+	// that does not fit even at a fraction of the device resolution ends the
+	// render, so only the report returned with that error counts it
+	// ([Report.CoarseMasks] counts those that fit).
 	TransparencyOverBudget = "transparency over budget"
 	// UnsupportedAnnotation counts annotations with no appearance stream
 	// (ISO 32000-1, 12.5.5) litho cannot build one for, which draw nothing:
@@ -82,13 +91,10 @@ const (
 	// builds none, so it draws what is stored, possibly out of date.
 	StaleAppearance = "stale widget appearance"
 	// Skipped counts constructs the file damages: an image that does not
-	// decode or whose mask does not, a shading or pattern that does not compile, a form past the
-	// form-depth budget or in a cycle. A viewer skips them too.
+	// decode or whose mask does not, a shading or pattern that does not
+	// compile, a form, pattern or Type 3 glyph that paints itself. A viewer
+	// skips them too.
 	Skipped = "skipped"
-	// ImageOverBudget counts the images left out because they, or their
-	// masks, pass models.Limits.MaxImagePixels or MaxStreamBytes and have no
-	// reduced reading. A viewer with other limits draws them.
-	ImageOverBudget = "image over budget"
 )
 
 // Options configures [Render].
@@ -115,8 +121,8 @@ type Options struct {
 	// GroupSpace composites the page group in the grey or CMYK space its
 	// /Group /CS names whatever its content (ISO 32000-1, 11.4.7), as a
 	// writer of the composite in that space needs it. Unset, the page group
-	// blends there only when its content blends with another mode than
-	// Normal ([RenderGroup]).
+	// blends there only when its content paints with transparency
+	// ([RenderGroup]).
 	GroupSpace bool
 	// DefaultGroupSpace, when not nil, is the colour space object the page
 	// group blends in when the page's /Group names no /CS, or the page has
@@ -241,6 +247,13 @@ type Options struct {
 	// clip, kept out. A caller judging whether a clipping glyph shows, by
 	// what its clip lets through, draws the page with and without it.
 	OmitGlyphClip bool
+	// Spent, when not nil, counts the work of the render with that of the
+	// renders given it before, which together may take what one does
+	// ([maxRenderOperators]): a caller that draws a page many times over to
+	// answer one question then costs no more than drawing it. Each render also
+	// counts its raster and the bytes of the page's content. Not safe for
+	// renders at the same time.
+	Spent *int64
 	// SolidPlaceholders fills the whole box of each glyph drawn as a
 	// placeholder ([PlaceholderGlyph]) rather than its hollow frame: the
 	// area a reader holding the font's program may ink, which a caller
@@ -267,6 +280,8 @@ type Options struct {
 	// the page again at a lower resolution, pays for none of the rest of
 	// it. The report returned with the error holds that count.
 	StopOverBudget, StopCoarseMasks bool
+	// operators, when not 0, stands for [maxRenderOperators] in tests.
+	operators int64
 }
 
 // Report says what a render left out.
@@ -275,19 +290,19 @@ type Report struct {
 	// or not at all, by the keys above.
 	Unsupported map[string]int
 	// CoarseMasks counts the soft masks whose group would pass the render
-	// pixel budget and was rendered at a fraction of the device resolution
-	// instead: drawn with their effect, approximated within a few pixels of
-	// where the mask changes (see [renderer.maskGroup]). A mask that does not
-	// fit even so is counted in [TransparencyOverBudget].
+	// pixel budget, in bands too ([renderer.bandedMask]), and was rendered at
+	// a fraction of the device resolution instead: drawn with their effect,
+	// approximated within a few pixels of where the mask changes (see
+	// [renderer.maskGroup]). A mask that does not fit even so ends the render.
 	CoarseMasks int
 	// ReducedImages counts the images past models.Limits.MaxImagePixels, or
 	// [Options.ImagePixels], drawn from a reduced reading at about the
-	// resolution the page draws them, as their masks are. An image past the
-	// first the reading cannot reduce is counted in [ImageOverBudget].
+	// resolution the page draws them, as their masks are. An image past
+	// models.Limits.MaxImagePixels that the reading cannot reduce ends the
+	// render.
 	ReducedImages int
-	// SkippedImages counts the images, inline ones included, left out: those
-	// among what [Skipped] counts, which do not decode or whose masks do
-	// not, and those [ImageOverBudget] counts.
+	// SkippedImages counts the images, inline ones included, among what
+	// [Skipped] counts: they do not decode, or their masks do not.
 	SkippedImages int
 	// Synthesized counts the annotations drawn from an appearance litho
 	// built from the dictionary, the file holding none (ISO 32000-1, 12.5.5
@@ -301,6 +316,39 @@ type Report struct {
 	// there, so a caller that must see what the page paints cannot see it
 	// inside these bounds.
 	UnreadForms [][4]float64
+}
+
+// add counts in r what o counts.
+func (r *Report) add(o Report) {
+	for key, n := range o.Unsupported {
+		if r.Unsupported == nil {
+			r.Unsupported = make(map[string]int)
+		}
+		r.Unsupported[key] += n
+	}
+	r.CoarseMasks += o.CoarseMasks
+	r.ReducedImages += o.ReducedImages
+	r.SkippedImages += o.SkippedImages
+	r.Synthesized += o.Synthesized
+	r.UnreadForms = append(r.UnreadForms, o.UnreadForms...)
+}
+
+// raise makes r count at least what o counts, o being the report of another part
+// of what r reports.
+func (r *Report) raise(o Report) {
+	for key, n := range o.Unsupported {
+		if r.Unsupported == nil {
+			r.Unsupported = make(map[string]int)
+		}
+		r.Unsupported[key] = max(r.Unsupported[key], n)
+	}
+	r.CoarseMasks = max(r.CoarseMasks, o.CoarseMasks)
+	r.ReducedImages = max(r.ReducedImages, o.ReducedImages)
+	r.SkippedImages = max(r.SkippedImages, o.SkippedImages)
+	r.Synthesized = max(r.Synthesized, o.Synthesized)
+	if len(o.UnreadForms) > len(r.UnreadForms) {
+		r.UnreadForms = o.UnreadForms
+	}
 }
 
 // overBudget counts a construct in [TransparencyOverBudget], and returns
@@ -337,7 +385,8 @@ func (r *Report) count(key string) {
 // pixel budget ([models.Limits.MaxRenderPixels]): a page past it fails with
 // [ErrTooLarge] before anything is drawn. A construct the file damages is
 // skipped and counted in the report, as a viewer skips it, and content that
-// does not parse leaves the page blank; the render fails only on ctx or a
+// does not parse leaves the page blank. Options it cannot draw with fail the
+// render with [ErrInvalidOptions]; past those, it fails only on ctx or a
 // budget.
 func Render(ctx context.Context, doc *document.Document, pg *document.Page, opts Options) (*surface.Canvas, Report, error) {
 	res, report, err := RenderGroup(ctx, doc, pg, opts)
@@ -351,7 +400,8 @@ func Render(ctx context.Context, doc *document.Document, pg *document.Page, opts
 	return c, report, nil
 }
 
-// Result is a rendered page: its page group, and its sRGB canvas.
+// Result is a rendered page: its page group, and its sRGB canvas. It is not
+// safe for concurrent use: [Result.Canvas] keeps the canvas it converts.
 type Result struct {
 	// Group is the page group (ISO 32000-1, 11.4.7), over the background
 	// too, in its blending colour space ([blend.Group.Space]): sRGB, or the
@@ -370,14 +420,17 @@ type Result struct {
 
 // Canvas returns the page in sRGB, the page group over the background: the
 // group's own canvas when it blends in sRGB, otherwise its colours
-// converted on the first call, a canvas the size of the page held to the
-// render pixel budget. Painting the group afterwards does not reach a
-// converted canvas.
+// converted on the first call. A CMYK group takes the room of the canvas and
+// becomes it, so read its inks first ([Result.CMYK]); a grey one stays beside a
+// canvas held to the render pixel budget.
 func (res *Result) Canvas(ctx context.Context) (*surface.Canvas, error) {
 	if res.canvas == nil {
-		c, err := res.Group.RGB(ctx, res.budget)
+		c, err := res.Group.TakeRGB(ctx, res.budget)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrTooLarge, err)
+			if errors.Is(err, surface.ErrTooLarge) {
+				err = pastRenderPixels(err)
+			}
+			return nil, err
 		}
 		res.canvas = c
 	}
@@ -386,14 +439,10 @@ func (res *Result) Canvas(ctx context.Context) (*surface.Canvas, error) {
 
 // CMYK returns the page in CMYK, over the background, the page group
 // composited with paper that takes no ink where neither covers it
-// ([blend.Group.CMYK]). Only a render with [Options.CMYK] set has one; any
-// other returns [blend.ErrNotCMYK].
+// ([blend.Group.CMYK]). Only a page group that blends in a CMYK space has one,
+// as under [Options.CMYK]; any other returns [blend.ErrNotCMYK].
 func (res *Result) CMYK(ctx context.Context) (*image.CMYK, error) {
-	img, err := res.Group.CMYK(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("reading the page as CMYK: %w", err)
-	}
-	return img, nil
+	return res.Group.CMYK(ctx)
 }
 
 // Release hands the page group's pixels to pool, which the result must not be
@@ -407,12 +456,18 @@ func (res *Result) Release(pool *surface.Pool) {
 }
 
 // RenderGroup draws pg as [Render] does and returns the page group, whose
-// sRGB canvas [Result.Canvas] makes when it is first asked for. The page group blends in the grey or CMYK space its /Group /CS
-// names (ISO 32000-1, 11.3.4, 11.4.7) when [Options.GroupSpace] asks for it
-// or its content blends with another mode than Normal, and in sRGB, the
-// space of the device the renderer draws for, otherwise.
-func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page, opts Options) (*Result, Report, error) {
-	var report Report
+// sRGB canvas [Result.Canvas] makes when it is first asked for. The page group
+// blends in the grey or CMYK space its /Group /CS names (ISO 32000-1, 11.3.4,
+// 11.4.7) when [Options.GroupSpace] asks for it or its content paints with
+// transparency, and in sRGB, the space of the device the renderer draws for,
+// otherwise.
+func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page, opts Options) (res *Result, report Report, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer func() {
+		if end(&err); err != nil {
+			res, err = nil, pastDecoding(err)
+		}
+	}()
 	g, err := boxGeometry(pg, opts.Box, opts.DPI, opts.WholePixels)
 	if err != nil {
 		return nil, report, err
@@ -434,9 +489,9 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 	if w := opts.Within; w != nil && (w.Width != g.Width || w.Height != g.Height || len(w.A) != g.Width*g.Height) { // fits int: reached only when sides equal Within's, a NewMask under MaxRenderPixels
 		return nil, report, fmt.Errorf("%w: a %dx%d Within on a %dx%d page", ErrInvalidOptions, w.Width, w.Height, g.Width, g.Height)
 	}
-	ops, err := content.ParsePageContent(ctx, doc, pg.Dict, content.SplitGluedOperators(), content.InlineImageData(), content.ViewerFilterChains())
+	ops, read, err := content.ParsePageContentSize(ctx, doc, pg.Dict, content.SplitGluedOperators(), content.InlineImageData(), content.ViewerFilterChains())
 	if err != nil {
-		if fatal(err) {
+		if fatal(err) || limits.Field(err) != "" {
 			return nil, report, fmt.Errorf("parsing page content: %w", err)
 		}
 		// A viewer draws a page whose content it cannot read as blank paper,
@@ -447,6 +502,15 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 	}
 	m := graphics.NewMachine([4]float64{})
 	m.Doc = doc
+	spent := newWork(cmp.Or(opts.operators, maxRenderOperators), budget)
+	if opts.Spent != nil {
+		spent.spent = *opts.Spent
+		defer func() { *opts.Spent = spent.spent }()
+		// Once a render, these are within its limits; not when any number
+		// of renders each take them again.
+		spent.pixels(read, costFill)
+		spent.pixels(pixelsOf(image.Rect(0, 0, g.Width, g.Height)), costPaint)
+	}
 	r := &renderer{
 		ctx:         ctx,
 		doc:         doc,
@@ -463,15 +527,16 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		clips:       []*clip{newClip(g.Width, g.Height)},
 		edition:     blend.EditionFor(doc.Version),
 		offscreen:   &offscreen{},
+		work:        spent,
 		masks:       newMaskCache(),
 		normalForms: make(map[int]bool),
 		opaqueForms: make(map[int]bool),
-		spaces:      make(map[string]*blend.Space),
-		tints:       make(map[string]*function.Function),
-		shadings:    make(map[ast.PdfIndirectRef]*shade.Shading),
-		patterns:    make(map[ast.PdfIndirectRef]*shade.Pattern),
+		spaces:      &recent.Cache[string, *blend.Space]{},
+		tints:       &recent.Cache[string, *function.Function]{},
+		shadings:    newShadingCache(limits.MaxShadingCacheBytes(doc.Limits())),
+		pictures:    newPictureCache(doc.Limits()),
 		fonts:       glyph.NewCache(doc, glyph.Options{Substitutes: opts.Fonts}),
-		colorCache:  &colorconv.Cache{},
+		colorCache:  newColorCache(doc.Limits(), spent),
 		glyphs:      make(map[glyphKey]glyph.Glyph),
 		type3:       make(map[glyphKey][]content.Operation),
 		omit:        opts.Omit,
@@ -489,10 +554,11 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		imagePixels: opts.ImagePixels,
 		stopOver:    opts.StopOverBudget,
 		stopCoarse:  opts.StopCoarseMasks,
-		forms:       newFormCache(),
 	}
 	if opts.Shared != nil {
 		r.forms = opts.Shared.forms
+	} else {
+		r.forms = newFormCache()
 	}
 	// 11.4.7: the page is an isolated group over a transparent backdrop,
 	// composited with the medium afterwards; its own /Group may make it a
@@ -531,9 +597,14 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		root, err = blend.NewPageOn(opts.Pool, g.Width, g.Height, space, budget)
 	}
 	if err != nil {
-		return nil, report, fmt.Errorf("%w: %w", ErrTooLarge, err)
+		return nil, report, pastRenderPixels(err)
 	}
 	r.groups = []frame{{group: root, direct: root.Direct()}}
+	defer func() {
+		if r.releaseSpots != nil {
+			r.releaseSpots()
+		}
+	}()
 	if err := r.run(ops, pg.DrawResources, g.Matrix, 0); err != nil {
 		return nil, report, err
 	}
@@ -547,16 +618,17 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 	if err := r.compositeSpots(root); err != nil {
 		return nil, report, err
 	}
-	res := &Result{Group: root, budget: budget}
+	res = &Result{Group: root, budget: budget}
+	bg := opts.Background
 	if space == nil {
-		res.canvas = root.Canvas()
-		if bg := opts.Background; bg[3] > 0 {
-			underlay(res.canvas, bg)
+		if bg[3] > 0 {
+			root.Underlay(blend.Components{bg[0], bg[1], bg[2]}, bg[3])
 		}
+		res.canvas = root.Canvas()
 		return res, report, nil
 	}
 	res.Space = cs
-	if bg := opts.Background; bg[3] > 0 {
+	if bg[3] > 0 {
 		paper := space.White()
 		if bg[0] < 1 || bg[1] < 1 || bg[2] < 1 {
 			paper = space.FromRGB([3]float32{bg[0], bg[1], bg[2]})
@@ -566,35 +638,16 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 	return res, report, nil
 }
 
-// underlay composites c over the unpremultiplied colour bg, the medium the
-// page group is composited with (ISO 32000-1, 11.4.7).
-func underlay(c *surface.Canvas, bg [4]float32) {
-	a := min(bg[3], 1)
-	r, g, b := bg[0]*a, bg[1]*a, bg[2]*a
-	for i := 0; i < len(c.Pix); i += 4 {
-		switch keep := 1 - c.Pix[i+3]; {
-		case keep <= 0:
-			continue
-		case keep >= 1:
-			c.Pix[i], c.Pix[i+1], c.Pix[i+2], c.Pix[i+3] = r, g, b, a
-			continue
-		}
-		keep := 1 - c.Pix[i+3]
-		c.Pix[i] += float32(r * keep)
-		c.Pix[i+1] += float32(g * keep)
-		c.Pix[i+2] += float32(b * keep)
-		c.Pix[i+3] += float32(a * keep)
-	}
-}
-
 // fatal reports whether err ends the render: a cancelled or expired ctx, or a
 // budget. Any other error damages one construct, which is skipped.
 func fatal(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTooLarge)
 }
 
-// skip logs and counts a construct the file damages.
+// skip logs and counts a construct the file damages. One a limit refuses is
+// sound: the render ends there ([limits.Whole]).
 func (r *renderer) skip(what string, err error) {
+	limits.Refused(r.ctx, err)
 	r.report.count(Skipped)
 	r.doc.Logger.Debug("render: skipping "+what, slog.Any("err", err))
 }

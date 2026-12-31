@@ -27,14 +27,14 @@ func (b *builder) defaultPaper() (float64, float64) {
 
 // The boxes of Impress's default notes page, as fractions of the page
 // (sd/xml/objectlist.xml, PageKind::Notes): the slide drawn in the upper
-// box, fitted and centred, the notes text in the lower one.
+// box, fitted and centered, the notes text in the lower one.
 const (
 	notesSlideY, notesSlideH                       = 0.076, 0.375
 	notesTextX, notesTextY, notesTextW, notesTextH = 0.1, 0.475, 0.8, 0.45
 )
 
 // The insets of the default notes text box, in points: Impress's default
-// text frame distances, 0.25 centimetre left and right, 0.125 top and
+// text frame distances, 0.25 centimeter left and right, 0.125 top and
 // bottom.
 const (
 	notesInsetX = 0.25 * 72 / 2.54
@@ -49,7 +49,7 @@ const (
 	masterInsetY = 3.6
 )
 
-// notesFrameGray is the grey of the hairline frame Impress draws around a
+// notesFrameGray is the gray of the hairline frame Impress draws around a
 // notes page's slide picture, C0C0C0; notesFrameWidth its width.
 const (
 	notesFrameGray  = 0xc0 / 255.0
@@ -67,7 +67,7 @@ const (
 // one), as Impress prints a PresentationML notes page; on the notes paper of the
 // options, the notes page is drawn at its top-left corner at that size,
 // as Impress prints an OpenDocument one; on the paper of the options, it
-// is scaled down to fit, never up, and centred, as a slide is. The first
+// is scaled down to fit, never up, and centered, as a slide is. The first
 // slide of a document whose file gave it no notes takes the page's size
 // instead. The slide's links are left out, unless the notes pages print
 // alone: they then sit on the slide's picture.
@@ -148,24 +148,28 @@ func (b *builder) notesPage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 		// With no slide page to carry them, the slide's links stay on the
 		// slide's picture, as Impress exports notes pages alone.
 		for _, l := range links {
-			l.Rect = transformRect(place, l.Rect)
+			l.Rect = place.Bounds(l.Rect)
 			pg.Links = append(pg.Links, l)
 		}
 	}
 	pg.Content = append(pg.Content, &typeset.Group{
 		Transform: place, Opacity: 1,
-		Clip:    &typeset.Path{Ops: rectOps(typeset.Rect{Width: sw, Height: sh}), Fill: &typeset.Fill{}},
+		Clip:    &typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: sw, Height: sh}), Fill: &typeset.Fill{}},
 		Content: content,
 	})
 	gray := typeset.Color{R: notesFrameGray, G: notesFrameGray, B: notesFrameGray, A: 1}
-	pg.Content = append(pg.Content, &typeset.Path{Ops: rectOps(frame), Stroke: &typeset.Stroke{Color: gray, Width: notesFrameWidth}})
+	pg.Content = append(pg.Content, &typeset.Path{Ops: typeset.RectOps(frame), Stroke: &typeset.Stroke{Color: gray, Width: notesFrameWidth}})
 	if master {
 		// The notes master's other shapes, the slide number among them,
 		// resolve their fields for this slide. They repeat on every notes
 		// page, as a running header or footer does: artifacts (ISO
 		// 32000-1, 14.8.2.2.2).
 		b.links = nil
-		for _, sp := range b.doc.NotesShapes {
+		repeated := b.doc.NotesShapes
+		if s.NotesFurniture != nil {
+			repeated = s.NotesFurniture
+		}
+		for _, sp := range repeated {
 			if sp == nil {
 				continue
 			}
@@ -190,17 +194,22 @@ func (b *builder) notesPage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 			in[css.Left], in[css.Right], in[css.Top], in[css.Bottom] = masterInsetX, masterInsetX, masterInsetY, masterInsetY
 		}
 		// The notes frame's own fill and line paint under its text.
-		pg.Content = append(pg.Content, b.fill(&s.NotesFill, box, rectOps(box), shape.FillNorm)...)
-		pg.Content = append(pg.Content, b.stroke(&s.NotesLine, rectOps(box))...)
+		pg.Content = append(pg.Content, b.fill(&s.NotesFill, box, typeset.RectOps(box), shape.FillNorm)...)
+		pg.Content = append(pg.Content, b.stroke(&s.NotesLine, typeset.RectOps(box))...)
 		txt := b.shapeText(&TextBody{Paragraphs: s.Notes, Insets: in, Wrap: true}, nil, box)
 		pg.Content = append(pg.Content, txt.frags...)
 		pg.Links = append(pg.Links, txt.links...)
 		sect.Kids = append(sect.Kids, txt.structure...)
 	}
+	b.links = nil
+	for _, sp := range s.NotesShapes {
+		pg.Content = append(pg.Content, b.shape(sp, typeset.Identity, sect)...)
+	}
+	pg.Links = append(pg.Links, b.links...)
 	if m := fitMatrix(nw, nh, pw, ph); !corner && m != typeset.Identity {
 		pg.Content = []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: pg.Content}}
 		for i, l := range pg.Links {
-			l.Rect = transformRect(m, l.Rect)
+			l.Rect = m.Bounds(l.Rect)
 			pg.Links[i] = l
 		}
 	}
@@ -223,7 +232,8 @@ func thumbnailAlt(s *Slide, n int) string {
 	return alt
 }
 
-// usable reports whether r is a box with an area within the page limits.
+// usable reports whether r is a box with an area whose numbers [finite]
+// accepts.
 func usable(r typeset.Rect) bool {
 	return finite(r) && r.Width > 0 && r.Height > 0
 }

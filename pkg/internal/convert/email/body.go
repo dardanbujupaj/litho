@@ -47,7 +47,8 @@ const textStyle = `
 `
 
 // maxQuoteDepth caps the bars of a quoted text: a reply to a reply twenty
-// times over leaves little room beside them. Not spec-mandated.
+// times over leaves little room beside them. A line quoted deeper prints the
+// rest of its marks. Not spec-mandated.
 const maxQuoteDepth = 12
 
 // page is an HTML document being written, charged to the memory budget as it
@@ -86,7 +87,7 @@ func bodyHTML(ctx context.Context, m *mail.Message) (src string, charged int64, 
 			if err != nil {
 				return "", 0, err
 			}
-			b.WriteString("<div>" + part + "</div>")
+			b.WriteString(part)
 		case s.Picture != "":
 			fmt.Fprintf(&b, `<p class="litho-picture"><img src="%s" alt="%s"></p>`, html.EscapeString(s.Picture), html.EscapeString(s.Name))
 		default:
@@ -103,30 +104,95 @@ func bodyHTML(ctx context.Context, m *mail.Message) (src string, charged int64, 
 	return b.String(), b.charged, nil
 }
 
-// fragment returns src, one HTML document of several in a body, as elements
-// that close what they open: its style sheets and its body's content.
+// fragment returns src, one HTML document of several in a body, as a div that
+// holds its style sheets and its body's content, with the look its body element
+// gives that.
 func fragment(ctx context.Context, src string) (string, error) {
 	doc, err := htmlconv.ParseTree(ctx, src)
 	if err != nil {
 		return "", fmt.Errorf("reading a part of the body: %w", err)
 	}
 	var out bytes.Buffer
+	div := &dom.Node{Type: dom.ElementNode, Data: "div", DataAtom: atom.Div}
 	for root := doc.FirstChild; root != nil; root = root.NextSibling {
 		if root.DataAtom != atom.Html {
 			continue
 		}
+		div.Attr = bodyAttributes(root)
 		for part := root.FirstChild; part != nil; part = part.NextSibling {
-			for n := part.FirstChild; n != nil; n = n.NextSibling {
-				if part.DataAtom == atom.Head && n.DataAtom != atom.Style && n.DataAtom != atom.Link {
-					continue
+			for n := part.FirstChild; n != nil; {
+				next := n.NextSibling
+				if part.DataAtom != atom.Head || n.DataAtom == atom.Style || n.DataAtom == atom.Link {
+					part.RemoveChild(n)
+					div.AppendChild(n)
 				}
-				if err := dom.Render(&out, n); err != nil {
-					return "", fmt.Errorf("reading a part of the body: %w", err)
-				}
+				n = next
 			}
 		}
 	}
+	if err := dom.Render(&out, div); err != nil {
+		return "", fmt.Errorf("reading a part of the body: %w", err)
+	}
 	return out.String(), nil
+}
+
+// bodyAttributes returns the attributes that give a div the language, the
+// direction, the classes and the style of the body of the document root: the
+// element's own, or the root's for the first two.
+func bodyAttributes(root *dom.Node) []dom.Attribute {
+	var lang, dir, class, style, colors string
+	read := func(n *dom.Node) {
+		for _, a := range n.Attr {
+			switch a.Key {
+			case "lang":
+				lang = a.Val
+			case "dir":
+				dir = a.Val
+			case "class":
+				class = a.Val
+			case "style":
+				style = a.Val
+			case "bgcolor":
+				colors += colorStyle("background-color", a.Val)
+			case "text":
+				colors += colorStyle("color", a.Val)
+			}
+		}
+	}
+	read(root)
+	class, style, colors = "", "", ""
+	for n := root.FirstChild; n != nil; n = n.NextSibling {
+		if n.DataAtom == atom.Body {
+			read(n)
+		}
+	}
+	var out []dom.Attribute
+	for _, a := range []dom.Attribute{{Key: "lang", Val: lang}, {Key: "dir", Val: dir}, {Key: "class", Val: class}, {Key: "style", Val: colors + style}} {
+		if a.Val != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// colorStyle returns the declaration of property for v, the value of a color
+// attribute, "" for one that is neither a name nor hexadecimal digits.
+func colorStyle(property, v string) string {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "#")
+	hex := len(v) == 3 || len(v) == 6
+	for i := range len(v) {
+		if !isWordByte(v[i]) {
+			return ""
+		}
+		hex = hex && strings.IndexByte("0123456789abcdefABCDEF", v[i]) >= 0
+	}
+	if v == "" {
+		return ""
+	}
+	if hex {
+		v = "#" + v
+	}
+	return property + ":" + v + ";"
 }
 
 // quoteLine is a line of a plain text: how deep it is quoted, and its text.
@@ -160,10 +226,13 @@ func writeText(b *page, s mail.Section) error {
 		if err := b.charge(); err != nil {
 			return err
 		}
-		level(l.depth)
+		level(min(l.depth, maxQuoteDepth))
 		if strings.TrimSpace(l.text) == "" {
 			closeParagraph()
 			continue
+		}
+		if l.depth > maxQuoteDepth {
+			l.text = strings.Repeat(">", l.depth-maxQuoteDepth) + " " + l.text
 		}
 		if open {
 			b.WriteByte('\n')
@@ -243,7 +312,7 @@ func quoteOf(l string) quoteLine {
 	if depth > 0 {
 		rest = strings.TrimPrefix(rest, " ")
 	}
-	return quoteLine{min(depth, maxQuoteDepth), rest}
+	return quoteLine{depth, rest}
 }
 
 // writeLinked writes a line of text with its http and https URLs linked.

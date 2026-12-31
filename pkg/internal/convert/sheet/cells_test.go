@@ -470,6 +470,61 @@ func TestConvert_BorderClip(t *testing.T) {
 	}
 }
 
+// TestConvert_CutMergeBorders draws, on each page a tall framed merge crosses,
+// the sides of the rows the page holds alone: the lines end at the cut, and
+// their number does not grow with the pages.
+func TestConvert_CutMergeBorders(t *testing.T) {
+	const rows = 400
+	line := Border{Line: LineSolid, Width: 1, Color: css.Color{A: 1}}
+	framed := &Style{Border: [4]Border{line, line, line, line}}
+	for _, excel := range []bool{false, true} {
+		sh := &Sheet{Name: "S", Merges: []Range{{LastRow: rows - 1, LastColumn: 1}}}
+		for r := range rows {
+			row := Row{Index: r, Cells: []Cell{textCell(3, "x", nil)}}
+			if r == 0 {
+				row.Cells = append([]Cell{textCell(0, "title", framed)}, row.Cells...)
+			}
+			sh.Rows = append(sh.Rows, row)
+		}
+		doc := newDoc(sh)
+		doc.ExcelRules = excel
+		out := convert(t, doc, office.Options{})
+		if len(out.Pages) < 3 {
+			t.Fatalf("excel %v: %d pages, want 3 at least", excel, len(out.Pages))
+		}
+		lines := 0
+		for i, pg := range out.Pages {
+			for _, f := range pg.Content {
+				g, ok := f.(*typeset.Group)
+				if !ok || g.Clip == nil {
+					continue
+				}
+				clip, _ := opsBounds(g.Clip.Ops, typeset.Identity)
+				if low := clip.Y + clip.Height; low > pg.Height {
+					t.Errorf("excel %v, page %d: the clip ends at %v on a page %v high", excel, i+1, low, pg.Height)
+				}
+				for _, c := range g.Content {
+					p, ok := c.(*typeset.Path)
+					if !ok {
+						continue
+					}
+					lines++
+					if r, ok := opsBounds(p.Ops, typeset.Identity); ok && (r.Y < clip.Y-2 || r.Y+r.Height > clip.Y+clip.Height+2) {
+						t.Errorf("excel %v, page %d: a line from %v to %v, the cells end at %v", excel, i+1, r.Y, r.Y+r.Height, clip.Y+clip.Height)
+					}
+				}
+				if !excel && clip.Y < -1 {
+					t.Errorf("page %d: the clip grows %v points past the cells for a line 1 point wide", i+1, -clip.Y)
+				}
+			}
+		}
+		// Two sides a row, and the two columns' edges above and below.
+		if want := 2*rows + 4; lines != want {
+			t.Errorf("excel %v: %d lines, want %d", excel, lines, want)
+		}
+	}
+}
+
 // TestConvert_InvalidCircle locks the red ellipse around a cell marked
 // invalid: the cell grown 0.25 cm left and right and 0.07 cm up and down,
 // stroked 0.55 mm wide.

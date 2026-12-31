@@ -48,6 +48,7 @@ import (
 // It returns [ErrInvalidPageNumber] when a page is out of range.
 func (r *Reader) ExtractMarkdown(ctx context.Context, pages []int, opts ...ExtractTextOption) (_ string, err error) {
 	defer recoverToError(r.logger(), "Reader.ExtractMarkdown", &err)
+	defer nameLimit(&err, r)
 	var o extractTextOpts
 	for _, opt := range opts {
 		opt(&o)
@@ -78,7 +79,7 @@ func (r *Reader) ExtractMarkdown(ctx context.Context, pages []int, opts ...Extra
 	}
 	defer release()
 
-	pageMap := document.BuildPageMap(all)
+	pageMap := r.pageMap(all)
 	read := make([]markdown.Page, len(selected))
 	for i, num := range selected {
 		read[i] = markdown.Page{Page: all[num-1], Index: num - 1}

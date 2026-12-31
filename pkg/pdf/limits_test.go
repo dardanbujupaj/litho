@@ -327,6 +327,164 @@ func TestLimits_PageContentFollowsTheStreamBudget(t *testing.T) {
 	}
 }
 
+// TestLimits_RedactNamesTheLimitOfALongAnnotation pins that a redaction of a page
+// whose Ink annotation is too long to draw under MaxStreamBytes names that limit,
+// rather than call the annotation one that cannot be placed: a larger limit
+// redacts the page.
+func TestLimits_RedactNamesTheLimitOfALongAnnotation(t *testing.T) {
+	t.Parallel()
+	// The list names one array of 10,000 points four times: 240,000 bytes of
+	// content or more, a quarter of what MaxStreamBytes must hold.
+	data := limitsPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [5 0 R] /Resources << >> >>",
+		streamObj("", []byte("0 0 10 10 re f")),
+		"<< /Type /Annot /Subtype /Ink /Rect [100 100 200 200] /InkList [6 0 R 6 0 R 6 0 R 6 0 R] >>",
+		"["+strings.Repeat("100 100 200 200 ", 5_000)+"]",
+	)
+	regions := []models.RedactRegion{{Page: 1, Rect: [4]float64{400, 400, 500, 500}}}
+	for name, opts := range map[string][]RedactOption{"exact": nil, "raster fallback": {WithRedactionRasterFallback()}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := NewWriter(openLimited(t, data, models.Limits{MaxStreamBytes: 4 * 240_000})).Redact(t.Context(), regions, opts...)
+			var limit *LimitError
+			if !errors.As(err, &limit) || limit.Field != "MaxStreamBytes" || !errors.Is(err, ErrPageContentTooLarge) || !errors.Is(err, ErrRedactionRefused) {
+				t.Errorf("Redact() = %v, want ErrRedactionRefused naming MaxStreamBytes", err)
+			}
+			if _, err := NewWriter(openLimited(t, data, models.Limits{MaxStreamBytes: 4 * 4_000_000})).Redact(t.Context(), regions, opts...); err != nil {
+				t.Errorf("Redact() within a larger limit = %v", err)
+			}
+		})
+	}
+}
+
+// TestLimits_RedactRefusesAFormPastMaxFormDepth pins that a redaction refuses
+// a region a form nested past MaxFormDepth may draw in, and names that limit,
+// which lets the redaction read the form once raised. A rendering shows what the
+// form paints and not its invisible text, the layer of a scan, which would stay
+// in the file. A region the form cannot reach is redacted.
+//
+// # Corpus evidence
+//
+//   - verapdf PDF_A-1b__veraPDF_test_suite_6-1-12-t08-pass-c.pdf: a rectangle 33
+//     forms deep, in the region.
+func TestLimits_RedactRefusesAFormPastMaxFormDepth(t *testing.T) {
+	t.Parallel()
+	const forms = 12
+	regions := []models.RedactRegion{{Page: 1, Rect: [4]float64{50, 50, 250, 250}}}
+	for name, paint := range map[string]string{
+		"path":           "100 100 100 100 re f",
+		"text":           "BT /T 12 Tf 100 100 Td (SECRET) Tj ET",
+		"invisible text": "BT /T 12 Tf 3 Tr 100 100 Td (SECRET) Tj ET",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			objs := []string{
+				"<< /Type /Catalog /Pages 2 0 R >>",
+				"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+				"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> >> >>",
+				streamObj("", []byte("/F Do")),
+			}
+			for i := 1; i < forms; i++ {
+				objs = append(objs, streamObj(fmt.Sprintf("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /F %d 0 R >> >>", 5+i), []byte("/F Do")))
+			}
+			data := limitsPDF(append(objs, streamObj("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>", []byte(paint)))...)
+
+			_, err := NewWriter(openLimited(t, data, models.Limits{})).Redact(t.Context(), regions)
+			var limit *LimitError
+			if !errors.Is(err, ErrRedactionRefused) || !errors.As(err, &limit) || limit.Field != "MaxFormDepth" {
+				t.Errorf("Redact() = %v, want ErrRedactionRefused naming MaxFormDepth", err)
+			}
+			away := []models.RedactRegion{{Page: 1, Rect: [4]float64{400, 400, 500, 500}}}
+			if _, err := NewWriter(openLimited(t, data, models.Limits{})).Redact(t.Context(), away); err != nil {
+				t.Errorf("Redact() of a region the form cannot reach = %v", err)
+			}
+			if _, err := NewWriter(openLimited(t, data, models.Limits{MaxFormDepth: forms})).Redact(t.Context(), regions); !errors.Is(err, ErrRedactionRefused) || errors.As(err, &limit) {
+				t.Errorf("Redact() within a larger limit = %v, want what the form draws refused", err)
+			}
+			if name != "path" {
+				return
+			}
+			fallback := WithRedactionRasterFallback()
+			if _, err := NewWriter(openLimited(t, data, models.Limits{})).Redact(t.Context(), regions, fallback); !errors.As(err, &limit) || limit.Field != "MaxFormDepth" {
+				t.Errorf("Redact() with the raster fallback = %v, want MaxFormDepth named", err)
+			}
+			if _, err := NewWriter(openLimited(t, data, models.Limits{MaxFormDepth: forms})).Redact(t.Context(), regions, fallback); err != nil {
+				t.Errorf("Redact() with the raster fallback within a larger limit = %v", err)
+			}
+		})
+	}
+}
+
+// TestLimits_RedactPassesOnceMaxFormDepthIsRaised pins that a redaction refused
+// for a form nested past MaxFormDepth names that limit, and that raising it to
+// the depth of the form makes the same file and region pass when the form draws
+// nothing in the region. What the page itself shows there is removed, and what
+// the form draws elsewhere stays.
+func TestLimits_RedactPassesOnceMaxFormDepthIsRaised(t *testing.T) {
+	t.Parallel()
+	const forms = 12
+	font := "/Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << " + font + " /XObject << /F 5 0 R >> >> >>",
+		streamObj("", []byte("BT /T 12 Tf 100 100 Td (SECRET) Tj ET /F Do")),
+	}
+	for i := 1; i < forms; i++ {
+		objs = append(objs, streamObj(fmt.Sprintf("/Type /XObject /Subtype /Form /BBox [0 0 600 700] /Resources << /XObject << /F %d 0 R >> >>", 5+i), []byte("/F Do")))
+	}
+	data := limitsPDF(append(objs, streamObj("/Type /XObject /Subtype /Form /BBox [0 0 600 700] /Resources << "+font+" >>", []byte("BT /T 12 Tf 100 600 Td (KEPT) Tj ET")))...)
+	regions := []models.RedactRegion{{Page: 1, Rect: [4]float64{50, 50, 250, 250}}}
+
+	_, err := NewWriter(openLimited(t, data, models.Limits{MaxFormDepth: forms - 1})).Redact(t.Context(), regions)
+	var limit *LimitError
+	if !errors.Is(err, ErrRedactionRefused) || !errors.As(err, &limit) || limit.Field != "MaxFormDepth" || !strings.Contains(err.Error(), "MaxFormDepth") {
+		t.Fatalf("Redact() = %v, want ErrRedactionRefused naming MaxFormDepth", err)
+	}
+
+	w := NewWriter(openLimited(t, data, models.Limits{MaxFormDepth: forms}))
+	if _, err := w.Redact(t.Context(), regions); err != nil {
+		t.Fatalf("Redact() with MaxFormDepth raised = %v", err)
+	}
+	var out bytes.Buffer
+	if err := w.WriteTo(t.Context(), &out); err != nil {
+		t.Fatal(err)
+	}
+	text, err := openLimited(t, out.Bytes(), models.Limits{MaxFormDepth: forms}).ExtractText(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "SECRET") || !strings.Contains(text, "KEPT") {
+		t.Errorf("text after the redaction = %q, want KEPT alone", text)
+	}
+}
+
+// TestLimits_RedactNamesTheLimitOfAnUnreadStream pins that a redaction refused
+// because a stream elsewhere in the document is longer than its scan for copies
+// reads says so, with the limit that raises it.
+func TestLimits_RedactNamesTheLimitOfAnUnreadStream(t *testing.T) {
+	t.Parallel()
+	data := limitsPDF(
+		"<< /Type /Catalog /Pages 2 0 R /Unread 6 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /T 5 0 R >> >> >>",
+		streamObj("", []byte("BT /T 12 Tf 100 100 Td (SECRET) Tj ET")),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		streamObj("", bytes.Repeat([]byte(" "), 100_000)),
+	)
+	regions := []models.RedactRegion{{Page: 1, Rect: [4]float64{50, 50, 250, 250}}}
+	_, err := NewWriter(openLimited(t, data, models.Limits{MaxStreamBytes: 200_000})).Redact(t.Context(), regions)
+	var limit *LimitError
+	if !errors.Is(err, ErrRedactionIncomplete) || !errors.As(err, &limit) || limit.Field != "MaxStreamBytes" {
+		t.Errorf("Redact() = %v, want ErrRedactionIncomplete naming MaxStreamBytes", err)
+	}
+	if _, err := NewWriter(openLimited(t, data, models.Limits{MaxStreamBytes: 800_000})).Redact(t.Context(), regions); err != nil {
+		t.Errorf("Redact() within a larger limit = %v", err)
+	}
+}
+
 // TestLimits_PageContentTooLargeReachesTheWriter pins that a Writer operation
 // refusing a page past the page content bound says so with
 // [ErrPageContentTooLarge]: [Writer.Redact], alongside
@@ -480,9 +638,9 @@ func nestedFormsPDF() []byte {
 	)
 }
 
-// TestLimits_FormDepth pins [models.Limits.MaxFormDepth] for text extraction
-// and image listing alike: what /Fm3, three forms down, shows is read under a
-// budget of 3 and the default, and skipped under a budget of 2.
+// TestLimits_FormDepth pins [models.Limits.MaxFormDepth] for text extraction:
+// what /Fm3, three forms down, shows is read under a budget of 3 and the default,
+// and fails the call under a budget of 2. The image listing reads it under each.
 func TestLimits_FormDepth(t *testing.T) {
 	t.Parallel()
 
@@ -494,18 +652,15 @@ func TestLimits_FormDepth(t *testing.T) {
 	}{{0, true}, {3, true}, {2, false}, {1, false}} {
 		r := openLimited(t, data, models.Limits{MaxFormDepth: tc.depth})
 		text, err := r.ExtractText(ctx, 1)
-		if err != nil && !errors.Is(err, ErrRequiresOCR) {
+		if tc.reads != (err == nil) || !tc.reads && !errors.Is(err, ErrPageContentTooLarge) {
 			t.Fatalf("depth %d: ExtractText: %v", tc.depth, err)
 		}
 		if got := strings.Contains(text, "Deep"); got != tc.reads {
 			t.Errorf("depth %d: text %q holds \"Deep\" = %v, want %v", tc.depth, text, got, tc.reads)
 		}
 		metas, err := r.ExtractImages(ctx, 1)
-		if err != nil {
-			t.Fatalf("depth %d: ExtractImages: %v", tc.depth, err)
-		}
-		if got := len(metas) == 1 && metas[0].Filename == "Deep"; got != tc.reads {
-			t.Errorf("depth %d: listing %+v holds /Deep = %v, want %v", tc.depth, metas, got, tc.reads)
+		if err != nil || len(metas) != 1 || metas[0].Filename != "Deep" {
+			t.Errorf("depth %d: ExtractImages lists %+v, %v; want /Deep", tc.depth, metas, err)
 		}
 	}
 }

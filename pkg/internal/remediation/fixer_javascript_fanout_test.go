@@ -11,7 +11,7 @@ import (
 // TestFixJavaScript_SharedNextArrayFanOut pins that a /Next array written as
 // an object of its own, whose direct actions each name it again, is spliced
 // once and rewritten at its own object number: spliced anew wherever it is
-// reached, it fans out 2^depth up to maxActionChainDepth.
+// reached, it fans out 2^depth.
 func TestFixJavaScript_SharedNextArrayFanOut(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -47,8 +47,7 @@ func TestFixJavaScript_SharedNextArrayFanOut(t *testing.T) {
 
 // TestFixJavaScript_SharedFieldKidsFanOut pins that a /Kids array written as
 // an object of its own, whose direct fields each name it again, is walked
-// once: walked anew wherever it is reached, it fans out 2^depth up to
-// maxFieldTreeDepth.
+// once: walked anew wherever it is reached, it fans out 2^depth.
 func TestFixJavaScript_SharedFieldKidsFanOut(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

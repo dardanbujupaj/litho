@@ -284,11 +284,12 @@ func WithRenderRedactionReading() RenderOption {
 // [models.Limits.MaxImagePixels] is read at the resolution the page draws it
 // at, and so is an image past it, each pixel the mean of the samples it
 // stands for, read a row at a time; a JPEG 2000 or progressive JPEG image
-// past it, or one with a colour key mask or a matted soft mask, is left out. A soft mask of the graphics state whose group would pass
-// [models.Limits.MaxRenderPixels] is drawn at a coarser resolution, and hides
-// what it masks when even that does not fit. A transparency group past it
-// paints its content through the group's alpha and soft mask, without the
-// group.
+// past it, or one with a colour key mask or a matted soft mask, fails the
+// render, as does an image whose data passes [models.Limits.MaxStreamBytes].
+// A soft mask of the graphics state whose group would pass
+// [models.Limits.MaxRenderPixels] is drawn in bands, or at a coarser resolution
+// when that takes too many. A transparency group past it paints its content
+// through the group's alpha and soft mask, without the group.
 //
 // # Errors
 //
@@ -297,7 +298,9 @@ func WithRenderRedactionReading() RenderOption {
 //   - [ErrInvalidPageNumber] for a page outside the document.
 //   - [ErrInvalidRenderOptions] for a bad resolution, target, content, box,
 //     colour model or CMYK profile, or a nil use.
-//   - [ErrRenderTooLarge] when the page passes [models.Limits.MaxRenderPixels].
+//   - [ErrRenderTooLarge] when the page, or content it draws, passes a limit.
+//     A [LimitError] around it names the field of [models.Limits] to raise,
+//     where one does.
 //   - An error wrapping the one use returns.
 //
 // It calls use once, or not at all when it fails before.
@@ -311,7 +314,7 @@ func WithRenderRedactionReading() RenderOption {
 // [Reader.RenderPageReport] draws the same page and also says what the drawing
 // approximated.
 func (r *Reader) RenderPage(ctx context.Context, pageNum int, use func(image.Image) error, opts ...RenderOption) (err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.RenderPage", &err)
 	_, err = r.renderPage(ctx, pageNum, use, opts)
 	return err
@@ -323,13 +326,12 @@ func (r *Reader) RenderPage(ctx context.Context, pageNum int, use func(image.Ima
 // the page, or compares it against another renderer's, reads the report to
 // know where it may differ. An image past [models.Limits.MaxImagePixels]
 // drawn from a reduced reading is counted in
-// [models.RenderReport.ReducedImages]; one the reading cannot reduce is left
-// out and counted in [models.RenderReport.ImagesOverBudget].
+// [models.RenderReport.ReducedImages].
 //
 // RenderPageReport is safe for concurrent use with every other read of the
 // [Reader], as [Reader.RenderPage] is.
 func (r *Reader) RenderPageReport(ctx context.Context, pageNum int, use func(image.Image) error, opts ...RenderOption) (_ models.RenderReport, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.RenderPageReport", &err)
 	rep, err := r.renderPage(ctx, pageNum, use, opts)
 	if err != nil {
@@ -359,8 +361,6 @@ func renderReport(logger *slog.Logger, rep page.Report) models.RenderReport {
 			out.StaleAppearances += n
 		case page.Skipped:
 			out.Skipped += n
-		case page.ImageOverBudget:
-			out.ImagesOverBudget += n
 		default:
 			logger.Debug("render: report key without a public field", slog.String("key", k), slog.Int("count", n))
 		}
@@ -478,7 +478,7 @@ func renderImage(ctx context.Context, doc *document.Document, pg *document.Page,
 	}
 	res, report, err := page.RenderGroup(ctx, doc, pg, opts)
 	if err != nil {
-		return report, err
+		return report, limitError(err, doc.Limits())
 	}
 	var img image.Image
 	if m == models.RenderCMYK {
@@ -490,7 +490,7 @@ func renderImage(ctx context.Context, doc *document.Document, pg *document.Page,
 		}
 	}
 	if err != nil {
-		return report, err
+		return report, limitError(err, doc.Limits())
 	}
 	defer limits.Outside(ctx)()
 	return report, use(img)
@@ -503,7 +503,7 @@ func renderImage(ctx context.Context, doc *document.Document, pg *document.Page,
 func largestPicture(ctx context.Context, doc *document.Document, pg *document.Page) int64 {
 	var most int64
 	limit := limits.WithDefaults(doc.Limits()).MaxImagePixels
-	xobjects, _ := document.ResolveDict(ctx, doc, pg.Resources["XObject"])
+	xobjects, _ := document.ResolveDict(ctx, doc, pg.MergedResources(ctx, doc)["XObject"])
 	for _, o := range xobjects {
 		s, err := document.ResolveStream(ctx, doc, o)
 		if err != nil || s.Dict["Subtype"] != ast.PdfName("Image") {

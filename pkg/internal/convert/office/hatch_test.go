@@ -4,13 +4,14 @@ import (
 	"math"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // TestHatchLines draws the sets of a hatch through the area's top-left
 // corner, distance apart, a double hatch's second set at a right angle and
-// a triple hatch's third 45 degrees clockwise of the first, and refuses a
-// hatch without spacing or of too many lines.
+// a triple hatch's third 45 degrees clockwise of the first.
 func TestHatchLines(t *testing.T) {
 	r := typeset.Rect{X: 10, Y: 20, Width: 100, Height: 50}
 	// lines returns the direction of each line, in degrees counter-
@@ -38,7 +39,7 @@ func TestHatchLines(t *testing.T) {
 		{HatchTriple, 30, []float64{30, 120, 165}},
 	}
 	for _, tc := range cases {
-		ls := lines(HatchLines(tc.style, 7, tc.angle, r))
+		ls := lines(hatchLines(nil, tc.style, 7, tc.angle, r))
 		seen := map[float64]int{}
 		for _, l := range ls {
 			seen[l.angle]++
@@ -56,10 +57,37 @@ func TestHatchLines(t *testing.T) {
 			}
 		}
 	}
-	if got := HatchLines(HatchSingle, 0, 0, r); got != nil {
-		t.Errorf("a hatch without spacing drew %d ops", len(got))
+}
+
+// TestHatch_DenseLines draws every line of a hatch too dense for a print to
+// tell them apart, paints the whole area once they touch, and refuses the
+// lines the memory budget cannot hold.
+func TestHatch_DenseLines(t *testing.T) {
+	r := typeset.Rect{Width: 3000, Height: 4000}
+	area := []typeset.PathOp{{Kind: typeset.MoveTo}, {Kind: typeset.ClosePath}}
+	got := Hatch(nil, HatchTriple, 0.11, 0, typeset.Black, area, r)
+	if len(got) != 1 {
+		t.Fatalf("%d fragments, want the clipped lines", len(got))
 	}
-	if got := HatchLines(HatchSingle, 1e-6, 0, r); got != nil {
-		t.Errorf("a hatch of %d lines drew them", len(got)/2)
+	// The diagonal is 5000 points.
+	if n := len(got[0].(*typeset.Group).Content[0].(*typeset.Path).Ops) / 2; n < 3*45000 || n > 3*45500 {
+		t.Errorf("%d lines, want three sets of 5000 points over 0.11", n)
+	}
+	for _, distance := range []float64{HatchLineWidth, 1e-300} {
+		got := Hatch(nil, HatchDouble, distance, 0, typeset.Black, area, r)
+		if len(got) != 1 {
+			t.Fatalf("%g points apart: %d fragments, want the area", distance, len(got))
+		}
+		if p, ok := got[0].(*typeset.Path); !ok || p.Fill == nil || p.Fill.Color != typeset.Black || len(p.Ops) != len(area) {
+			t.Errorf("%g points apart: %+v, want the area painted", distance, got[0])
+		}
+	}
+	if got := Hatch(nil, HatchSingle, 0, 0, typeset.Black, area, r); got != nil {
+		t.Errorf("a hatch without spacing drew %d fragments", len(got))
+	}
+	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	defer done()
+	if got := Hatch(mem, HatchSingle, 0.11, 0, typeset.Black, area, r); got != nil || ctx.Err() == nil || limits.Field(mem.Err()) != "MaxConvertMemoryBytes" {
+		t.Errorf("past the budget: %d fragments, %v, want MaxConvertMemoryBytes named", len(got), mem.Err())
 	}
 }

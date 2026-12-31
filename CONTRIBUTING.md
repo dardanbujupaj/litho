@@ -80,6 +80,10 @@ test/integration/    -> Corpus matrix scoring litho against veraPDF, PDF.js and 
 
 `TestPublicPackagesKeepTheirPlace` enforces the imports, the internal types in public signatures, and the data types `pkg/pdf` may declare: a new one is declared in `pkg/models`.
 
+### Shared logic
+
+One logic lives in one package, and every format and operation calls it. Before you write a helper, look for the one that exists. When a call per item costs too much, its owner gains a version that takes the whole row or slice: a copy made for speed drifts from the original.
+
 ### Error handling
 
 - Wrap and propagate every error: `fmt.Errorf("resolving font %q: %w", name, err)`.
@@ -120,6 +124,7 @@ Never load embedded files, images, or binary streams into memory during parsing.
 - Any length, count, or offset read from the PDF is untrusted. Bound it before `make`, a buffer, or a loop, against a natural limit (page count vs `/Size`, `/Length` vs `Document.FileSize()`) or a documented cap. Reject negative and overflowing values: a panicking `make` is a denial of service.
 - litho ships for 32-bit platforms, where `int` stops at 2^31 - 1. Narrow an `int64`, `uint64`, `uint32` or `uint` to `int` with `intconv.Clamp`, which saturates instead of wrapping, or state the bound on the same line: `int(n) // fits int: at most len(data), checked above`. `TestNarrowingConversionsAreClampedOrBounded` enforces it. Bound a sum or product of file-derived values before forming it, since a 32-bit `int` overflows where a 64-bit one does not: form a product of sizes with `intconv.Mul`, which refuses one past `int`, or state its bound in a same-line `fits int:` comment, and compare an offset with `off > len(b)-n` rather than `off+n > len(b)`. `TestProductsOfSizesAreCheckedOrBounded` enforces it for a product of two or more sizes that reaches an allocation, a slice bound, a comparison or a 64-bit integer.
 - Parse an integer from a file at a stated width, never with `strconv.Atoi`, a bit size of 0 or `strconv.IntSize`, or a scan or decode into `int`: `intconv.Atoi` reads 64 bits and saturates for a value compared with bounds before any arithmetic, `intconv.Atoi32` reads 32 bits where the format's type does, and `TestParsesReadTheSameOnEveryWidth` enforces it.
+- Walk a tree or a graph of the file with `treewalk`, whose stack is on the heap, not with a recursive function and a depth cap. Record each object the walk enters: that ends a cycle, and reads an object many others share once.
 - Every defensive cap is a named package-level const whose comment says it is an anti-DoS guard, not spec-mandated, and why its value is safe for real documents (see `maxPageTreeDepth`). No bare numeric limits, and no conceptual limit defined twice with divergent values.
 - A cap on what a document may hold is a field of `models.Limits` (see [Cost and fallbacks](#cost-and-fallbacks)), with a default equal to the const it replaces, a ceiling, and a test that lowers it through the public API. Code reads `Document.Limits` at run time, never the const. A cap derived from a budget keeps a documented relation to it (see `models.Limits`). The ceiling of a nesting depth stays where litho's own stack is safe: no `recover` catches a Go stack overflow.
 
@@ -129,6 +134,8 @@ litho works inside one envelope, `models.Limits`, and takes the cheapest path th
 
 - **A limit fails when reached, and the caller can raise it.** Content past a limit is never left out or cut, warned or not: a reader cannot see what is missing. The operation fails as soon as the count is certain, before the layout where the source tells it, and its error names the `models.Limits` field that raises the limit. This holds for every constructor and operation, with the same count and the same error.
 - **Few limits, no fixed ones.** Before you add a cap, charge the work to one that exists: `MaxConvertMemoryBytes` covers most. A cap that nothing else covers is a field of `models.Limits` with a default no ordinary document reaches, not a constant out of the caller's reach. A bound of the format or the application itself, such as the rows of an Excel sheet, is not a limit: say where it comes from.
+- **Fix the cost before you cap it.** A limit guards against work that grows faster than its source. When better code makes the work follow the source, the limit has no reason to exist: remove it.
+- **One copy, many pointers.** What a source defines once and uses many times, such as a picture, a style, a slide master or a repeated header, is read once, kept once and, where PDF allows it, written once: each use points to it. Where references can name references, copies grow as a power of the size of the source. Measure with a small file that repeats one thing many times: time and memory follow the source, not the number of uses. Copy what is smaller than a pointer to it, and keep a limit on what the output draws, since a small file must not make a PDF that hangs its reader.
 - **Try the cheaper path first.** Before an operation reaches a limit, it tries what costs less: release what is no longer needed, read by rows or by parts, keep intermediate bytes in the temporary directory, and only then lower the resolution of a picture or an effect. A fallback still shows all the content; one that leaves some out is not a fallback.
 - **The path depends on the document and the limits only.** Never on free memory, load, elapsed time or the timing of goroutines. A threshold is derived from `Limits`, so the same file under the same limits gives the same bytes on every machine (see [Deterministic output](#deterministic-output)).
 - **A memory pool decides when, never what.** Work under a `pdf.MemoryPool` waits, or starts again from its source, as the memory of the process allows. What it writes stays a function of the document and its limits: no code reads the pool, or how full it is, to choose a path. The one thing the pool refuses is a conversion too large for it even alone. It counts what conversions, open documents, the operations on them, drawn pages and decoded pictures hold: an operation that parses the objects of a document takes its memory first (`holdDocuments` in `pkg/pdf`).
@@ -137,6 +144,18 @@ litho works inside one envelope, `models.Limits`, and takes the cheapest path th
 - **A document under its bounds does not change.** A fallback acts only past a bound: adding one moves no byte of a document that fitted before.
 - **Some limits have a ceiling.** A cap that protects the process, such as a nesting depth or a decompression size, can be raised only as far as the process stays safe. Its godoc gives the ceiling and the reason. See [Untrusted input](#untrusted-input).
 - **Measure it.** A fallback comes with a test that lowers its limit through the public API, and with the budget peak before and after (`make corpus-cost`).
+
+### Micro-optimizations
+
+Work on the cost as a whole first (see [Cost and fallbacks](#cost-and-fallbacks)): no faster loop makes up for work done twice. Then look at the code that runs per byte, glyph, cell or object. Its callers tell you which code that is; the rest is not worth an edit.
+
+- **What is worth it.** Allocations in a hot loop, a buffer that grows where its size is known, conversions between `string` and `[]byte`, work a loop repeats and could carry, a map where a `switch` or an array does, a closure or an interface that escapes, a scan that can stop early.
+- **Benchmark before and after**, on realistic input: `go test -run '^$' -bench <name> -benchmem -count 6`. Allocations and bytes are exact, times are not: claim a time only when before and after don't overlap over alternating runs. Keep an edit that saves allocations, or at least 5% of the time of a hot path. Undo the others.
+- **Nothing else changes.** Same bytes out, same errors, same verdicts, same charge to the memory budget, since the charge decides the path a document takes. Every bound, overflow check and context check stays.
+- **Floating point keeps its order.** Another order or grouping of the same operations rounds differently. The `float64(a * b)` around a product keeps arm64 from fusing it with a sum: keep it, and write new products the same way. `TestPackages_FuseNoMultiplyAdd` enforces it.
+- **Hold no more memory.** A small slice of a large buffer keeps all of it alive. A new cache has a byte limit, is charged to the budget and says when it is released.
+- **Never copy code to make it faster** (see [Shared logic](#shared-logic)). When a call per item costs too much, the function that owns the logic takes a whole row or slice, and every caller uses it.
+- **It stays as easy to read.** `unsafe` measures sizes for the memory budget (`unsafe.Sizeof`); it never makes code faster. A trick needs a gain that pays for it and a comment that says why it is there.
 
 ### Panics and goroutines
 
@@ -202,9 +221,9 @@ Public godoc never mentions the corpus, corpus files, gate cells, measurement co
 Corpus measurements back a decision; they are not the decision. Collect them in a `# Corpus evidence` section, the last block of the doc comment of the unexported declaration that decides, or of the test that locks the behavior. The prose above it reads complete without it.
 
 ```go
-// maxPageTreeDepth caps recursion so a self-referential /Kids chain cannot
-// exhaust the goroutine stack. Anti-DoS guard, not spec-mandated: ISO
-// 32000-1, 7.7.3.2 makes the page tree a strict tree.
+// maxPageTreeDepth caps recursion so a long /Kids chain cannot exhaust the
+// goroutine stack, and what a page inherits, merged anew at each level.
+// Anti-DoS guard, not spec-mandated: ISO 32000-1, 7.7.3.2 sets no depth.
 //
 // # Corpus evidence
 //
@@ -238,6 +257,7 @@ Stage specific files. Never `git add -A` or `git add .`.
 - [ ] I/O and recursive functions take and check `context.Context`.
 - [ ] Concurrency contract documented and honored under `-race`.
 - [ ] No eager materialization of binary resources.
+- [ ] An optimization has its benchmark, before and after, in the pull request, and changes no output.
 - [ ] File-derived sizes bounded before allocation; caps are named consts; new byte decoders have a fuzz target.
 - [ ] Verdicts, accept/reject decisions and hardcoded tables cite their clause.
 - [ ] `make fmt && make lint && make lint-unparam && make prettify && make lint-prettier` pass with zero warnings.

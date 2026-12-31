@@ -16,6 +16,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/typography/fontbuild"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -57,6 +58,27 @@ func TestLayout_FractionalSizeIsExact(t *testing.T) {
 	s.Size = 10.3
 	lines, _ := layout(t, f, "AB", s, 100, Collapse)
 	if want := 1.1 * 10.3; !near(lines[0].Width, want) {
+		t.Errorf("width %v, want %v", lines[0].Width, want)
+	}
+}
+
+// TestLayout_LargestSizeIsExact lays out a font whose A and B are kerned
+// 30 ems apart at the largest size a style takes: the shaper multiplies the
+// kerning by the size in 32 bits.
+func TestLayout_LargestSizeIsExact(t *testing.T) {
+	t.Parallel()
+	const kern = 30000
+	f := newTestFonts(t, fontFile{name: "kerned.ttf", data: fontbuild.TrueType{
+		PostScriptName: "TestSans-Regular", Family: "Test Sans", Subfamily: "Regular",
+		Glyphs: []fontbuild.Glyph{{Name: "A", Unicode: 'A', Advance: aAdvance}, {Name: "B", Unicode: 'B', Advance: bAdvance}},
+		// A version 0 table of one horizontal subtable of format 0 holding
+		// the one pair (OpenType, kern).
+		Extra: map[string][]byte{"kern": {0, 0, 0, 1, 0, 0, 0, 20, 0, 1, 0, 1, 0, 6, 0, 0, 0, 0, 0, 1, 0, 2, kern >> 8, kern & 0xff}},
+	}.Build()})
+	s := style()
+	s.Size = MaxFontSize
+	lines, _ := layout(t, f, "AB", s, 60000, Collapse)
+	if want := (aAdvance + kern + bAdvance) * MaxFontSize / 1000.0; math.Abs(lines[0].Width-want) > 0.1 {
 		t.Errorf("width %v, want %v", lines[0].Width, want)
 	}
 }
@@ -367,7 +389,7 @@ func TestLayout_SentinelErrors(t *testing.T) {
 	for _, mut := range []func(*Style){
 		func(s *Style) { s.Size = 0 },
 		func(s *Style) { s.Size = math.NaN() },
-		func(s *Style) { s.Size = maxFontSize + 1 },
+		func(s *Style) { s.Size = MaxFontSize + 1 },
 		func(s *Style) { s.LetterSpacing = math.Inf(1) },
 		func(s *Style) { s.WordSpacing = math.NaN() },
 	} {

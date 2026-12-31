@@ -3,11 +3,11 @@ package docx
 import (
 	"cmp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/text"
 )
 
 // fontSlot is the w:rFonts slot a character of a run is set in (ECMA-376
@@ -68,7 +68,7 @@ func wordSlot(r rune, hint, chinese bool) fontSlot {
 	case r < 0xa0:
 		return slotHAnsi
 	case r <= 0xff:
-		return ea(hint && (latin1EastAsian(r) || chinese && latin1Chinese(r)))
+		return ea(hint && (text.OfficeLatin1EastAsian(r) || chinese && latin1Chinese(r)))
 	case r <= 0x2af, r >= 0x1e00 && r <= 0x1eff:
 		return ea(hint && chinese)
 	case r >= 0x3d0 && r <= 0x3ff:
@@ -91,17 +91,6 @@ func wordSlot(r rune, hint, chinese bool) fontSlot {
 		return slotASCII
 	}
 	return slotHAnsi
-}
-
-// latin1EastAsian reports the Latin-1 characters a hint of eastAsia sends
-// to the East Asian typeface: ¡ ¤ § ¨ ª soft hyphen ¯ ° ± ² ³ ´ ¶ · ¸ ¹ º
-// ¼ ½ ¾ ¿ × ÷.
-func latin1EastAsian(r rune) bool {
-	switch r {
-	case 0xa1, 0xa4, 0xa7, 0xa8, 0xaa, 0xad, 0xaf, 0xd7, 0xf7:
-		return true
-	}
-	return r >= 0xb0 && r <= 0xb4 || r >= 0xb6 && r <= 0xba || r >= 0xbc && r <= 0xbf
 }
 
 // latin1Chinese reports the accented Latin-1 letters of pinyin a hint of
@@ -170,27 +159,19 @@ func (s runSlots) split() bool {
 
 // span returns the slot of the first character of t and the length in
 // bytes of the characters after it of the same slot. A character that
-// joins the one before it ([joinsPrevious]) stays in its slot, so a
+// joins the one before it ([text.JoinsPrevious]) stays in its slot, so a
 // cluster is never parted between two typefaces.
 func (s runSlots) span(t string) (fontSlot, int) {
 	r, n := utf8.DecodeRuneInString(t)
 	sl := s.of(r)
 	for n < len(t) {
 		r, k := utf8.DecodeRuneInString(t[n:])
-		if !joinsPrevious(r) && s.of(r) != sl {
+		if !text.JoinsPrevious(r) && s.of(r) != sl {
 			break
 		}
 		n += k
 	}
 	return sl, n
-}
-
-// joinsPrevious reports a character shaped with the one before it: a
-// combining mark, a joiner or non-joiner, a variation selector or an emoji
-// modifier.
-func joinsPrevious(r rune) bool {
-	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc, unicode.Variation_Selector) ||
-		r == '‌' || r == '‍' || r >= 0x1f3fb && r <= 0x1f3ff
 }
 
 // labelSlots returns the slots of a list label of run properties props

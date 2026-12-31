@@ -421,16 +421,14 @@ func repairUngovernedRoles(ctx context.Context, alloc *writer.ObjAllocator, doc 
 	}
 	// readings holds, in walk order, each element to repair beside what the
 	// reader said of it.
-	var elems []structNode
 	var readings []reading
-	visited := map[int]bool{stRef.ObjectNum: true}
-	walkStructElemsWhere(ctx, alloc, doc, stDict["K"], func(elem ast.PdfDict) bool {
+	elems := structElemsWhere(ctx, alloc, doc, stRef, stDict, func(elem ast.PdfDict) bool {
 		target, nsURI, ok := reader.Target(ctx, doc, elem)
 		if ok {
 			readings = append(readings, reading{target: target, nsURI: nsURI})
 		}
 		return ok
-	}, visited, 0, &elems)
+	})
 
 	renamed := 0
 	// entries holds, per namespace object number, the /RoleMapNS entries the

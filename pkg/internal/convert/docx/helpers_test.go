@@ -39,6 +39,7 @@ var relTypes = map[string]string{
 	"word/numbering.xml":         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering",
 	"word/webSettings.xml":       "http://schemas.openxmlformats.org/officeDocument/2006/relationships/webSettings",
 	"word/settings.xml":          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings",
+	"word/fontTable.xml":         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable",
 	"word/footnotes.xml":         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes",
 	"word/endnotes.xml":          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes",
 	"word/comments.xml":          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments",

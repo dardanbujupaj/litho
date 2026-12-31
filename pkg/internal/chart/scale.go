@@ -28,14 +28,20 @@ const maxMinorSteps = 4 * maxMinorTicks
 // ST_LogBase allows 2 to 1000, and the bound refuses only absurd bases.
 const maxLogBase = 1e6
 
+// minLogStep is the least distance, in powers of the base, between the major
+// ticks of a logarithmic axis whose file fixes the major unit: a smaller
+// one is raised to it. Anti-DoS guard, not spec-mandated: a unit of the base
+// or more, a step of one power or more, is unchanged.
+const minLogStep = 1e-3
+
 // maxIntervalSteps caps the search for a major interval whose ticks fit.
 // Anti-DoS guard, not spec-mandated: each step widens the interval to the
 // next of 1, 2 and 5 times a power of ten, so 64 steps widen it by over
 // twenty decades, and the major tick cap bounds what is left.
 const maxIntervalSteps = 64
 
-// maxAutoTicks is the most major intervals the automatic scale chooses,
-// LibreOffice's for a value axis.
+// maxAutoTicks is the most major intervals the automatic scale chooses
+// without a span cap (scaleOptions.spanCap), LibreOffice's for a value axis.
 const maxAutoTicks = 10
 
 // scale is a resolved value axis scale.
@@ -333,11 +339,12 @@ func officeMargin(lo, hi float64) float64 {
 }
 
 // trimmedEnds returns how many intervals trimScale drops from the axis
-// from aMin to aMax by dist over the values [lo, hi]: one at the
-// automatic end the border rule extends, the maximum above zero or the
-// minimum below it, past the first multiple of dist the values reach. Office counts a three-dimensional value axis up the chart
-// without them, against its labels and against the automatic scale's cap
-// of ten; a value axis across the chart is counted whole
+// from aMin to aMax by dist over the values [lo, hi]: one at each
+// automatic end the border rule extends, the maximum above zero and the
+// minimum below it, past the first multiple of dist the values reach.
+// Office counts a three-dimensional value axis up the chart without them,
+// against its labels and against the automatic scale's cap of ten; a value
+// axis across the chart is counted whole
 // (officeHorizontalIntervals).
 //
 // # Corpus evidence
@@ -374,7 +381,9 @@ func trimmedEnds(aMin, aMax, dist, lo, hi float64, autoMin, autoMax bool) float6
 }
 
 // logScale returns the logarithmic scale of [lo, hi]: the decades the
-// values span, ticks at the powers of the base.
+// values span, ticks at the powers of the base. A major unit the file fixes
+// that gives more than [maxIntervals] intervals gives way to the automatic
+// one, as [autoScale]'s does.
 func logScale(sc scale, lo, hi, fixMin, fixMax, fixMajor float64) scale {
 	b := sc.log
 	lg := func(v float64) float64 { return detmath.Log(v) / detmath.Log(b) }
@@ -399,7 +408,10 @@ func logScale(sc scale, lo, hi, fixMin, fixMax, fixMajor float64) scale {
 	}
 	step := math.Max(1, math.Ceil((lmax-lmin)/maxAutoTicks))
 	if fixMajor > 1 {
-		step = math.Max(lg(fixMajor), 1e-3)
+		fixed := math.Max(lg(fixMajor), minLogStep)
+		if (lmax-lmin)/fixed <= maxIntervals {
+			step = fixed
+		}
 	}
 	sc.min, sc.max, sc.major = detmath.Pow(b, lmin), detmath.Pow(b, lmax), step
 	return sc

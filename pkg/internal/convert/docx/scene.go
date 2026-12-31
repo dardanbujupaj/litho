@@ -9,6 +9,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -21,8 +22,8 @@ import (
 // 20.1.5.12 sp3d, else the theme's effect style the style references:
 // [ooxml.ParseStyledScene3D]), nil for none or for a front camera that
 // neither turns, extrudes nor bevels the drawing.
-// A camera 20.1.10.47 does not list and a bevel are reported and drawn
-// flat.
+// A camera 20.1.10.47 does not list is reported and drawn flat, a bottom
+// bevel reported and left out.
 func (d *document) scene3D(spPr, style *ooxml.Element) *shape.Scene {
 	sc, ok := ooxml.ParseStyledScene3D(spPr, style, d.theme)
 	if !ok {
@@ -72,9 +73,9 @@ func (d *document) solidShape(st *css.Style, g *shape.Geometry, ss ooxml.ShapeSt
 		back = typeset.Color{R: ss.Fill.R, G: ss.Fill.G, B: ss.Fill.B, A: ss.Fill.A}
 	}
 	n := d.vectorShape(st, g, ss, w, h)
-	n.Picture.Vector = func(_ context.Context, r typeset.Rect) []typeset.Fragment {
+	n.Picture.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
 		lit := ss.Lit(func(c typeset.Color) typeset.Color { return sc.Shade(c, r, rot, flipH, flipV) })
-		frontFrags := lit.Paint(g, r)
+		frontFrags := lit.Paint(limits.BudgetFrom(ctx), g, r)
 		if bands := d.bevel(sc, ss, g, r, rot, flipH, flipV); len(bands) > 0 {
 			// A bevel's bands paint over the fill and under the line, in the
 			// box's coordinates through the inverse of a parallel camera's
@@ -116,13 +117,7 @@ func (d *document) solidShape(st *css.Style, g *shape.Geometry, ss ooxml.ShapeSt
 // bevelled returns content, a shape's painted front, with bands painted
 // over its fills and under its first stroked path ([shape.OverFace]).
 func bevelled(content, bands []typeset.Fragment, translucent bool) []typeset.Fragment {
-	i := len(content)
-	for k, c := range content {
-		if p, ok := c.(*typeset.Path); ok && p.Stroke != nil {
-			i = k
-			break
-		}
-	}
+	i := firstStroke(content)
 	return append(shape.OverFace(content[:i:i], bands, translucent), content[i:]...)
 }
 
@@ -175,12 +170,7 @@ func (d *document) onFront(sc *shape.Scene, frags []typeset.Fragment, r typeset.
 func (d *document) projectedPicture(pic *layout.Picture, sc *shape.Scene, rot float64, flipH, flipV bool) *layout.Picture {
 	out := &layout.Picture{Width: pic.Width, Height: pic.Height, NoNaturalWidth: pic.NoNaturalWidth, NoNaturalHeight: pic.NoNaturalHeight, NoRatio: pic.NoRatio}
 	out.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
-		var content []typeset.Fragment
-		if pic.Vector != nil {
-			content = pic.Vector(ctx, r)
-		} else if pic.Source != nil {
-			content = []typeset.Fragment{&typeset.Image{Rect: r, Source: pic.Source}}
-		}
+		content := pic.Paint(ctx, r)
 		return d.onFront(sc, content, r, rot, flipH, flipV)
 	}
 	return out

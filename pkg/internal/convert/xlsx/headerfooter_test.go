@@ -32,7 +32,7 @@ type span struct {
 func TestParseHeaderFooter(t *testing.T) {
 	t.Parallel()
 	base := sheet.Font{Families: []string{"Calibri"}, Size: 11}
-	theme := &ooxml.Theme{Colors: map[string]css.Color{"accent1": rgb(0x4472C4), "folHlink": rgb(0x954F72)}, Major: ooxml.FontScheme{Latin: "Cambria"}, Minor: ooxml.FontScheme{Latin: "Corbel"}}
+	theme := &ooxml.Theme{Colors: map[string]css.Color{"accent1": ooxml.RGB(0x4472C4), "folHlink": ooxml.RGB(0x954F72)}, Major: ooxml.FontScheme{Latin: "Cambria"}, Minor: ooxml.FontScheme{Latin: "Corbel"}}
 	b := span{family: "Calibri", size: 11}
 	with := func(s span, f func(*span)) span { f(&s); return s }
 	for _, tc := range []struct {
@@ -64,7 +64,7 @@ func TestParseHeaderFooter(t *testing.T) {
 					s.text, s.size, s.bold, s.italic, s.under, s.strike, s.script, s.color = "E", 14, true, true, sheet.Double, true, sheet.Superscript, css.Color{R: 1, A: 1}
 				}),
 				with(b, func(s *span) {
-					s.text, s.size, s.bold, s.italic, s.under, s.strike, s.script, s.color = "F&", 14, true, true, sheet.Double, true, sheet.Superscript, tint(rgb(0x4472C4), -0.5)
+					s.text, s.size, s.bold, s.italic, s.under, s.strike, s.script, s.color = "F&", 14, true, true, sheet.Double, true, sheet.Superscript, tint(ooxml.RGB(0x4472C4), -0.5)
 				}),
 			}},
 		},
@@ -108,10 +108,10 @@ func TestParseHeaderFooter(t *testing.T) {
 		{
 			"theme colours past their bounds", "&K12+000a&K04+150b&K04-101c&K04-100d",
 			[3][]span{1: {
-				with(b, func(s *span) { s.text, s.color = "a", rgb(0x954F72) }),
-				with(b, func(s *span) { s.text, s.color = "b", rgb(0x4472C4) }),
-				with(b, func(s *span) { s.text, s.color = "c", rgb(0x4472C4) }),
-				with(b, func(s *span) { s.text, s.color = "d", tint(rgb(0x4472C4), -1) }),
+				with(b, func(s *span) { s.text, s.color = "a", ooxml.RGB(0x954F72) }),
+				with(b, func(s *span) { s.text, s.color = "b", ooxml.RGB(0x4472C4) }),
+				with(b, func(s *span) { s.text, s.color = "c", ooxml.RGB(0x4472C4) }),
+				with(b, func(s *span) { s.text, s.color = "d", tint(ooxml.RGB(0x4472C4), -1) }),
 			}},
 		},
 		{

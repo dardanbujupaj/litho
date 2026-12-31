@@ -12,7 +12,7 @@ import (
 
 // shapeMatrix returns the transform that draws s's content fitted to box
 // on its parent: its 3-D scene's camera map, or its turn, shear and flips
-// about box's centre.
+// about box's center.
 func shapeMatrix(s *Shape, box typeset.Rect) typeset.Matrix {
 	if s.Scene != nil {
 		return s.Scene.Map(box, s.Rotation, s.FlipH, s.FlipV)
@@ -22,7 +22,7 @@ func shapeMatrix(s *Shape, box typeset.Rect) typeset.Matrix {
 
 // flatMatrix returns the transform that draws s's content fitted to box
 // flat on its parent, its 3-D scene left out: its turn, shear and flips
-// about box's centre.
+// about box's center.
 func flatMatrix(s *Shape, box typeset.Rect) typeset.Matrix {
 	return skewedAboutCentre(box, s.Rotation, s.SkewX, s.FlipH, s.FlipV)
 }
@@ -61,7 +61,7 @@ func (b *builder) onFront(sc *shape.Scene, frags []typeset.Fragment, box typeset
 // turned with the shape but never mirrored, a vertical flip turning it
 // half a turn, as Impress and PowerPoint draw a flipped shape's text; a
 // 3-D scene's camera maps it as it maps the shape's front, on which the
-// text lies, and the text's own scene maps it alone, about the centre of
+// text lies, and the text's own scene maps it alone, about the center of
 // block, its lines' box, when it has one.
 //
 // # Corpus evidence
@@ -69,7 +69,7 @@ func (b *builder) onFront(sc *shape.Scene, frags []typeset.Fragment, box typeset
 //   - openxmlsdk/pptx: v2FxTestFiles/presentation/Text_withExtrusion_100chars's
 //     body text, its lines tilted back by latitude 30 in a placeholder
 //     taller than them, prints its first line at the placeholder's top,
-//     as a turn about the lines' centre leaves it.
+//     as a turn about the lines' center leaves it.
 func textMatrix(s *Shape, box, block typeset.Rect) typeset.Matrix {
 	rot := s.Rotation
 	if s.FlipV {
@@ -106,16 +106,16 @@ func (b *builder) textOnFront(s *Shape, txt *textResult, box typeset.Rect, tm ty
 	return b.onFront(s.Scene, txt.frags, box, rot, false, false, tm, flat)
 }
 
-// lit returns s with its fill and line in the colours its 3-D scene's
+// lit returns s with its fill and line in the colors its 3-D scene's
 // rig lights its front with, fitted to box; s itself without a scene. A
-// picture fill keeps its colours.
+// picture fill keeps its colors.
 func lit(s *Shape, box typeset.Rect) *Shape {
 	if s.Scene == nil {
 		return s
 	}
 	shade := func(c css.Color) css.Color {
-		t := s.Scene.Shade(colorOf(c), box, s.Rotation, s.FlipH, s.FlipV)
-		return css.Color{R: t.R, G: t.G, B: t.B, A: t.A}
+		t := s.Scene.Shade(typeset.Color(c), box, s.Rotation, s.FlipH, s.FlipV)
+		return css.Color(t)
 	}
 	out := *s
 	out.Fill = litFill(s.Fill, shade)
@@ -123,7 +123,7 @@ func lit(s *Shape, box typeset.Rect) *Shape {
 	return &out
 }
 
-// litFill returns f with each of its colours passed through shade.
+// litFill returns f with each of its colors passed through shade.
 func litFill(f Fill, shade func(css.Color) css.Color) Fill {
 	f.Color = shade(f.Color)
 	f.Background = shade(f.Background)
@@ -136,7 +136,7 @@ func litFill(f Fill, shade func(css.Color) css.Color) Fill {
 	return f
 }
 
-// litStops returns stops with each colour passed through shade, nil for
+// litStops returns stops with each color passed through shade, nil for
 // none.
 func litStops(stops []Stop, shade func(css.Color) css.Color) []Stop {
 	if stops == nil {
@@ -151,9 +151,9 @@ func litStops(stops []Stop, shade func(css.Color) css.Color) []Stop {
 }
 
 // solid returns the extrusion of s's filled paths, fitted to box, by its
-// 3-D scene: its walls in the scene's Side colour and its back in its
-// fill's colour, lit by the scene's rig. The zero Solid without a scene,
-// a depth or a side colour.
+// 3-D scene: its walls in the scene's Side color and its back in its
+// fill's color, lit by the scene's rig. The zero Solid without a scene,
+// a depth or a side color.
 func solid(s *Shape, paths []shape.Path, box typeset.Rect) shape.Solid {
 	if s.Scene == nil || s.Scene.Side.A <= 0 {
 		return shape.Solid{}
@@ -162,18 +162,18 @@ func solid(s *Shape, paths []shape.Path, box typeset.Rect) shape.Solid {
 	if s.Fill.Kind == FillGradient && s.Fill.Gradient != nil && len(s.Fill.Gradient.Stops) > 0 {
 		back = s.Fill.Gradient.Stops[0].Color
 	}
-	return s.Scene.Solid(paths, box, s.Rotation, s.FlipH, s.FlipV, colorOf(back))
+	return s.Scene.Solid(paths, box, s.Rotation, s.FlipH, s.FlipV, typeset.Color(back))
 }
 
 // bevel returns the bands of s's top bevel, fitted to box, in page
-// coordinates ([shape.Scene.BevelRim]): the colour of its fill lit by the
+// coordinates ([shape.Scene.BevelRim]): the color of its fill lit by the
 // slopes of the bevel's profile, a gradient's stops taken as their mean, a
 // picture or pattern fill seen through overlays of the bands' light
-// ([shape.Scene.BevelOverlay]). A solid line of one colour is raised by
-// the bevel with the fill (rim reports it, and whether the bands cover it
-// whole); a dashed line is drawn over the bands. faceClip is the outline
-// of the face the bands rise to, under a camera that does not see the
-// front square on. nil without a top bevel. What the bands hold is charged
+// ([shape.Scene.BevelOverlay]). A solid line of one color is raised by
+// the bevel with the fill, and rim is that line, for [shape.Scene.Covers]
+// to tell whether the bands cover it whole; a dashed line is drawn over
+// the bands. faceClip is the outline of the face the bands rise to, under
+// a camera that does not see the front square on. nil without a top bevel. What the bands hold is charged
 // to the budget as the walls of an extrusion are.
 func (b *builder) bevel(s *Shape, paths []shape.Path, box typeset.Rect) (bands []typeset.Fragment, faceClip []typeset.PathOp, rim shape.Rim) {
 	if s.Scene == nil || s.Scene.Top == nil {
@@ -201,7 +201,7 @@ func (b *builder) bevel(s *Shape, paths []shape.Path, box typeset.Rect) (bands [
 	if !(c.A > 0) && rim.Width == 0 {
 		return nil, nil, shape.Rim{}
 	}
-	bands, faceClip = s.Scene.BevelRim(paths, box, s.Rotation, s.FlipH, s.FlipV, colorOf(c), rim)
+	bands, faceClip = s.Scene.BevelRim(paths, box, s.Rotation, s.FlipH, s.FlipV, typeset.Color(c), rim)
 	if len(bands) == 0 {
 		return nil, nil, shape.Rim{}
 	}
@@ -210,7 +210,7 @@ func (b *builder) bevel(s *Shape, paths []shape.Path, box typeset.Rect) (bands [
 }
 
 // lineRim returns the line of s a bevel raises: a solid line of one
-// colour and some width on a stroked path, the zero Rim for none, a
+// color and some width on a stroked path, the zero Rim for none, a
 // hairline or a dashed line.
 func lineRim(s *Shape, paths []shape.Path) shape.Rim {
 	l := &s.Line
@@ -219,7 +219,7 @@ func lineRim(s *Shape, paths []shape.Path) shape.Rim {
 	}
 	for _, p := range paths {
 		if p.Stroke {
-			return shape.Rim{Width: l.Width, Color: colorOf(l.Color)}
+			return shape.Rim{Width: l.Width, Color: typeset.Color(l.Color)}
 		}
 	}
 	return shape.Rim{}
@@ -276,7 +276,7 @@ func (b *builder) pictureBevel(s *Shape, box typeset.Rect) []typeset.Fragment {
 }
 
 // translucent reports whether the fill f lets what lies beneath it show:
-// a colour or a gradient stop of alpha under 1.
+// a color or a gradient stop of alpha under 1.
 func translucent(f *Fill) bool {
 	if f.Color.A < 1 && f.Kind == FillSolid {
 		return true
@@ -292,15 +292,15 @@ func translucent(f *Fill) bool {
 }
 
 // maxSolidGlyphs caps the glyphs of a text body whose outlines are
-// extruded. Anti-DoS guard, not spec-mandated: a slide's body of a few
-// hundred characters stays far under it, and the walls of the glyphs
-// past it are left out, the text itself drawn.
+// extruded or beveled. Anti-DoS guard, not spec-mandated: a slide's body
+// of a few hundred characters stays far under it, and the walls and bevels
+// of the glyphs past it are left out, the text itself drawn.
 const maxSolidGlyphs = 2000
 
 // textSolid returns the extrusion of the glyphs of txt, the text of s, by
 // its text's own 3-D scene: the walls of each glyph's outline in the
-// scene's Side colour, lit by the scene's rig, the glyphs themselves staying
-// text. The zero Solid without a text scene, a depth or a side colour.
+// scene's Side color, lit by the scene's rig, the glyphs themselves staying
+// text. The zero Solid without a text scene, a depth or a side color.
 func (b *builder) textSolid(s *Shape, txt *textResult, box typeset.Rect) shape.Solid {
 	body := s.Text
 	if body == nil || body.Scene == nil || body.Scene.Depth <= 0 || body.Scene.Side.A <= 0 || txt == nil {
@@ -327,14 +327,14 @@ func (b *builder) textSolid(s *Shape, txt *textResult, box typeset.Rect) shape.S
 // textBevel returns the top bevel of the glyphs of txt, the text of s, by
 // its text's own 3-D scene ([shape.Scene.GlyphBevel]): the outlines of
 // each run's glyphs inset step by step, each band lit by the slope of
-// the bevel's profile in the run's colour, painted over the glyphs, which
-// stay text; the glyphs' face is lit as a bevelled shape's front is, so
-// txt's runs take the colour the rig lights them in, and lose the stroke
+// the bevel's profile in the run's color, painted over the glyphs, which
+// stay text; the glyphs' face is lit as a beveled shape's front is, so
+// txt's runs take the color the rig lights them in, and lose the stroke
 // that thickens a face without a bold. faceClip holds the
 // outlines of the faces the bands rise to under a camera that does not
 // see the text square on, which the glyphs are clipped to. A run of no
-// colour, an invisible run and the glyphs past [maxSolidGlyphs] are left
-// unbevelled, a run painted with a gradient and the glyphs past the cap
+// color, an invisible run and the glyphs past [maxSolidGlyphs] are left
+// unbeveled, a run painted with a gradient and the glyphs past the cap
 // with a warning. nil without a text bevel. What the
 // bands hold is charged to the budget as a shape's bevel is.
 //
@@ -346,7 +346,7 @@ func (b *builder) textSolid(s *Shape, txt *textResult, box typeset.Rect) shape.S
 //     face of a 7-point stem 64A7EB where a flat front of 5B9BD5 prints
 //     6DA6E2.
 //   - govdocs/pptx: the bold Lucida Sans Unicode titles of 216/216690.pptx,
-//     216/216691.pptx and 242/242658.pptx, bevelled, print stems of 0.097
+//     216/216691.pptx and 242/242658.pptx, beveled, print stems of 0.097
 //     to 0.101 em, the font's regular 0.096; its bold text without a bevel
 //     prints with a stroke of 0.029 em or more.
 //   - openxmlsdk/pptx: v2FxTestFiles/presentation/Text_withEffects_100chars
@@ -376,11 +376,8 @@ func (b *builder) textBevel(s *Shape, txt *textResult, box typeset.Rect) (bands 
 		for i, f := range frags {
 			switch f := f.(type) {
 			case *typeset.Group:
-				t := f.Transform
-				if t == (typeset.Matrix{}) {
-					t = typeset.Identity
-				}
-				walk(f.Content, then(t, m))
+				t := f.Transform.OrIdentity()
+				walk(f.Content, t.Then(m))
 			case *typeset.Text:
 				// A run painted with a gradient is invisible text followed by
 				// the shading that fills its outlines ([css.OfficeTextPaint]).
@@ -395,7 +392,7 @@ func (b *builder) textBevel(s *Shape, txt *textResult, box typeset.Rect) (bands 
 					continue
 				}
 				for g := range f.Glyphs {
-					ops := mapOps(b.outlines.Glyph(nil, f, g), m)
+					ops := typeset.MapOps(b.outlines.Glyph(nil, f, g), m)
 					if len(ops) == 0 {
 						continue
 					}

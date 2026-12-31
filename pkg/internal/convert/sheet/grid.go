@@ -4,15 +4,10 @@ import (
 	"context"
 	"fmt"
 	"iter"
-	"maps"
 	"math"
-	"slices"
 	"sort"
-	"strconv"
-	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
@@ -66,17 +61,19 @@ type grid struct {
 	// the column headings a sheet that prints them gives them, in sheet
 	// points ([builder.excelHeadings]).
 	headW, headH float64
-	// merges maps the top-left cell of each merge to it; covered marks
-	// every other cell of a merge, and merged finds the merges of a row,
-	// as their places in mergeRanges.
+	// merges maps the top-left cell of each merge to it, and mergeRanges
+	// lists them in the order of the file; covers finds the merge that
+	// covers any other cell, and merged those of a row, as their places in
+	// mergeRanges.
 	merges      map[[2]int]Range
-	covered     map[[2]int][2]int
-	merged      rowIndex
 	mergeRanges []Range
-	// hidden are the runs of hidden columns, each its first and last, rising.
-	hidden [][2]int
-	// largeMerges counts the merges past maxMergeCells, each drawn as its
-	// top-left cell.
+	covers      mergeIndex
+	merged      rowIndex
+	// hidden and hiddenRows are the runs of hidden columns and rows, each its
+	// first and last, rising.
+	hidden, hiddenRows [][2]int
+	// largeMerges counts the merges past maxMergeCells, each cut to the
+	// cells the sheet shows ([grid.indexMerges]).
 	largeMerges int
 	// rowEnd and colEnd bound the rows and columns: maxRows and maxColumns,
 	// or endlessSize.
@@ -122,12 +119,12 @@ func newGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 }
 
 // newPlainGrid indexes the sheet sh of doc without its conditional
-// formats, as the formula evaluator reads it. The cells its merges cover
-// are charged to the budget ctx carries.
+// formats, as the formula evaluator reads it. Its merges are charged to the
+// budget ctx carries.
 func newPlainGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 	g := &grid{
 		ctx: ctx, sh: sh, doc: doc, defW: sh.DefaultColumnWidth, defH: sh.DefaultRowHeight,
-		rows: map[int]*Row{}, heights: map[int]float64{}, drops: map[int]float64{}, overflows: map[[2]int]int{}, merges: map[[2]int]Range{}, covered: map[[2]int][2]int{},
+		rows: map[int]*Row{}, heights: map[int]float64{}, drops: map[int]float64{}, overflows: map[[2]int]int{}, merges: map[[2]int]Range{},
 		headW: headingWidth, headH: headingHeight, rowEnd: maxRows, colEnd: maxColumns,
 	}
 	if doc.Endless {
@@ -140,15 +137,12 @@ func newPlainGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 		g.defH = defaultRowHeight
 	}
 	for _, c := range sh.Columns {
-		if !c.Hidden {
-			continue
+		if c.Hidden {
+			g.hidden = joinRun(g.hidden, c.First, c.Last)
 		}
-		if n := len(g.hidden); n > 0 && g.hidden[n-1][1]+1 == c.First {
-			g.hidden[n-1][1] = c.Last
-			continue
-		}
-		g.hidden = append(g.hidden, [2]int{c.First, c.Last})
 	}
+	// next is the row after the last one listed.
+	next := 0
 	for i := range sh.Rows {
 		r := &sh.Rows[i]
 		if r.Index < 0 || r.Index >= g.rowEnd {
@@ -161,62 +155,103 @@ func newPlainGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 		if len(r.Cells) > 0 {
 			g.rowOrder = append(g.rowOrder, r.Index)
 		}
+		if sh.UnlistedRowsHidden && next < r.Index {
+			g.hiddenRows = joinRun(g.hiddenRows, next, r.Index-1)
+		}
+		if next = r.Index + 1; r.Hidden {
+			g.hiddenRows = joinRun(g.hiddenRows, r.Index, r.Index)
+		}
+	}
+	if sh.UnlistedRowsHidden && next < g.rowEnd {
+		g.hiddenRows = joinRun(g.hiddenRows, next, g.rowEnd-1)
 	}
 	sort.Ints(g.rowOrder)
-	mem := limits.BudgetFrom(ctx)
-	for _, m := range sh.Merges {
-		m = clampRange(m)
-		if m.LastRow < m.FirstRow || m.LastColumn < m.FirstColumn || (m.LastRow == m.FirstRow && m.LastColumn == m.FirstColumn) {
-			continue
-		}
-		if _, ok := g.covered[[2]int{m.FirstRow, m.FirstColumn}]; ok {
-			continue
-		}
-		// Anti-DoS guard, not spec-mandated: a merge marks at most
-		// maxMergeCells cells covered; a larger one keeps its top-left
-		// cell and draws as a single cell, which the sheet's plan
-		// reports.
-		if mergeTooLarge(m) {
-			g.largeMerges++
-			continue
-		}
-		g.merges[[2]int{m.FirstRow, m.FirstColumn}] = m
-		before := len(g.covered)
-		for r := m.FirstRow; r <= m.LastRow; r++ {
-			for c := m.FirstColumn; c <= m.LastColumn; c++ {
-				if r != m.FirstRow || c != m.FirstColumn {
-					g.covered[[2]int{r, c}] = [2]int{m.FirstRow, m.FirstColumn}
-				}
-			}
-		}
-		// The cells a merge newly covers: one that repeats another covers
-		// none.
-		if !mem.Take(int64(len(g.covered)-before), coveredCellCost, "merged cells") {
-			// The refusal stops the conversion.
-			break
-		}
-	}
-	g.mergeRanges = slices.Collect(maps.Values(g.merges))
-	g.merged = newRowIndex(len(g.mergeRanges), func(i int) Range { return g.mergeRanges[i] })
+	g.indexMerges(ctx)
 	return g
 }
 
-// maxMergeCells caps the cells one merge covers. Anti-DoS guard, not
-// spec-mandated: a merged title spans a few hundred cells at most.
-const maxMergeCells = 1 << 16
+// joinRun adds the rows or columns from first to last to runs, which they
+// follow, as part of the last run when they touch it.
+func joinRun(runs [][2]int, first, last int) [][2]int {
+	if n := len(runs); n > 0 && runs[n-1][1]+1 == first {
+		runs[n-1][1] = last
+		return runs
+	}
+	return append(runs, [2]int{first, last})
+}
 
-// coveredCellCost is what one cell a merge covers costs the conversion's
-// budget: its entry in the grid's index of covered cells. Each merge
-// covers at most maxMergeCells cells, but a sheet may hold any number of
-// merges, so a sheet of thousands of merged bands over every column would
-// otherwise index billions of cells from a few kilobytes of XML.
-//
-// # Corpus evidence
-//
-//   - probe, xlsx: a map of covered cells holds 53 to 82 bytes an entry
-//     from 1,000 to 3 million entries, with the slack of its table's
-//     growth.
-const coveredCellCost = 96
+// nextShown returns the first row or column after i that none of runs hides, i
+// + 1 when they hide all those before end.
+func nextShown(runs [][2]int, i, end int) int {
+	at := sort.Search(len(runs), func(k int) bool { return runs[k][1] > i })
+	if at < len(runs) && runs[at][0] <= i+1 && runs[at][1]+1 < end {
+		return runs[at][1] + 1
+	}
+	return i + 1
+}
+
+// nextRow returns the first row after r that prints.
+func (g *grid) nextRow(r int) int { return nextShown(g.hiddenRows, r, g.rowEnd) }
+
+// nextCol returns the first column after c that prints.
+func (g *grid) nextCol(c int) int { return nextShown(g.hidden, c, g.colEnd) }
+
+// indexMerges finds the merges of the sheet, those of one cell left out. One
+// of more than maxMergeCells cells is cut to the last row and the last column
+// that show something, so that it does not make the sheet print rows and
+// columns that hold nothing: the sheet's plan reports it.
+func (g *grid) indexMerges(ctx context.Context) {
+	var ms []Range
+	shown := [2]int{-1, -1}
+	for _, m := range g.sh.Merges {
+		m = clampRange(m)
+		if m.LastRow < m.FirstRow || m.LastColumn < m.FirstColumn {
+			continue
+		}
+		if mergeTooLarge(m) {
+			if g.largeMerges++; g.largeMerges == 1 {
+				shown = g.lastShown()
+			}
+			m.LastRow = min(m.LastRow, max(shown[0], m.FirstRow))
+			m.LastColumn = min(m.LastColumn, max(shown[1], m.FirstColumn))
+		}
+		if m.LastRow > m.FirstRow || m.LastColumn > m.FirstColumn {
+			ms = append(ms, m)
+		}
+	}
+	g.covers = newMergeIndex(ctx, ms)
+	for _, m := range g.covers.all {
+		g.merges[[2]int{m.FirstRow, m.FirstColumn}] = m
+	}
+	for _, m := range g.covers.all {
+		// A merge gives way to a later one of the same first cell.
+		if first := [2]int{m.FirstRow, m.FirstColumn}; g.merges[first] == m {
+			g.mergeRanges = append(g.mergeRanges, m)
+		}
+	}
+	g.merged = newRowIndex(len(g.mergeRanges), func(i int) Range { return g.mergeRanges[i] })
+}
+
+// lastShown returns the last row and the last column of the cells that hold a
+// value or a visible style, -1 for none.
+func (g *grid) lastShown() [2]int {
+	last := [2]int{-1, -1}
+	for _, ri := range g.rowOrder {
+		cells := g.rows[ri].Cells
+		for i := len(cells) - 1; i >= 0; i-- {
+			if c := &cells[i]; c.Column < g.colEnd && (hasContent(c) || c.EmptyText || visible(c.Style)) {
+				last = [2]int{ri, max(last[1], c.Column)}
+				break
+			}
+		}
+	}
+	return last
+}
+
+// maxMergeCells is the most cells of a merge that a sheet prints whether they
+// show something or not. Anti-DoS guard, not spec-mandated: a merge over a
+// whole column would otherwise print the million rows of the sheet.
+const maxMergeCells = 1 << 16
 
 // mergeTooLarge reports a merge of more than maxMergeCells cells, m
 // holding at least one column. It compares the merge's rows with the rows
@@ -648,7 +683,7 @@ func (g *grid) usedRange(ctx context.Context, single bool) (Range, bool) {
 	// (ScPrintFunc::AdjustPrintArea, ScDocument::ExtendMerge), its first
 	// row and column being 0.
 	lastRow, lastColumn := u.LastRow, u.LastColumn
-	for _, m := range g.merges {
+	for _, m := range g.mergeRanges {
 		if excel || hasContent(g.cell(m.FirstRow, m.FirstColumn)) || m.FirstRow <= lastRow && m.FirstColumn <= lastColumn {
 			add(m.LastRow, m.LastColumn)
 		}
@@ -711,16 +746,26 @@ const columnsStop = 30
 //   - libreoffice/ods: sc/tdf133327.ods, rows filled across 261 columns without a
 //     value, prints column A alone.
 func (g *grid) attrColumns(dataLast, attrLast int) int {
-	keys := map[*Style]string{}
-	key := func(st *Style) string {
-		k, ok := keys[st]
+	// A visible format is known by the number of its key.
+	numbers, formats := map[string]int{}, map[*Style]int{}
+	format := func(st *Style) int {
+		n, ok := formats[st]
 		if !ok {
-			k = fmt.Sprint(st.Fill.Color, st.Border, st.Diagonal, st.DiagonalUp, st.DiagonalDown)
-			keys[st] = k
+			k := fmt.Sprint(st.Fill.Color, st.Border, st.Diagonal, st.DiagonalUp, st.DiagonalDown)
+			if n, ok = numbers[k]; !ok {
+				n = len(numbers)
+				numbers[k] = n
+			}
+			formats[st] = n
 		}
-		return k
+		return n
 	}
-	sig := make([]strings.Builder, attrLast-dataLast)
+	// A column is known by the number of the list of its formatted rows, 0
+	// for none: a list is the one before its last row, that row and its
+	// format, so that columns formatted alike share theirs.
+	type list struct{ before, row, format int }
+	lists := map[list]int{}
+	columns := make([]int, attrLast-dataLast)
 	for _, ri := range g.rowOrder {
 		row := g.rows[ri]
 		for i := range row.Cells {
@@ -728,14 +773,17 @@ func (g *grid) attrColumns(dataLast, attrLast int) int {
 			if c.Column <= dataLast || c.Column > attrLast || hasContent(c) || !visible(c.Style) {
 				continue
 			}
-			b := &sig[c.Column-dataLast-1]
-			b.WriteString(strconv.Itoa(ri))
-			b.WriteByte(':')
-			b.WriteString(key(c.Style))
-			b.WriteByte(';')
+			at := &columns[c.Column-dataLast-1]
+			k := list{*at, ri, format(c.Style)}
+			n, ok := lists[k]
+			if !ok {
+				n = len(lists) + 1
+				lists[k] = n
+			}
+			*at = n
 		}
 	}
-	at := func(c int) string { return sig[c-dataLast-1].String() }
+	at := func(c int) int { return columns[c-dataLast-1] }
 	for start := dataLast + 1; start < attrLast; {
 		end := start
 		for end < attrLast && at(start) == at(end+1) {
@@ -743,7 +791,7 @@ func (g *grid) attrColumns(dataLast, attrLast int) int {
 		}
 		if end+1-start >= columnsStop {
 			last := start - 1
-			for last > dataLast && at(last) == "" {
+			for last > dataLast && at(last) == 0 {
 				last--
 			}
 			return max(last, 0)

@@ -172,7 +172,7 @@ func TestScene_ProjectRefusesTheViewpoint(t *testing.T) {
 	t.Parallel()
 	box := typeset.Rect{Width: 400, Height: 400}
 	near := Scene{Camera: "perspectiveLeft", FOV: 179, HasFOV: true, Depth: 200, Side: typeset.Color{A: 1}}
-	front := []typeset.Fragment{&typeset.Path{Ops: RectOps(box), Fill: &typeset.Fill{Color: typeset.Black}}}
+	front := []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(box), Fill: &typeset.Fill{Color: typeset.Black}}}
 	if _, err := near.Project(front, box, 0, false, false, nil); !errors.Is(err, ErrNearViewpoint) {
 		t.Errorf("error %v, want ErrNearViewpoint", err)
 	}
@@ -187,6 +187,14 @@ func TestScene_ProjectRefusesTheViewpoint(t *testing.T) {
 	if !errors.Is(err, ErrProjectionCapped) || len(out) != 1 || len(out[0].(*typeset.Path).Ops) != MaxProjectedOps {
 		t.Errorf("error %v, want ErrProjectionCapped with %d operations", err, MaxProjectedOps)
 	}
+	// So does the outline of a line of too many dashes.
+	line := &typeset.Path{
+		Ops:    []typeset.PathOp{{Kind: typeset.MoveTo}, {Kind: typeset.LineTo, P: [3]typeset.Point{{X: 400}}}},
+		Stroke: &typeset.Stroke{Color: typeset.Black, Width: 1, Dash: []float64{1e-5}},
+	}
+	if _, err := (&Scene{Camera: "perspectiveFront"}).Project([]typeset.Fragment{line}, box, 0, false, false, nil); !errors.Is(err, ErrProjectionCapped) {
+		t.Errorf("a line of 20 million dashes: error %v, want ErrProjectionCapped", err)
+	}
 }
 
 // TestScene_ProjectKeepsDeepGroups projects what lies under a hundred groups.
@@ -194,7 +202,7 @@ func TestScene_ProjectKeepsDeepGroups(t *testing.T) {
 	t.Parallel()
 	box := typeset.Rect{Width: 100, Height: 50}
 	s := &Scene{Camera: "perspectiveRelaxed"}
-	frags := []typeset.Fragment{&typeset.Path{Ops: RectOps(box), Fill: &typeset.Fill{Color: typeset.Black}}}
+	frags := []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(box), Fill: &typeset.Fill{Color: typeset.Black}}}
 	for range 100 {
 		frags = []typeset.Fragment{&typeset.Group{Content: frags}}
 	}

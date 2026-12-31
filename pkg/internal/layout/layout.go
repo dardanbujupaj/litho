@@ -64,7 +64,8 @@ func layout(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) (*
 	var rb *box
 	var seeds []wrapSeed
 	defer func() { e.release() }()
-	for pass := 0; ; pass++ {
+	var passes wrapPasses
+	for {
 		// A pass keeps nothing of the one before it but the wraps it
 		// found: its boxes are dropped, and their charge given back,
 		// before the next pass builds its own.
@@ -76,11 +77,11 @@ func layout(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) (*
 			return nil, err
 		}
 		found := e.bandWraps(rb, e.collectWordWraps(rb, e.collectWraps(rb, nil)))
-		limit := maxWrapPasses
-		if hasWordSeed(found) {
-			limit += maxWordPasses
+		if sameWraps(found, seeds) {
+			break
 		}
-		if sameWraps(found, seeds) || pass+1 >= limit {
+		if refused := passes.refuses(found, e.ticks); refused != "" {
+			e.warnOnce(warn.LimitReached, warn.Approximated, refused, rb.y)
 			break
 		}
 		seeds = found
@@ -285,15 +286,7 @@ func (e *engine) positionedPages(rb *box, clipped bool) int {
 func pathSpan(ops []typeset.PathOp) (float64, float64, bool) {
 	lo, hi := math.Inf(1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-			n = 0
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, q := range op.P[:n] {
+		for _, q := range op.P[:op.Kind.Points()] {
 			lo, hi = min(lo, q.Y), max(hi, q.Y)
 		}
 	}
@@ -329,7 +322,7 @@ func (e *engine) assemble(d *ditem, canvas, rb *box, used map[*typeset.StructEle
 		pb := e.assembledBox(k, fitH)
 		pg := &typeset.Page{Width: pb.Width + 2*pb.Bleed, Height: pb.Height + 2*pb.Bleed, Fitted: e.opts.FittedLimit > 0}
 		if c, ok := colorOf(e.opts.PageColor); ok {
-			pg.Content = append(pg.Content, &typeset.Path{Ops: rectOps(typeset.Rect{Width: pg.Width, Height: pg.Height}), Fill: &typeset.Fill{Color: c}})
+			pg.Content = append(pg.Content, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: pg.Width, Height: pg.Height}), Fill: &typeset.Fill{Color: c}})
 		}
 		e.paintPageBackground(pg, pb)
 		e.paintMarks(pg, pb)
@@ -400,15 +393,15 @@ func (e *engine) assemble(d *ditem, canvas, rb *box, used map[*typeset.StructEle
 				clip = typeset.Rect{X: -pb.Margin[css.Left], Y: top - pb.Margin[css.Top], Width: pb.Width, Height: pb.Height}
 			}
 			pg.Content = append(pg.Content, &typeset.Group{
-				Transform: typeset.Matrix{A: 1, D: 1, E: pb.Margin[css.Left], F: pb.Margin[css.Top] - top + shift + aligned},
-				Clip:      &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}},
+				Transform: typeset.Translate(pb.Margin[css.Left], pb.Margin[css.Top]-top+shift+aligned),
+				Clip:      &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{}},
 				Opacity:   1,
 				Content:   frags[i:j],
 			})
 			i = j
 		}
 		if rootGroup(rb) {
-			flow := typeset.Matrix{A: 1, D: 1, E: pb.Margin[css.Left], F: pb.Margin[css.Top] - top + shift + aligned}
+			flow := typeset.Translate(pb.Margin[css.Left], pb.Margin[css.Top]-top+shift+aligned)
 			content := append(slices.Clone(pg.Content[sheet:canvasEnd]), pg.Content[flowStart:]...)
 			rest := slices.Clone(pg.Content[canvasEnd:flowStart])
 			pg.Content = append(append(pg.Content[:sheet], e.rootGroupOf(rb, content, flow, k)), rest...)
@@ -556,44 +549,10 @@ func (e *engine) clipPerPage(ops []typeset.PathOp) map[int][]typeset.PathOp {
 func groupOf(it *ditem, content []typeset.Fragment) *typeset.Group {
 	fx := it.effects()
 	g := &typeset.Group{Transform: groupTransform(it), Clip: fx.clip, Opacity: fx.opacity, Blend: fx.blend, Content: content}
-	if fx.isolate || fx.mask != nil || (fx.opacity < 1 || fx.blend != typeset.BlendNormal) && !oneObject(content) {
+	if fx.isolate || fx.mask != nil || (fx.opacity < 1 || fx.blend != typeset.BlendNormal) && !typeset.OneObject(content) {
 		g.Transparency = &typeset.TransparencyGroup{Isolated: true, Mask: fx.mask}
 	}
 	return g
-}
-
-// oneObject reports content that paints one object: a path that fills or
-// strokes, or an image, alone or in groups that move or clip it and
-// composite it plainly. Constant alpha applied to it equals that alpha
-// applied to a group of it. A path filled and stroked paints its stroke
-// over its fill, and the glyphs of a text run can overlap: viewers
-// composite each on its own.
-//
-// # Corpus evidence
-//
-//   - probe, html: poppler shows the overlap of the fill and the stroke of
-//     one B operator at alpha 0.5 as (127, 63, 191), blue over red over
-//     white, and two overlapping glyphs of one text object at alpha 0.5
-//     as (63, 63, 255): neither as one object.
-func oneObject(content []typeset.Fragment) bool {
-	// TODO: one copy with oneObject in pkg/internal/svg/render.go; typeset could hold it.
-	for len(content) == 1 {
-		g, ok := content[0].(*typeset.Group)
-		if !ok {
-			switch v := content[0].(type) {
-			case *typeset.Path:
-				return v.Fill == nil || v.Stroke == nil
-			case *typeset.Image:
-				return true
-			}
-			return false
-		}
-		if g.Transparency != nil || g.Blend != typeset.BlendNormal {
-			return false
-		}
-		content = g.Content
-	}
-	return false
 }
 
 // groupTransform returns the transform of the group it: none for a fixed
@@ -671,17 +630,7 @@ func (e *engine) flatten(it *ditem, depth int, artifact bool) []typeset.Fragment
 		}
 		f := e.fitLeaf(k.frag, depth)
 		if artifact {
-			f = cloneFragment(f)
-			switch v := f.(type) {
-			case *typeset.Text:
-				v.Parent = nil
-			case *typeset.Image:
-				v.Parent = nil
-			case *typeset.Path:
-				v.Parent = nil
-			case *typeset.Group:
-				v.Content = adopt(v.Content, nil, 0)
-			}
+			f = artifactCopy(f)
 		}
 		out = append(out, f)
 	}
@@ -768,7 +717,7 @@ func (e *engine) paintCanvas(pg *typeset.Page, canvas, rb *box, pb PageBox, k in
 	if canvas == nil {
 		return
 	}
-	w, h := areaOf(pb)
+	w, h := pb.Area()
 	whole := typeset.Rect{X: pb.Margin[css.Left], Y: pb.Margin[css.Top], Width: w, Height: h}
 	upright := func(r typeset.Rect) typeset.Rect { return r }
 	cx, cy := whole.X+float64(whole.Width/2), whole.Y+float64(whole.Height/2)
@@ -825,7 +774,7 @@ func (e *engine) paintPageLayers(pg *typeset.Page, st *css.Style, whole typeset.
 	modes := layerBlends(st)
 	var out []typeset.Fragment
 	if c, ok := colorOf(st.BackgroundColor); ok {
-		out = append(out, &typeset.Path{Ops: rectOps(whole), Fill: &typeset.Fill{Color: c}})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(whole), Fill: &typeset.Fill{Color: c}})
 	}
 	for i := st.BackgroundLayerCount() - 1; i >= 0; i-- {
 		l := st.BackgroundLayer(i)
@@ -850,7 +799,7 @@ func (e *engine) paintPageLayers(pg *typeset.Page, st *css.Style, whole typeset.
 // background layer l over the rectangle whole, positioned in area and
 // composited under blend; nil when it paints nothing.
 func (e *engine) pageLayer(l *css.BackgroundLayer, area, whole typeset.Rect, blend typeset.BlendMode) *typeset.Group {
-	g := &typeset.Group{Transform: typeset.Identity, Opacity: 1, Blend: blend, Clip: &typeset.Path{Ops: rectOps(whole), Fill: &typeset.Fill{}}}
+	g := &typeset.Group{Transform: typeset.Identity, Opacity: 1, Blend: blend, Clip: &typeset.Path{Ops: typeset.RectOps(whole), Fill: &typeset.Fill{}}}
 	switch {
 	case l.Gradient != nil:
 		for _, pa := range e.gradientTiles(l, area, whole, -1) {
@@ -870,7 +819,7 @@ func (e *engine) pageLayer(l *css.BackgroundLayer, area, whole typeset.Rect, ble
 	if len(g.Content) == 0 {
 		return nil
 	}
-	if blend != typeset.BlendNormal && !oneObject(g.Content) {
+	if blend != typeset.BlendNormal && !typeset.OneObject(g.Content) {
 		g.Transparency = &typeset.TransparencyGroup{Isolated: true}
 	}
 	return g
@@ -894,7 +843,7 @@ func (e *engine) paintPageBackground(pg *typeset.Page, pb PageBox) {
 		return
 	}
 	whole := typeset.Rect{Width: pg.Width, Height: pg.Height}
-	w, h := areaOf(pb)
+	w, h := pb.Area()
 	area := typeset.Rect{X: pb.Bleed + pb.Margin[css.Left], Y: pb.Bleed + pb.Margin[css.Top], Width: w, Height: h}
 	if in := pb.BackgroundInset; in != nil {
 		area = typeset.Rect{X: pb.Bleed + in[css.Left], Y: pb.Bleed + in[css.Top], Width: pb.Width - in[css.Left] - in[css.Right], Height: pb.Height - in[css.Top] - in[css.Bottom]}
@@ -1106,7 +1055,7 @@ func dropPrunedDests(root *typeset.StructElem, res *Result) {
 // holds for them (chain.go), its flow turned onto the paper when turn is
 // vertical (turn.go), and returns the engine and the root box.
 func layoutFlow(ctx context.Context, root *Node, fonts *text.Fonts, opts Options, first PageBox, seeds []wrapSeed, chains map[*Node]*chainLink, turn css.WritingMode) (*engine, *box, error) {
-	areaW, areaH := areaOf(first)
+	areaW, areaH := first.Area()
 	e := newEngine(ctx, fonts, opts, areaW, areaH)
 	// A pass that fails gives back what its engine charged: the caller
 	// keeps no engine to release.
@@ -1145,7 +1094,7 @@ func layoutFlow(ctx context.Context, root *Node, fonts *text.Fonts, opts Options
 			if err := checkPage(first, e.opts.FittedLimit); err != nil {
 				return fail(err)
 			}
-			e.pageW, e.pageH = areaOf(first)
+			e.pageW, e.pageH = first.Area()
 			e.geom = geometry{}
 			e.geom.init(e, first)
 		}

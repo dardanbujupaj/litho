@@ -103,7 +103,7 @@ func TestStreamDrawsTheOutline(t *testing.T) {
 			for mName, m := range matrices {
 				t.Run(fmt.Sprintf("%s/%d/%s", name, i, mName), func(t *testing.T) {
 					t.Parallel()
-					outline, err := Outline(p, s, m, 0)
+					outline, err := Outline(nil, p, s, m, 0)
 					if err != nil {
 						t.Fatal(err)
 					}

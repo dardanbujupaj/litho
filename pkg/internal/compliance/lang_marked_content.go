@@ -124,11 +124,7 @@ func (w *contentLangWalk) annotations(ctx context.Context, page, pageRes ast.Pdf
 			continue
 		}
 		for _, key := range []ast.PdfName{"N", "R", "D"} {
-			states := appearanceStreamObjects(ctx, w.doc, apDict[key])
-			if len(states) > maxAppearanceStateFonts {
-				states = states[:maxAppearanceStateFonts]
-			}
-			for _, apObj := range states {
+			for _, apObj := range appearanceStreamObjects(ctx, w.doc, apDict[key]) {
 				w.form(ctx, apObj, pageRes, pageNum, " in annotation appearance", 0, true)
 			}
 		}
@@ -214,16 +210,15 @@ func (w *contentLangWalk) form(ctx context.Context, obj ast.PdfObject, parentRes
 	}
 	// veraPDF reads no operator from a form it cannot decode
 	// ([decodeContentStream]).
-	data, reads := decodeContentStream(ctx, w.doc, stream)
+	reading, reads, err := readContentStream(ctx, w.doc, obj, stream)
 	if !reads {
 		return
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		w.doc.Logger.Debug("compliance: marked-content /Lang: cannot parse form content", "page", pageNum, "error", err)
 		return
 	}
 	// Best-effort: a form with no readable /Resources names through its parent.
 	own, _ := document.ResolveDict(ctx, w.doc, stream.Dict["Resources"])
-	w.walk(ctx, ops, appearanceResources(ctx, w.doc, own, parentRes), pageNum, where, depth)
+	w.walk(ctx, reading.ops, appearanceResources(ctx, w.doc, own, parentRes), pageNum, where, depth)
 }

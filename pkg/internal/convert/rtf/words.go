@@ -97,6 +97,7 @@ func (r *reader) word(t rtf.Token) {
 		if r.listWord(w, v) {
 			return
 		}
+		r.stateWord(w, v, on)
 	case inPicture:
 		r.pictureWord(w, v)
 		return
@@ -310,8 +311,12 @@ func (r *reader) flowWord(w string, v int) bool {
 		r.simpleField("PAGE", "1")
 	case "sectnum":
 		r.simpleField("SECTION", "1")
-	case "chdate", "chdpl", "chdpa":
+	case "chdate":
 		r.simpleField("DATE", "")
+	case "chdpl":
+		r.simpleField(`DATE \@ "dddd, MMMM d, yyyy"`, "")
+	case "chdpa":
+		r.simpleField(`DATE \@ "ddd, MMM d, yyyy"`, "")
 	case "chtime":
 		r.simpleField("TIME", "")
 	case "chftn":
@@ -327,6 +332,9 @@ func (r *reader) flowWord(w string, v int) bool {
 		}
 	case "ftnalt":
 		r.story.endnote = true
+		if r.story.kind == noteStory {
+			r.story.part = "word/endnotes.xml"
+		}
 	case "chftnsep", "chftnsepc", "chatn":
 	default:
 		return false
@@ -428,8 +436,10 @@ func (r *reader) charWord(w string, v int, on bool) bool {
 	case "expndtw":
 		c.spacing = clamp16(v)
 	case "expnd":
-		if c.spacing == 0 {
-			c.spacing = clamp16(5 * int(clamp16(v))) // quarters of a point
+		// In quarters of a point. An \expndtw within the same quarter states
+		// it finer, and stays.
+		if q := clamp16(v); c.spacing/5 != q {
+			c.spacing = clamp16(5 * int(q))
 		}
 	case "charscalex":
 		c.scale = clamp16(max(1, min(v, 600)))
@@ -548,7 +558,7 @@ func (r *reader) paraWord(w string, v int, on bool) bool {
 	case "ls":
 		p.list = n
 	case "ilvl":
-		p.level = int8(max(0, min(v, 8))) //nolint:gosec // clamped on the line
+		p.level = int8(max(0, min(v, maxListLevels-1))) //nolint:gosec // clamped on the line
 	case "tx", "tb":
 		r.addTab(p, n, w == "tb")
 	case "aspalpha":

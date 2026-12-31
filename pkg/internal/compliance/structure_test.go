@@ -505,7 +505,7 @@ func TestRoleMapChains_StandardType(t *testing.T) {
 		{"PDF/A-2a", "P", "P", true},           // nothing maps it
 		{"PDF/A-2a", "Nope", "", false},        // a private type nothing maps
 	} {
-		got, ok := newRoleMapChains(mapping, tc.profile).standardType(tc.name)
+		got, ok := newRoleMapChains(mapping, tc.profile).standardType(t.Context(), tc.name)
 		if got != tc.want || ok != tc.ok {
 			t.Errorf("%s: standardType(%s) = %s, %v, want %s, %v",
 				tc.profile, tc.name, got, ok, tc.want, tc.ok)
@@ -697,10 +697,10 @@ func TestRoleMapChains_AnswersEachNameOnce(t *testing.T) {
 			chains := newRoleMapChains(mapping, profile)
 			for _, i := range rng.Perm(len(names)) {
 				n := names[i]
-				if got, want := chains.leadsToCycle(n), legacyRoleMapCycle(mapping, n); got != want {
+				if got, want := chains.leadsToCycle(t.Context(), n), legacyRoleMapCycle(mapping, n); got != want {
 					t.Fatalf("round %d %v: leadsToCycle(%s) = %v, want %v", round, mapping, n, got, want)
 				}
-				got, ok := chains.standardType(n)
+				got, ok := chains.standardType(t.Context(), n)
 				want, wantOK := walkStandardType(mapping, n, profile)
 				if got != want || ok != wantOK {
 					t.Fatalf("round %d %s %v: standardType(%s) = %s, %v, want %s, %v", round, profile, mapping, n, got, ok, want, wantOK)
@@ -716,10 +716,10 @@ func TestRoleMapChains_AnswersEachNameOnce(t *testing.T) {
 	chains := newRoleMapChains(mapping, "PDF/A-2a")
 	for i := range n {
 		name := ast.PdfName(fmt.Sprint("R", i))
-		if !chains.leadsToCycle(name) {
+		if !chains.leadsToCycle(t.Context(), name) {
 			t.Fatalf("%s leads to no cycle", name)
 		}
-		if _, ok := chains.standardType(name); ok {
+		if _, ok := chains.standardType(t.Context(), name); ok {
 			t.Fatalf("%s has a standard type", name)
 		}
 	}
@@ -767,7 +767,7 @@ func TestNamespaceRoleMapping_WalksTheLegacyMapOnce(t *testing.T) {
 	}
 	chains := newRoleMapChains(LoadRoleMap(ctx, doc, root), string(models.PDFUA2))
 	var results []Violation
-	walkNSCheck(ctx, doc, root, defaultStandardNamespaceURI, nsRoleMaps, chains, &results, make(map[int]bool), 0)
+	walkNSCheck(ctx, doc, root, defaultStandardNamespaceURI, nsRoleMaps, chains, &results)
 	if hasRule(results, Rule_14289_2_8_2_4_t01) {
 		t.Errorf("8.2.4 t1 reported for an element whose namespaces loop: %v", results[0])
 	}

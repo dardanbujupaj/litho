@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // defaultMarkerWidth is the width of a line end whose style names a
@@ -62,7 +63,7 @@ func (b *builder) lineDrawing(c *odf.Element, p odf.Props) lineDrawing {
 	d := lineDrawing{ends: [2]typeset.Point{{X: x1, Y: y1}, {X: x2, Y: y2}}}
 	d.color = typeset.Color{R: 0x34 / 255.0, G: 0x65 / 255.0, B: 0xa4 / 255.0, A: 1}
 	if col, ok := odf.ParseColor(p.Get("svg:stroke-color")); ok {
-		d.color = typeset.Color{R: float64(col.R) / 255, G: float64(col.G) / 255, B: float64(col.B) / 255, A: 1}
+		d.color = typeset.Color(col.CSS())
 	}
 	if w, ok := odf.Length(p.Get("svg:stroke-width")); ok && numeric.PositiveFinite(w) {
 		d.width = w
@@ -99,15 +100,7 @@ func (b *builder) lineDrawing(c *odf.Element, p odf.Props) lineDrawing {
 	}
 	for _, h := range d.heads {
 		for _, op := range h {
-			n := 1
-			switch op.Kind {
-			case typeset.CurveTo:
-				n = 3
-			case typeset.ClosePath:
-				n = 0
-			case typeset.MoveTo, typeset.LineTo:
-			}
-			for _, q := range op.P[:n] {
+			for _, q := range op.P[:op.Kind.Points()] {
 				grow(q)
 			}
 		}
@@ -149,22 +142,53 @@ func (b *builder) lineOf(c *odf.Element, g frameGeom) lineDrawing {
 	return d
 }
 
+// pathOpCost is what one operator of a line end's outline costs, a
+// typeset.PathOp: each line keeps the outline of its ends placed on it, so
+// that a long one costs a document of many lines as many times.
+const pathOpCost = 56
+
+// markerOutline is the outline of a draw:marker, in its viewBox, and whether
+// its path data read whole.
+type markerOutline struct {
+	ops   []typeset.PathOp
+	whole bool
+}
+
+// outlineOf returns the outline of the marker m, read once however many
+// lines it ends; nothing for a nil m or one whose viewBox is empty.
+func (b *builder) outlineOf(m *odf.Marker) ([]typeset.PathOp, bool) {
+	if m == nil || !(m.ViewBox[2] > 0) || !(m.ViewBox[3] > 0) {
+		return nil, false
+	}
+	o, ok := b.markers[m]
+	if !ok {
+		o.ops, o.whole = svg.PathData(m.D)
+		if b.markers == nil {
+			b.markers = map[*odf.Marker]markerOutline{}
+		}
+		b.markers[m] = o
+	}
+	return o.ops, o.whole
+}
+
 // marker returns the outline of the line end named by draw:marker-<end>
 // at the point at, the line leaving the marker in the unit direction out
 // (pointing away from the line), and how far back along the line the
-// stroke stops; ok is false when the end has no marker.
+// stroke stops; ok is false when the end has no marker, or one that draws
+// nothing, which is reported.
 func (b *builder) marker(p odf.Props, end string, at, out typeset.Point) ([]typeset.PathOp, float64, bool) {
 	name := p.Get("draw:marker-" + end)
 	if name == "" {
 		return nil, 0, false
 	}
 	m := b.draws().Markers[name]
-	if m == nil || !(m.ViewBox[2] > 0) || !(m.ViewBox[3] > 0) {
+	ops, whole := b.outlineOf(m)
+	if len(ops) == 0 {
+		b.warn("line-marker", warn.PartMalformed, warn.Omitted, "a line end whose marker the document does not define, or that has no outline, is not drawn")
 		return nil, 0, false
 	}
-	ops, _ := svg.PathData(m.D)
-	if len(ops) == 0 {
-		return nil, 0, false
+	if !whole {
+		b.warn("line-marker", warn.PartMalformed, warn.Approximated, "a line end is drawn up to the first error in its marker's outline")
 	}
 	w, ok := odf.Length(p.Get("draw:marker-" + end + "-width"))
 	if !ok || !numeric.PositiveFinite(w) {
@@ -183,6 +207,9 @@ func (b *builder) marker(p odf.Props, end string, at, out typeset.Point) ([]type
 		across := float64((q.X-m.ViewBox[0])/m.ViewBox[2]-0.5) * w
 		along := shift - float64((q.Y-m.ViewBox[1])/m.ViewBox[3]*h)
 		return typeset.Point{X: at.X + float64(along*out.X) + float64(across*nx), Y: at.Y + float64(along*out.Y) + float64(across*ny)}
+	}
+	if !b.take(len(ops), pathOpCost, "the ends of lines") {
+		return nil, 0, false
 	}
 	placed := make([]typeset.PathOp, len(ops))
 	for i, op := range ops {
@@ -318,7 +345,7 @@ func frameOutline(st *css.Style, k *odf.Element, g frameGeom) bool {
 	if g.props.Get("draw:stroke") == "solid" {
 		bd := css.Border{Width: css.MinBorderStroke, Style: css.Solid, Color: css.Color{R: 0x34 / 255.0, G: 0x65 / 255.0, B: 0xa4 / 255.0, A: 1}}
 		if col, ok := odf.ParseColor(g.props.Get("svg:stroke-color")); ok {
-			bd.Color = cssColor(col)
+			bd.Color = col.CSS()
 		}
 		if w, ok := odf.Length(g.props.Get("svg:stroke-width")); ok && w > bd.Width {
 			bd.Width = w

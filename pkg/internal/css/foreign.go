@@ -1,12 +1,7 @@
 package css
 
-import (
-	"golang.org/x/net/html"
-)
-
-// This file exposes the colour parser and the selector engine to the
-// converters of foreign content, SVG, whose properties the cascade does
-// not compute.
+// This file exposes the parsers of values to the converters of foreign
+// content, SVG, whose properties the cascade does not compute.
 
 // ParseColor parses a CSS <color> value (CSS Color 4, 4.1 and CSS Color 5,
 // 2): a named or system colour, transparent, a hex colour, or a colour
@@ -15,12 +10,11 @@ import (
 // ok false for anything else, surrounding white space allowed. A colour
 // function that refers to currentColor resolves against opaque black.
 func ParseColor(s string) (c Color, current, ok bool) {
-	toks, _ := parseComponentValues(s, nil)
-	toks = significant(toks)
-	if len(toks) != 1 {
+	t, ok := soleValue(s)
+	if !ok {
 		return Color{}, false, false
 	}
-	v, ok := parseColor(toks[0])
+	v, ok := parseColor(t)
 	if !ok {
 		return Color{}, false, false
 	}
@@ -30,58 +24,129 @@ func ParseColor(s string) (c Color, current, ok bool) {
 	return v.resolve(Color{A: 1}, false), false, true
 }
 
-// Selector is a parsed selector list (Selectors 4, 4.1). It is immutable
-// and safe for concurrent use.
-type Selector struct {
-	list []*complexSel
+// ParseNumber parses a CSS <number>, a math function included (CSS Values 4,
+// 5.4 and 10), or a <percentage>, 100% being 1.
+func ParseNumber(s string) (float64, bool) {
+	t, ok := soleValue(s)
+	if !ok {
+		return 0, false
+	}
+	if v, ok := parseNumber(t); ok {
+		return v, true
+	}
+	if l, ok := parseLength(t, allowPct); ok && l.hasPct && !l.hasLen {
+		return l.pct / 100, true
+	}
+	return 0, false
 }
 
-// ParseSelector parses a selector list, the prelude of a style rule. It
-// reports false for an invalid list, or one that uses a construct litho does
-// not match: the rule it heads is then dropped (CSS Syntax 3, 9). A
-// selector that targets a pseudo-element never matches an element.
-func ParseSelector(src string) (*Selector, bool) {
-	toks, ok := parseComponentValues(src, nil)
+// soleValue returns the one component value of s.
+func soleValue(s string) (token, bool) {
+	toks, _ := parseComponentValues(s, nil)
+	return single(significant(toks))
+}
+
+// Length is a parsed <length-percentage>, a math function included (CSS
+// Values 4, 6 and 10). It is immutable.
+type Length struct{ l length }
+
+// ParseLength parses a CSS <length-percentage>.
+func ParseLength(s string) (*Length, bool) {
+	t, ok := soleValue(s)
 	if !ok {
 		return nil, false
 	}
-	list, err := parseSelectorList(trimWS(toks), false)
-	if err != nil {
+	l, ok := parseLength(t, allowPct|allowMixed)
+	if !ok {
 		return nil, false
 	}
-	return &Selector{list: list}, true
+	return &Length{l}, true
 }
 
-// Matcher matches [Selector] values against the elements of one x/net/html
-// tree. It caches what the structural pseudo-classes
-// read, so it must not outlive changes to the tree. It is not safe for
-// concurrent use.
-type Matcher struct {
-	m *matcher
-}
-
-// NewMatcher returns a [Matcher]. lang is the document language :lang()
-// falls back to, "" for none.
-func NewMatcher(lang string) *Matcher {
-	return &Matcher{m: newMatcher(lang, 0, false, nil)}
-}
-
-// Match reports whether the element n matches one of the selectors of s,
-// and the highest specificity among those that match (Selectors 4, 17),
-// packed so that a larger value is more specific.
-func (m *Matcher) Match(s *Selector, n *html.Node) (uint32, bool) {
-	if s == nil || !isElement(n) {
-		return 0, false
-	}
-	best, ok := uint32(0), false
-	for _, c := range s.list {
-		if c.pseudoElement != "" || !m.m.matches(c, n) {
+// ParseLengths parses a list of CSS <length-percentage> values separated by
+// white space or commas, a unitless number standing for that many pixels as
+// an SVG property takes it (SVG 2, 4.2).
+func ParseLengths(s string) ([]*Length, bool) {
+	toks, _ := parseComponentValues(s, nil)
+	var out []*Length
+	for _, t := range toks {
+		if t.typ == tWhitespace || t.typ == tComma {
 			continue
 		}
-		if !ok || c.spec > best {
-			best = c.spec
+		l, ok := parseLength(t, allowPct|allowMixed)
+		if t.typ == tNumber {
+			l, ok = ptLength(t.num*Pt), true
 		}
-		ok = true
+		if !ok {
+			return nil, false
+		}
+		out = append(out, &Length{l})
 	}
-	return best, ok
+	return out, len(out) > 0
+}
+
+// Units is what the units of a [Length] resolve against, in CSS pixels: the
+// font sizes of the element and of the root element, and the viewport.
+type Units struct {
+	FontSize, RootFontSize        float64
+	ViewportWidth, ViewportHeight float64
+}
+
+func (u Units) lenCtx() lenCtx {
+	return lenCtx{fontSize: u.FontSize * Pt, rootFontSize: u.RootFontSize * Pt, width: u.ViewportWidth * Pt, height: u.ViewportHeight * Pt}
+}
+
+// Resolve returns the length in CSS pixels, its percentages of basis pixels.
+func (l *Length) Resolve(u Units, basis float64) float64 {
+	return l.l.resolve(u.lenCtx(), basis*Pt) / Pt
+}
+
+// Percentage reports a length whose value holds a percentage.
+func (l *Length) Percentage() bool { return l.l.hasPct }
+
+// Transform is the value of a property that transforms an element: transform,
+// translate, rotate, scale or transform-origin. It is immutable.
+type Transform struct {
+	id propID
+	v  any
+}
+
+// ParseTransform parses the value of the property named (CSS Transforms 1, 5
+// and 6; CSS Transforms 2, 5).
+func ParseTransform(property, value string) (*Transform, bool) {
+	id, ok := longhandByName[property]
+	if !ok || id != pTransform && id != pTranslate && id != pRotate && id != pScale && id != pTransformOrigin {
+		return nil, false
+	}
+	toks, _ := parseComponentValues(value, nil)
+	v, ok := props[id].parse(significant(toks), &declCtx{quiet: true})
+	if !ok {
+		return nil, false
+	}
+	return &Transform{id: id, v: v}, true
+}
+
+// Functions returns the transform functions of t.
+func (t *Transform) Functions(u Units) []TransformFunc {
+	specs, _ := t.v.([]tfSpec)
+	out := make([]TransformFunc, len(specs))
+	for i, f := range specs {
+		out[i] = f.computed(&styler{lc: u.lenCtx()})
+	}
+	return out
+}
+
+// Origin returns the point a transform-origin names.
+func (t *Transform) Origin(u Units) (x, y Dimension) {
+	p, _ := t.v.([2]length)
+	return p[0].dim(u.lenCtx(), false), p[1].dim(u.lenCtx(), false)
+}
+
+// WideKeyword reports a value that is a CSS-wide keyword (CSS Cascade 5, 7.3).
+func WideKeyword(v string) bool {
+	switch lower(v) {
+	case "inherit", "initial", "unset", "revert", "revert-layer":
+		return true
+	}
+	return false
 }

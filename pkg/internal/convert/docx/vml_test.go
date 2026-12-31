@@ -1,7 +1,10 @@
 package docx
 
 import (
+	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -49,7 +52,7 @@ func TestVML_Shapes(t *testing.T) {
 		t.Errorf("text box at %v, %v wide, display %v, text %q", box.Style.Left, box.Style.Width, box.Style.Display, textOf(box))
 	}
 	oval := paras[1].Children[0]
-	if oval.Style.Position != css.Absolute || !near(oval.Style.Left, 10) || !near(oval.Style.Top, 20) || oval.Style.ZIndex.Level != -1 || paras[1].Style.Position != css.Relative {
+	if oval.Style.Position != css.Absolute || !near(oval.Style.Left, 10) || !near(oval.Style.Top, 20) || oval.Style.ZIndex.Level >= 0 || paras[1].Style.Position != css.Relative {
 		t.Errorf("oval position %v at %v, %v z %v", oval.Style.Position, oval.Style.Left, oval.Style.Top, oval.Style.ZIndex)
 	}
 	if rr := paras[2].Children[0].Style; rr.Float == css.FloatNone || !rr.WordAnchor.Set || !near(css.Pts(rr.WordAnchor.X), 468-30) {
@@ -540,6 +543,79 @@ func TestVMLTextBoxShadow(t *testing.T) {
 	}
 }
 
+// TestVML_AdjustedShape draws a shape that states an adj by the formulas of
+// its shape type, and by its preset where either is missing.
+func TestVML_AdjustedShape(t *testing.T) {
+	t.Parallel()
+	const formulas = `<v:formulas><v:f eqn="val #0"/><v:f eqn="sum 21600 0 @0"/></v:formulas>`
+	for _, tc := range []struct {
+		name, kids, adj string
+		// want is how far right of the chevron's left end its notch reaches.
+		want float64
+	}{
+		{"adjusted", formulas, ` adj="5400"`, 45},
+		{"no adj of its own", formulas, "", 20},
+		{"no formulas", "", ` adj="5400"`, 20},
+	} {
+		body := `<w:p><w:r><w:pict><v:shapetype id="_x0000_t55" coordsize="21600,21600" o:spt="55" adj="16200" path="m@0,l,0@1,10800,,21600@0,21600,21600,10800xe">` + tc.kids +
+			`</v:shapetype><v:shape type="#_x0000_t55" style="width:60pt;height:40pt" stroked="f"` + tc.adj + `/></w:pict></w:r></w:p>`
+		ns := find(build(t, body, nil).root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+		if len(ns) != 1 {
+			t.Fatalf("%s: %d shapes", tc.name, len(ns))
+		}
+		notch := math.Inf(1)
+		for _, op := range ns[0].Picture.Vector(t.Context(), typeset.Rect{Width: 60, Height: 40})[0].(*typeset.Path).Ops {
+			if op.Kind == typeset.LineTo && math.Abs(op.P[0].Y-20) < 1e-6 {
+				notch = min(notch, op.P[0].X)
+			}
+		}
+		if math.Abs(notch-tc.want) > 1e-6 {
+			t.Errorf("%s: a notch of %v, want %v", tc.name, notch, tc.want)
+		}
+	}
+}
+
+// TestVMLGradient_Turned checks that a gradient turns with its turned shape
+// under rotate t alone, that the turns of its groups count, and that the
+// gradient of a flipped shape turns and flips with it.
+func TestVMLGradient_Turned(t *testing.T) {
+	t.Parallel()
+	const box = "width:40pt;height:40pt"
+	shape := func(style, fill string) string {
+		return `<v:rect style="` + box + `;` + style + `" fillcolor="red"><v:fill type="gradient" color2="blue" angle="-135" focus="100%" ` + fill + `/></v:rect>`
+	}
+	group := func(style, kid string) string {
+		return `<v:group style="` + box + `;` + style + `" coordsize="40,40">` + kid + `</v:group>`
+	}
+	const inGroup = "position:absolute;left:0;top:0;width:40;height:40"
+	for _, tc := range []struct {
+		name, shape string
+		// want is the direction from red to blue in the shape's own box.
+		want float64
+	}{
+		{"unturned", shape("", ""), 45},
+		{"turned with its shape", shape("rotation:30", `rotate="t"`), 45},
+		{"upright", shape("rotation:30", ""), 15},
+		{"in a turned group", group("rotation:90", shape(inGroup, "")), -45},
+		{"in a group its shape turns in", group("rotation:90", shape(inGroup+";rotation:30", `rotate="f"`)), -75},
+		{"flipped", shape("rotation:30;flip:x", ""), 45},
+		{"in a flipped group", group("rotation:90;flip:y", shape(inGroup, "")), 45},
+	} {
+		ns := find(build(t, `<w:p><w:r><w:pict>`+tc.shape+`</w:pict></w:r></w:p>`, nil).root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+		if len(ns) != 1 {
+			t.Fatalf("%s: %d shapes", tc.name, len(ns))
+		}
+		sh := ns[0].Picture.Vector(t.Context(), typeset.Rect{Width: 40, Height: 40})[0].(*typeset.Path).Fill.Shading
+		from, to := sh.From, sh.To
+		if sh.Stops[0].Color.B > 0 {
+			from, to = to, from
+		}
+		if got := math.Atan2(to.Y-from.Y, to.X-from.X) * 180 / math.Pi; math.Abs(math.Remainder(got-tc.want, 360)) > 1e-9 {
+			t.Errorf("%s: red to blue along %v degrees of its box, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestVMLPictureFill_Upright stands the frame fill of a turned shape
 // upright when the fill states no rotate, and turns it with the shape
 // under rotate="t".
@@ -661,6 +737,92 @@ func TestVMLWrapDistance(t *testing.T) {
 		}
 		if got := figs[0].Style.WrapGap; got != tc.want {
 			t.Errorf("%s: wrap gap %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestVML_ConnectorAsDrawingML draws each VML connector, turned and flipped
+// every way, as the DrawingML connector of the same bends, flips and, under
+// one flip, opposite turn ([ooxml.VMLStyle.Transform],
+// [ooxml.VMLConnectorAdjust]).
+func TestVML_ConnectorAsDrawingML(t *testing.T) {
+	t.Parallel()
+	drawn := func(shape string) *layout.Node {
+		ns := find(build(t, `<w:p><w:r>`+shape+`</w:r></w:p>`, nil).root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+		if len(ns) != 1 {
+			t.Fatalf("%d shapes in %s", len(ns), shape)
+		}
+		return ns[0]
+	}
+	lines := func(n *layout.Node) (ops []typeset.PathOp) {
+		for _, f := range n.Picture.Vector(t.Context(), typeset.Rect{Width: 36, Height: 20}) {
+			ops = append(ops, f.(*typeset.Path).Ops...)
+		}
+		return ops
+	}
+	same := func(a, b typeset.PathOp) bool {
+		for i := range a.P {
+			if math.Abs(a.P[i].X-b.P[i].X) > 1e-6 || math.Abs(a.P[i].Y-b.P[i].Y) > 1e-6 {
+				return false
+			}
+		}
+		return a.Kind == b.Kind
+	}
+	matrix := func(n *layout.Node) [4]float64 {
+		m := [4]float64{1, 0, 0, 1}
+		for _, f := range n.Style.Transform {
+			a := [4]float64{f.V[0], 0, 0, f.V[1]}
+			if f.Kind == css.TransformRotate {
+				a = [4]float64{math.Cos(f.V[0]), -math.Sin(f.V[0]), math.Sin(f.V[0]), math.Cos(f.V[0])}
+			}
+			m = [4]float64{m[0]*a[0] + m[1]*a[2], m[0]*a[1] + m[1]*a[3], m[2]*a[0] + m[3]*a[2], m[2]*a[1] + m[3]*a[3]}
+		}
+		return m
+	}
+	for spt, tc := range map[int]struct {
+		preset, adj string
+		bends       []string
+	}{
+		32: {"straightConnector1", "", nil},
+		33: {"bentConnector2", "", nil},
+		34: {"bentConnector3", "5400", []string{"25000"}},
+		35: {"bentConnector4", "5400,16200", []string{"25000", "75000"}},
+		36: {"bentConnector5", "5400,8100,27000", []string{"25000", "37500", "125000"}},
+		37: {"curvedConnector2", "", nil},
+		38: {"curvedConnector3", "5400", []string{"25000"}},
+		39: {"curvedConnector4", "5400,16200", []string{"25000", "75000"}},
+		40: {"curvedConnector5", "5400,8100,27000", []string{"25000", "37500", "125000"}},
+	} {
+		var bends strings.Builder
+		for i, v := range tc.bends {
+			fmt.Fprintf(&bends, `<a:gd name="adj%d" fmla="val %s"/>`, i+1, v)
+		}
+		for _, flip := range []string{"", "x", "y", "x y"} {
+			for _, rot := range []int{0, 20, 90, 180, 270} {
+				attrs, turn := "", rot
+				if flip == "x" || flip == "y" {
+					turn = -rot
+				}
+				if strings.Contains(flip, "x") {
+					attrs += ` flipH="1"`
+				}
+				if strings.Contains(flip, "y") {
+					attrs += ` flipV="1"`
+				}
+				vml := drawn(fmt.Sprintf(`<w:pict><v:shape o:spt="%d" style="width:36pt;height:20pt;rotation:%d;flip:%s" filled="f" adj="%s"/></w:pict>`, spt, rot, flip, tc.adj))
+				dml := drawn(fmt.Sprintf(`<w:drawing><wp:inline><wp:extent cx="457200" cy="254000"/><wp:docPr id="1" name="c"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:xfrm rot="%d"%s><a:off x="0" y="0"/><a:ext cx="457200" cy="254000"/></a:xfrm><a:prstGeom prst="%s"><a:avLst>%s</a:avLst></a:prstGeom><a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>`, turn*60000, attrs, tc.preset, bends.String()))
+				got, want := lines(vml), lines(dml)
+				if len(got) == 0 || !slices.EqualFunc(got, want, same) {
+					t.Errorf("%d, flip %q, rotation %d: draws %v, want %v", spt, flip, rot, got, want)
+				}
+				gm, wm := matrix(vml), matrix(dml)
+				for i := range gm {
+					if math.Abs(gm[i]-wm[i]) > 1e-9 {
+						t.Errorf("%d, flip %q, rotation %d: turned by %v, want %v", spt, flip, rot, gm, wm)
+						break
+					}
+				}
+			}
 		}
 	}
 }

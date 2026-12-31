@@ -158,9 +158,9 @@ func StatesEntry(dict ast.PdfDict, key ast.PdfName) bool {
 // [document.Page.InheritedResources]), nil when no node states one.
 //
 // ISO 32000-1, 7.7.3.4 hands a page stating none its nearest ancestor's,
-// whole. [document.Page.Resources] merges the ancestors' key by key instead,
-// which lets a page reach a resource the dictionary it inherits hides, so an
-// edit that writes a page's resources never starts from it. Any value other
+// whole. [document.Page.MergedResources] merges the ancestors' key by key
+// instead, which lets a page reach a resource the dictionary it inherits hides,
+// so an edit that writes a page's resources never starts from it. Any value other
 // than null ends the search, a reference to a missing object included, as
 // veraPDF and compliance read it (see compliance's
 // pageObject.inheritedHolder).
@@ -216,7 +216,8 @@ func PageContents(ctx context.Context, alloc *ObjAllocator, doc *document.Docume
 // [PageContents], whose callers edit the page, does not: an element of a
 // /Contents array that does not resolve or is no stream, and a stream whose
 // data does not decode, draw nothing and are left out, as a viewer leaves
-// them out (reported by the public Reader.SkippedPageContent). A stream that
+// them out (reported by the public Reader.SkippedPageContent). One a limit
+// refuses is sound, and fails the call with the limit's error. A stream that
 // decodes from salvaged data is carried as decoded. Its bytes are the form's
 // data, with no filter: the damaged bytes never reach the output under the
 // filter they fail. A document that refuses salvaged data still fails here.
@@ -289,9 +290,9 @@ func pageContentParts(ctx context.Context, alloc *ObjAllocator, doc *document.Do
 }
 
 // joinContents decodes the streams parts names, each read alloc-first, and
-// joins them with newlines. asViewed leaves out, as a viewer does, a part that
-// does not resolve, is no stream or does not decode (see [PageFormContent]);
-// otherwise such a part fails the call. When bounded, for a page whose /Contents is an
+// joins them with newlines. asViewed leaves out, as a viewer does, a part the
+// file damages: one that does not resolve, is no stream or does not decode (see
+// [PageFormContent]); otherwise such a part fails the call. When bounded, for a page whose /Contents is an
 // array, it fails once the bytes joined pass limit. With size non-nil it
 // keeps no byte: it decodes one stream at a time and sets *size to the
 // length the join would have.
@@ -305,7 +306,7 @@ func joinContents(ctx context.Context, alloc *ObjAllocator, doc *document.Docume
 		switch e := elem.(type) {
 		case ast.PdfIndirectRef:
 			item, err := ResolvePending(ctx, alloc, doc, e)
-			if err != nil && (!asViewed || ctx.Err() != nil) {
+			if err != nil && (!asViewed || ctx.Err() != nil || limits.Field(err) != "") {
 				return nil, err
 			}
 			s, ok := item.(ast.PdfStream)
@@ -327,8 +328,8 @@ func joinContents(ctx context.Context, alloc *ObjAllocator, doc *document.Docume
 			// A null or any other non-stream draws nothing.
 			continue
 		}
-		data, err := doc.DecodeStream(ctx, stream)
-		if err != nil && asViewed && ctx.Err() == nil && !errors.Is(err, filter.ErrSalvagedStream) {
+		data, err := doc.DecodeContent(ctx, stream)
+		if err != nil && asViewed && ctx.Err() == nil && !errors.Is(err, filter.ErrSalvagedStream) && limits.Field(err) == "" {
 			continue
 		}
 		if err != nil {

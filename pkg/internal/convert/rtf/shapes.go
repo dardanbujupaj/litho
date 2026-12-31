@@ -405,12 +405,10 @@ func (r *reader) placeShape(s *shape, style func(k, v string)) {
 	style("margin-top", pt(s.top))
 	style("width", pt(s.right-s.left))
 	style("height", pt(s.bottom-s.top))
-	z := "1"
-	if s.z > 0 {
-		z = num(s.z)
-	}
+	z := num(max(s.z, 1))
 	if s.below || s.on("fBehindDocument", false) {
-		z = "-" + z
+		// Below 0 whatever the order: from 0 up a shape is in front.
+		z = num(min(max(s.z, 1), ooxml.VMLBehind-1) - ooxml.VMLBehind)
 	}
 	style("z-index", z)
 	relH, relV := s.relH, s.relV

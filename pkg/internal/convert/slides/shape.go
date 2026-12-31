@@ -24,7 +24,11 @@ import (
 //   - libreoffice/pptx: oox/tdf163803_image_with_fill.pptx prints its
 //     picture's fill under it.
 func (b *builder) shape(s *Shape, m typeset.Matrix, parent *typeset.StructElem) []typeset.Fragment {
-	if s == nil || !finite(s.Box) {
+	if s == nil {
+		return nil
+	}
+	if !finite(s.Box) {
+		b.warn(warn.ContentUnsupported, warn.Omitted, "shape "+quote(s.Name)+" has no size or lies too far from its slide and is left out")
 		return nil
 	}
 	if s.Decorative && parent != nil {
@@ -63,7 +67,7 @@ func (b *builder) shape(s *Shape, m typeset.Matrix, parent *typeset.StructElem) 
 		}
 		// The picture's own fill paints under it and its line over it, the
 		// light of its bevel between the two.
-		ops := rectOps(box)
+		ops := typeset.RectOps(box)
 		frags = append(b.fill(&s.Fill, box, ops, shape.FillNorm), frags...)
 		if bands := b.pictureBevel(s, box); len(bands) > 0 {
 			out = b.onFront(s.Scene, b.contentEffects(s, frags, m), box, s.Rotation, s.FlipH, s.FlipV, sm, flatMatrix(s, box))
@@ -94,7 +98,7 @@ func (b *builder) shape(s *Shape, m typeset.Matrix, parent *typeset.StructElem) 
 			child = box
 		}
 		sx, sy := box.Width/child.Width, box.Height/child.Height
-		inner := then(sm, m)
+		inner := sm.Then(m)
 		elem := parent
 		if s.Alt != "" && parent != nil {
 			elem = &typeset.StructElem{}
@@ -115,7 +119,7 @@ func (b *builder) shape(s *Shape, m typeset.Matrix, parent *typeset.StructElem) 
 		}
 		out = group(sm, frags)
 	}
-	b.link(s, then(sm, m), box, parent)
+	b.link(s, sm.Then(m), box, parent)
 	return out
 }
 
@@ -153,7 +157,7 @@ func tellsMore(e *typeset.StructElem) bool {
 
 // kidBox returns the box of k, a kid of a group whose child space child
 // maps onto the group's box by the scales sx and sy (ECMA-376 Part 1,
-// 20.1.7.6 chOff and chExt). The box's centre maps through the scales;
+// 20.1.7.6 chOff and chExt). The box's center maps through the scales;
 // its extents scale with them, swapped for a kid turned nearer a quarter
 // turn than a half one, whose width then runs along the group's height,
 // so that the kid keeps its shape where a group stretches it, as
@@ -260,7 +264,7 @@ func (b *builder) link(s *Shape, m typeset.Matrix, box typeset.Rect, parent *typ
 	if box.Width <= 0 || box.Height <= 0 {
 		return
 	}
-	l := typeset.Link{Rect: transformRect(m, box)}
+	l := typeset.Link{Rect: m.Bounds(box)}
 	switch {
 	case s.Href != "":
 		l.URI = s.Href
@@ -281,7 +285,7 @@ func (b *builder) link(s *Shape, m typeset.Matrix, box typeset.Rect, parent *typ
 }
 
 // geometry returns the fragments of the geometry shape s: its paths
-// filled and stroked, then its text, turned about its box's centre. A
+// filled and stroked, then its text, turned about its box's center. A
 // shape with a 3-D scene is drawn through its camera, its front lit by
 // the scene's rig, the walls of its extrusion behind it; under a
 // wireframe material only the edges of its faces are stroked.
@@ -383,10 +387,10 @@ func (b *builder) geometry(s *Shape, m typeset.Matrix, parent *typeset.StructEle
 	if txt != nil {
 		tm := textMatrix(s, box, txt.block)
 		if upright {
-			// The level text moves with its rectangle's centre alone.
+			// The level text moves with its rectangle's center alone.
 			cx, cy := level.X+float64(level.Width/2), level.Y+float64(level.Height/2)
-			x, y := apply(sm, cx, cy)
-			tm = translate(x-cx, y-cy)
+			x, y := sm.ApplyXY(cx, cy)
+			tm = typeset.Translate(x-cx, y-cy)
 		}
 		ts := b.charged(b.textSolid(s, txt, box))
 		tb, faceClip := b.textBevel(s, txt, box)
@@ -399,13 +403,13 @@ func (b *builder) geometry(s *Shape, m typeset.Matrix, parent *typeset.StructEle
 		out = append(out, tb...)
 		out = append(out, ts.Over...)
 		for _, l := range txt.links {
-			l.Rect = transformRect(then(tm, m), l.Rect)
+			l.Rect = tm.Then(m).Bounds(l.Rect)
 			b.links = append(b.links, l)
 		}
 		parent.Kids = append(parent.Kids, txt.structure...)
 	}
 	out = append(out, sol.Over...)
-	b.link(s, then(sm, m), box, parent)
+	b.link(s, sm.Then(m), box, parent)
 	return out
 }
 
@@ -435,7 +439,7 @@ const wireframeWidth = 0.75
 // transform applied to it and the accompanying shape transform"): the
 // shape's text rectangle, turned a quarter turn when the shape is turned
 // nearer a quarter turn than a half one, as [kidBox] turns a box, about
-// its own centre; the text is then drawn unturned with that centre where
+// its own center; the text is then drawn unturned with that center where
 // the shape's transform puts it. It reports false for a shape that is not
 // turned, a body that is not upright, and text in a 3-D scene or warped.
 //
@@ -445,7 +449,7 @@ const wireframeWidth = 0.75
 //     right arrow callout turned 289.4 degrees prints its 8-point Courier
 //     New text level in lines 168 points long, the length of its text
 //     rectangle's side of 168 points, its first line at the top of that
-//     rectangle turned a quarter turn about its centre, within 1.3 points.
+//     rectangle turned a quarter turn about its center, within 1.3 points.
 //   - litho/pptx: text-body-properties's 196.85 by 94.49 point rectangle
 //     turned 45 degrees prints "upright=1 in rotated shape" level on two
 //     lines, as a box 94.49 points wide would wrap it.

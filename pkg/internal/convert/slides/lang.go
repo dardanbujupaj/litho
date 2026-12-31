@@ -6,13 +6,13 @@ import (
 	"unicode/utf8"
 )
 
-// statedLang returns the language most of the text of doc's slides and
-// notes states: the Lang of each run, the language whose runs count the
+// statedLang returns the language most of the text of doc's shapes, tables
+// and notes states: the Lang of each run, the language whose runs count the
 // most characters winning, a tie going to the language stated first; ""
-// when no run states one. A presentation whose metadata and default text
-// style state no language takes it, so that its text is in a language a
-// reader can determine (ISO 14289-1, 7.2) and only the runs in another
-// one need a Span stating theirs.
+// when no run with text states one. A presentation whose metadata and
+// default text style state no language takes it, so that its text is in a
+// language a reader can determine (ISO 14289-1, 7.2) and only the runs in
+// another one need a Span stating theirs.
 func statedLang(doc *Document) string {
 	counts := map[string]int{}
 	var order []string
@@ -45,6 +45,15 @@ func statedLang(doc *Document) string {
 			}
 			if sh.Text != nil {
 				count(sh.Text.Paragraphs)
+			}
+			if sh.Table != nil {
+				for _, row := range sh.Table.Rows {
+					for _, c := range row.Cells {
+						if c.Text != nil {
+							count(c.Text.Paragraphs)
+						}
+					}
+				}
 			}
 			for i := len(sh.Kids) - 1; i >= 0; i-- {
 				stack = append(stack, sh.Kids[i])

@@ -221,3 +221,50 @@ func TestCheckFormat_RecordKeepsTheFirstOfEachClass(t *testing.T) {
 		}
 	}
 }
+
+// TestResolve_LongStringReads asserts that the bound of a string is the
+// object's own, not a fixed one no field of models.Limits raises: 12 MB of
+// signature padding or raw data in one string is sound.
+func TestResolve_LongStringReads(t *testing.T) {
+	t.Parallel()
+	body := "<< /Contents <" + strings.Repeat("00", 6<<20) + "> >>"
+	data := limitsDocBytes("<< /Type /Catalog /Pages 3 0 R >>", body, "<< /Type /Pages /Kids [] /Count 0 >>")
+	doc, err := NewDocument(t.Context(), bytes.NewReader(data), int64(len(data)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := doc.Resolve(t.Context(), ast.PdfIndirectRef{ObjectNum: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(obj.(ast.PdfDict)["Contents"].(ast.PdfString)); got != 6<<20 {
+		t.Errorf("the string holds %d bytes, want %d", got, 6<<20)
+	}
+}
+
+// TestStreamDiagnosticsPastTheObjectBound asserts that the stream diagnostics
+// name the limit that keeps an object from being read, and pass over an object
+// the file damages.
+func TestStreamDiagnosticsPastTheObjectBound(t *testing.T) {
+	t.Parallel()
+	report := func(data []byte, l models.Limits) map[string]error {
+		doc, err := NewDocument(t.Context(), bytes.NewReader(data), int64(len(data)), nil, WithLimits(l))
+		if err != nil {
+			t.Fatalf("NewDocument: %v", err)
+		}
+		_, undecodable := doc.UndecodableStreams(t.Context())
+		_, salvaged := doc.SalvagedStreams(t.Context())
+		return map[string]error{"UndecodableStreams": undecodable, "SalvagedStreams": salvaged}
+	}
+	for name, err := range report(objectLimitDoc(t, 100_000), models.Limits{MaxStreamBytes: 64 << 20}) {
+		if limits.Field(err) != "MaxStreamBytes" {
+			t.Errorf("%s with an object past the bound returned %v, want the error of the limit", name, err)
+		}
+	}
+	damaged := limitsDocBytes("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", ")")
+	for name, err := range report(damaged, models.Limits{}) {
+		if err != nil {
+			t.Errorf("%s with a damaged object returned %v, want nil", name, err)
+		}
+	}
+}

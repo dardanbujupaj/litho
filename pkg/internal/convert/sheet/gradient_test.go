@@ -65,7 +65,7 @@ func TestGradientPaths(t *testing.T) {
 	}
 	// An inner rectangle of its own takes the first colour.
 	ps = gradientPaths(x, y, w, h, &Gradient{Path: true, Left: 0.25, Right: 0.75, Top: 0.25, Bottom: 0.75, Stops: stops})
-	if len(ps) != 5 || ps[0].(*typeset.Path).Fill.Color != colorOf(white) {
+	if len(ps) != 5 || ps[0].(*typeset.Path).Fill.Color != typeset.Color(white) {
 		t.Errorf("inner rectangle: %d paths", len(ps))
 	}
 }

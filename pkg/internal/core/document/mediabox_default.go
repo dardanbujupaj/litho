@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // maxExactIntegerBox bounds the page extent written back as an integer: a
@@ -104,7 +105,8 @@ func MediaBoxCandidates(ctx context.Context, docs []*Document) ([]ast.PdfArray, 
 const mediaBoxVoteCheckInterval = 100
 
 // defaultBoxPages returns the pages of doc as the reader reads them, none when
-// its catalog or page tree cannot be read. Only a cancelled ctx is an error.
+// its catalog or page tree is damaged. A cancelled ctx is an error, and so is a
+// limit the page tree passes.
 func defaultBoxPages(ctx context.Context, doc *Document) ([]*Page, error) {
 	catalog, err := ResolveCatalog(ctx, doc)
 	if err == nil {
@@ -116,6 +118,9 @@ func defaultBoxPages(ctx context.Context, doc *Document) ([]*Page, error) {
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
+	}
+	if limits.Field(err) != "" {
+		return nil, err
 	}
 	doc.Logger.Debug("no page sizes to derive a default media box from", "error", err)
 	return nil, nil

@@ -12,7 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
-	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/annot"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/page"
@@ -34,19 +34,14 @@ const sceneDPI = 72
 // edge of a glyph that covers under a tenth of a pixel, too faint to read.
 const sceneInkThreshold = 24
 
-// maxSceneCoverWork bounds, as a multiple of the page's pixels, the pixels a
-// text scene visits to count where glyph boxes overlap. Anti-DoS guard, not
-// spec-mandated: a crafted page can show many glyphs each as large as the
-// page, and counting their boxes pixel by pixel costs the product. A page of
-// running text covers each pixel a few times at most, so 64 leaves room for
-// dense, overlapping text, and a page past it is left unjudged.
-const maxSceneCoverWork = 64
-
-// errSceneTooCostly reports a page whose glyph boxes pass [maxSceneCoverWork].
-var errSceneTooCostly = fmt.Errorf("glyph boxes past %d times the page's pixels", maxSceneCoverWork)
-
 // errSceneOutsidePage reports a region to draw that lies outside the page.
 var errSceneOutsidePage = errors.New("region outside the page")
+
+// sceneRefused reports that err, of a scene, comes from a limit and not from the
+// damage of its page, which then is sound but not judged.
+func sceneRefused(err error) bool {
+	return errors.Is(err, ErrRenderTooLarge) || limits.Field(err) != ""
+}
 
 // textScene is a page drawn with and without its text at [sceneDPI], beside
 // the glyphs text extraction reads on it, so a glyph can be judged by the
@@ -64,17 +59,19 @@ type textScene struct {
 	// the boxes of what the page paints other than text, in the order
 	// [graphics.TextPaint.PaintsBefore] counts them: its paths, images and
 	// shadings, those form XObjects draw included.
-	paints  []graphics.TextPaint
+	paints  []*graphics.TextPaint
 	painted [3][][4]float64
 	// rects is each element's ink box in pixels, empty when it has none or
-	// is not counted, and cover counts, per pixel, the rects covering it,
-	// saturating. Both are nil until [textScene.judgeOwnInk].
+	// is not judged by the last [textScene.judgeOwnInk].
 	rects []image.Rectangle
-	cover []uint16
 	// copies is, parallel to elements, the earlier glyph each draws again
 	// over itself ([typography.OverdrawCopies]), nil until
 	// [textScene.stackRuns].
 	copies []int
+	// compared counts the boxes [textScene.paintedUnder] looked at, and marks
+	// indexes them once they are many, nil until then.
+	compared int
+	marks    *sceneMarks
 }
 
 // readScene reads the glyphs of pg and the boxes of what else it paints,
@@ -86,6 +83,7 @@ func (r *Reader) readScene(ctx context.Context, pg *document.Page) (*textScene, 
 	}
 	defer release()
 	machine := graphics.NewMachine(boxToRect(pg.CropBox))
+	machine.RefuseDeepForms = true
 	machine.IgnoreOCVisibility = true
 	machine.RecordWhiteFills = true
 	machine.RecordTextPaints = true
@@ -121,29 +119,100 @@ func (r *Reader) readScene(ctx context.Context, pg *document.Page) (*textScene, 
 // (11.4.7), and shows nowhere. A glyph in a clipping mode, 4 to 7, also adds
 // itself to the clip (9.3.6, Table 106), through which what the page paints
 // after it shows in the glyph's shape, so for it any paint counts.
-func (s *textScene) paintedUnder(run []int) bool {
-	for _, i := range run {
+//
+// The runs of a page are asked for in the order it shows them. It fails only
+// when ctx ends.
+func (s *textScene) paintedUnder(ctx context.Context, run []int) (bool, error) {
+	for n, i := range run {
+		if n%100 == 0 {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+		}
 		box := s.elements[i].InkBox
 		if box == [4]float64{} {
 			continue
 		}
 		if s.paints[i].Mode >= textClipModes {
-			return true
+			return true, nil
+		}
+		if s.marks == nil && s.compared > maxMarkSearches*s.markCount() {
+			var err error
+			if s.marks, err = s.indexMarks(ctx); err != nil {
+				return false, err
+			}
+		}
+		if s.marks != nil {
+			s.marks.index.addTo(s.marks.before[i])
+			if s.marks.index.any(func(mark [4]float64) bool { return boxesMeet(box, mark) }) {
+				return true, nil
+			}
+			continue
 		}
 		for k, n := range s.paints[i].PaintsBefore {
-			for _, p := range s.painted[k][:min(n, len(s.painted[k]))] {
+			under := s.painted[k][:min(n, len(s.painted[k]))]
+			s.compared += len(under)
+			for _, p := range under {
 				if boxesMeet(box, p) {
-					return true
+					return true, nil
 				}
 			}
 		}
+		s.compared += i
 		for j := range i {
 			if !s.elements[j].Invisible && boxesMeet(box, s.elements[j].InkBox) {
-				return true
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
+}
+
+// maxMarkSearches is how many times over [textScene.paintedUnder] looks through
+// the marks of a page before it indexes them. Not spec-mandated: most pages
+// answer for their few white words, or find a coloured bar at once, in less
+// time than an index takes to build.
+const maxMarkSearches = 16
+
+// markCount returns how many marks [textScene.paintedUnder] looks among: what
+// the page paints other than text, and its glyphs.
+func (s *textScene) markCount() int {
+	return len(s.painted[0]) + len(s.painted[1]) + len(s.painted[2]) + len(s.elements)
+}
+
+// sceneMarks indexes what a page paints: the boxes of [textScene.painted] and of
+// the glyphs text extraction reads as visible, numbered in the order the page
+// paints them. before is, parallel to the elements, how many of them it paints
+// before each glyph.
+type sceneMarks struct {
+	index  *boxIndex
+	before []int
+}
+
+// indexMarks returns the marks of s, none of them added to the index yet.
+func (s *textScene) indexMarks(ctx context.Context) (*sceneMarks, error) {
+	if err := limits.HoldMore(ctx, int64(s.markCount())*(boxIndexBytes+8)); err != nil {
+		return nil, err
+	}
+	m := &sceneMarks{before: make([]int, len(s.elements))}
+	boxes := make([][4]float64, 0, s.markCount())
+	var painted [3]int
+	for i, p := range s.paints {
+		for k, n := range p.PaintsBefore {
+			// The machine counts what it recorded so far, so the counts only
+			// rise from one glyph to the next.
+			if n = min(n, len(s.painted[k])); n > painted[k] {
+				boxes = append(boxes, s.painted[k][painted[k]:n]...)
+				painted[k] = n
+			}
+		}
+		m.before[i] = len(boxes)
+		if !s.elements[i].Invisible {
+			boxes = append(boxes, s.elements[i].InkBox)
+		}
+	}
+	m.index = newBoxIndex(boxes)
+	return m, nil
 }
 
 // textClipModes is the first text rendering mode that adds the glyphs to the
@@ -213,46 +282,6 @@ func (s *textScene) render(ctx context.Context, r *Reader, pg *document.Page, bo
 		return nil
 	})
 	return out, err
-}
-
-// countCover fills rects and cover with the glyphs counted selects, the
-// others keeping an empty rectangle.
-func (s *textScene) countCover(ctx context.Context, counted func(i int) bool) error {
-	w, h := s.geo.Width, s.geo.Height
-	budget := int64(w) * int64(h) * maxSceneCoverWork
-	s.rects = make([]image.Rectangle, len(s.elements))
-	cells, ok := intconv.Mul(w, h)
-	if !ok {
-		// Past int the page cannot be drawn either, which is what a
-		// 64-bit int learns from the raster drawn after.
-		return fmt.Errorf("%w: a %dx%d page", ErrRenderTooLarge, w, h)
-	}
-	s.cover = make([]uint16, cells)
-	for i := range s.elements {
-		if i%100 == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-		}
-		if !counted(i) {
-			continue
-		}
-		r := s.pixelRect(s.elements[i].InkBox)
-		budget -= int64(r.Dx()) * int64(r.Dy())
-		if budget < 0 {
-			return errSceneTooCostly
-		}
-		s.rects[i] = r
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			row := s.cover[y*w : (y+1)*w]
-			for x := r.Min.X; x < r.Max.X; x++ {
-				if row[x] < math.MaxUint16 {
-					row[x]++
-				}
-			}
-		}
-	}
-	return nil
 }
 
 // pixelRect maps a box in default user space to the pixels it covers,

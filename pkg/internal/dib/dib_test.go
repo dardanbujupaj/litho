@@ -258,3 +258,35 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+// TestPartial checks which run-length encoded bitmaps are reported to lack
+// data: those that end neither with the escape that ends a bitmap nor with
+// their last row full.
+func TestPartial(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		runs []byte
+		want bool
+	}{
+		{"an end of bitmap", []byte{4, 7, 0, 0, 4, 1, 0, 1}, false},
+		{"an end of bitmap before the last pixel", []byte{1, 7, 0, 1}, false},
+		{"every row full, no escape", []byte{4, 7, 0, 0, 4, 1}, false},
+		{"every row ended, no escape", []byte{4, 7, 0, 0, 1, 1, 0, 0}, false},
+		{"a row missing", []byte{4, 7, 0, 0}, true},
+		{"part of the last row missing", []byte{4, 7, 0, 0, 2, 1}, true},
+		{"literals cut", []byte{4, 7, 0, 0, 0, 4, 1, 2}, true},
+		{"a move cut", []byte{4, 7, 0, 2, 1}, true},
+		{"no run", nil, true},
+	} {
+		b, err := Parse(slices.Concat(info(40, 4, 2, 8, 1, 9), table(9, 4), tc.runs), nil, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, err := b.DecodeIndexed(t.Context()); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if b.Partial() != tc.want {
+			t.Errorf("%s: Partial = %v, want %v", tc.name, b.Partial(), tc.want)
+		}
+	}
+}

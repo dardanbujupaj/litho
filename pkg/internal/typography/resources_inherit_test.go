@@ -54,7 +54,7 @@ func TestExtractResourcesInheritedWhole(t *testing.T) {
 			if err != nil || len(pages) == 0 {
 				t.Fatalf("ResolvePages: %v (%d pages)", err, len(pages))
 			}
-			if _, merged := pages[0].Resources["XObject"]; !merged {
+			if _, merged := pages[0].MergedResources(ctx, doc)["XObject"]; !merged {
 				t.Fatal("the merged resources lost the root's /XObject")
 			}
 			ops, err := content.ParsePageContent(ctx, doc, pages[0].Dict)

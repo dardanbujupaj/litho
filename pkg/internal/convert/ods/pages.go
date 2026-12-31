@@ -4,11 +4,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
-	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -235,15 +233,11 @@ const calcTwipScale = 2540.0 / 1440
 func (r *reader) bandFill(p odf.Props) *sheet.BandFill {
 	fill := &sheet.BandFill{Position: [2]float64{0.5, 0.5}}
 	if c, ok := color(p.Get("fo:background-color")); ok {
-		fill.Color = typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+		fill.Color = typeset.Color(c)
 	}
 	if img := p.Child("style:background-image"); img != nil && (img.A(odf.NSXLink, "href") != "" || img.Child(odf.NSOffice, "binary-data") != nil) {
 		if pic := r.picture(img); pic != nil {
-			w, h := pic.Width, pic.Height
-			if pic.Source != nil {
-				w, h = r.pictureSize(img, pic)
-			}
-			fill.Picture, fill.Width, fill.Height = pic, w*calcTwipScale, h*calcTwipScale
+			fill.Picture, fill.Width, fill.Height = pic, pic.Width*calcTwipScale, pic.Height*calcTwipScale
 			switch img.A(odf.NSStyle, "repeat") {
 			case "stretch":
 				fill.Repeat = sheet.BandStretch
@@ -265,22 +259,6 @@ func (r *reader) bandFill(p odf.Props) *sheet.BandFill {
 		return nil
 	}
 	return fill
-}
-
-// pictureSize returns the size of the raster picture pic of the element
-// img, in points: its pixels at the resolution its file states, else at
-// 96 pixels to the inch.
-func (r *reader) pictureSize(img *odf.Element, pic *layout.Picture) (float64, float64) {
-	w, h := pic.Width, pic.Height
-	data, err := r.pkg.PictureBytes(r.ctx, img)
-	if err != nil {
-		return w, h
-	}
-	if x, y, ok := office.Density(data); ok {
-		// pic.Width and Height are the pixels at 96 to the inch.
-		w, h = float64(w*96/x), float64(h*96/y)
-	}
-	return w, h
 }
 
 // hfGeometry is the room a shown header or footer takes from the page

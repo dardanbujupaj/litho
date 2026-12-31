@@ -3,14 +3,17 @@ package odt
 import (
 	"context"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
+	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -33,25 +36,11 @@ import (
 //   - libreoffice/odt: odfimport/fdo90130-2.odt prints its frame's
 //     radial gradient, yellow at the centre.
 func (b *builder) frameFill(st *css.Style, p odf.Props, w, h float64) bool {
-	alpha := 1.0
-	switch {
-	case p.Has("draw:opacity"):
-		if v, ok := odf.Percent(p.Get("draw:opacity")); ok {
-			alpha = clamp01(v)
-		}
-	case p.Has("draw:opacity-name"):
-		if g := b.draws().Opacities[p.Get("draw:opacity-name")]; g != nil {
-			alpha = clamp01(float64(g.StartValue+g.EndValue) / 2)
-		}
-	case p.Has("style:background-transparency"):
-		if v, ok := odf.Percent(p.Get("style:background-transparency")); ok {
-			alpha = clamp01(1 - v)
-		}
-	}
+	alpha, graded := b.fillAlpha(p)
 	switch p.Get("draw:fill") {
 	case "solid":
 		if col, ok := odf.ParseColor(p.Get("draw:fill-color")); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 			st.BackgroundColor.A *= alpha
 		}
 	case "gradient":
@@ -60,12 +49,38 @@ func (b *builder) frameFill(st *css.Style, p odf.Props, w, h float64) bool {
 		}
 	case "bitmap":
 		b.fillImage(st, p)
+		return true
 	case "hatch":
 		b.hatchFill(st, p, alpha)
 	default:
 		return false
 	}
+	if graded {
+		b.warn("fill-opacity-gradient", warn.ContentUnsupported, warn.Approximated, "a transparency gradient is drawn at its mean opacity")
+	}
 	return true
+}
+
+// fillAlpha returns the opacity the graphic properties p give an area fill,
+// and whether it is the mean of a gradient's.
+func (b *builder) fillAlpha(p odf.Props) (alpha float64, graded bool) {
+	alpha = 1
+	switch {
+	case p.Has("draw:opacity"):
+		if v, ok := odf.Percent(p.Get("draw:opacity")); ok {
+			alpha = numeric.Unit(v)
+		}
+	case p.Has("draw:opacity-name"):
+		if g := b.draws().Opacities[p.Get("draw:opacity-name")]; g != nil {
+			alpha = numeric.Unit(float64(g.StartValue+g.EndValue) / 2)
+			graded = g.StartValue != g.EndValue
+		}
+	case p.Has("style:background-transparency"):
+		if v, ok := odf.Percent(p.Get("style:background-transparency")); ok {
+			alpha = numeric.Unit(1 - v)
+		}
+	}
+	return alpha, graded
 }
 
 // writerHatchScale is how much wider apart Writer draws the lines of a
@@ -95,7 +110,7 @@ func hatchURL(name string, alpha float64) string {
 func (b *builder) hatchFill(st *css.Style, p odf.Props, alpha float64) {
 	if p.Get("draw:fill-hatch-solid") == "true" {
 		if col, ok := odf.ParseColor(p.Get("draw:fill-color")); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 			st.BackgroundColor.A *= alpha
 		}
 	}
@@ -109,9 +124,8 @@ func (b *builder) hatchFill(st *css.Style, p odf.Props, alpha float64) {
 }
 
 // hatchPicture returns the vector picture of a [hatchURL], nil for any
-// other URL or a hatch the document lacks: the hatch's lines over the
-// rectangle it is drawn into, clipped to it, in Writer's spacing
-// ([writerHatchScale]).
+// other URL or a hatch the document lacks: the hatch over the rectangle it is
+// drawn into, in Writer's spacing ([writerHatchScale]).
 func (b *builder) hatchPicture(u string) *layout.Picture {
 	rest, ok := strings.CutPrefix(u, "hatch:")
 	if !ok {
@@ -123,20 +137,13 @@ func (b *builder) hatchPicture(u string) *layout.Picture {
 	if !ok || err != nil || h == nil {
 		return nil
 	}
-	col := typeset.Color{R: float64(h.Color.R) / 255, G: float64(h.Color.G) / 255, B: float64(h.Color.B) / 255, A: clamp01(alpha)}
+	col := typeset.Color(h.Color.CSS())
+	col.A = numeric.Unit(alpha)
 	style := office.ParseHatchStyle(h.Style)
 	return &layout.Picture{
 		Width: 1, Height: 1, NoNaturalWidth: true, NoNaturalHeight: true, NoRatio: true,
-		Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
-			lines := office.HatchLines(style, h.Distance*writerHatchScale, h.Rotation, r)
-			if lines == nil {
-				return nil
-			}
-			return []typeset.Fragment{&typeset.Group{
-				Transform: typeset.Identity, Opacity: 1,
-				Clip:    &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{}},
-				Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &typeset.Stroke{Color: col, Width: office.HatchLineWidth}}},
-			}}
+		Vector: func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
+			return office.Hatch(limits.BudgetFrom(ctx), style, h.Distance*writerHatchScale, h.Rotation, col, typeset.RectOps(r), r)
 		},
 	}
 }
@@ -149,79 +156,41 @@ func (b *builder) draws() *odf.DrawStyles {
 	return b.drawStyles
 }
 
-// cssGradient returns the CSS gradient that paints the draw:gradient g
-// (ODF 1.3, Part 3, 16.42.1) over a box, its colours alpha opaque: a
-// linear gradient from the start colour, draw:border of it unblended, to
-// the end colour along draw:angle; an axial one from the end colour at
-// both edges to the start colour in the middle; a radial one from the end
-// colour at draw:cx, draw:cy to the start colour half the diagonal of
-// the w by h box away, as LibreOffice sizes it.
-// Ellipsoid, square and rectangular gradients are drawn radial, with a
-// warning.
-func (b *builder) cssGradient(g *odf.Gradient, alpha, w, h float64) *css.Gradient {
-	stops := g.Stops
-	if stops == nil {
-		stops = []odf.GradientStop{{Offset: 0, Color: g.Start}, {Offset: 1, Color: g.End}}
+// gradient returns the paint of the draw:gradient g, its colours alpha
+// opaque ([odf.Gradient.Paint]), with a warning for one drawn as another
+// kind. Every area of the style holds its own copy, which is charged: a
+// refusal stops the conversion, which reports it.
+func (b *builder) gradient(g *odf.Gradient, alpha float64) shape.Paint {
+	p, near := g.Paint(alpha)
+	if near != "" {
+		b.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, near)
 	}
-	stop := func(at float64, c odf.Color) css.GradientStop {
-		cc := cssColor(c)
-		cc.A *= alpha
-		return css.GradientStop{Color: cc, Position: css.Dimension{Kind: css.Percent, Value: clamp01(at)}}
+	if !limits.BudgetFrom(b.ctx).Take(int64(len(p.Stops)), int64(unsafe.Sizeof(css.GradientStop{})), "gradient stops") {
+		p.Stops = nil
 	}
-	bd := clamp01(g.Border)
-	out := &css.Gradient{Kind: css.LinearGradient, Angle: 180 - g.Angle}
-	switch g.Style {
-	case "axial":
-		if bd > 0 {
-			out.Stops = append(out.Stops, stop(0, stops[len(stops)-1].Color))
-		}
-		for _, s := range slices.Backward(stops) {
-			out.Stops = append(out.Stops, stop(float64(bd+float64((1-bd)*(1-s.Offset)))/2, s.Color))
-		}
-		for _, s := range stops[1:] {
-			out.Stops = append(out.Stops, stop(1-float64(float64(bd+float64((1-bd)*(1-s.Offset)))/2), s.Color))
-		}
-		if bd > 0 {
-			out.Stops = append(out.Stops, stop(1, stops[len(stops)-1].Color))
-		}
-	case "radial", "ellipsoid", "square", "rectangular":
-		if g.Style != "radial" {
-			b.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, g.Style+" gradients are drawn radial")
-		}
-		out.Kind = css.RadialGradient
-		out.Circle = true
-		out.Size = css.RadialExplicit
-		if w > 0 && h > 0 {
-			out.Radius[0] = css.Pts(math.Sqrt(float64(w*w)+float64(h*h)) / 2)
-		} else {
-			// The box's height waits for its content: an ellipse half
-			// the diagonal of a square box wide in each direction.
-			out.Circle = false
-			out.Radius = [2]css.Dimension{{Kind: css.Percent, Value: math.Sqrt2 / 2}, {Kind: css.Percent, Value: math.Sqrt2 / 2}}
-		}
-		out.Center = [2]css.Dimension{{Kind: css.Percent, Value: g.CX}, {Kind: css.Percent, Value: g.CY}}
-		out.Stops = nil
-		for _, s := range slices.Backward(stops) {
-			out.Stops = append(out.Stops, stop(float64((1-bd)*(1-s.Offset)), s.Color))
-		}
-		if bd > 0 {
-			out.Stops = append(out.Stops, stop(1, stops[0].Color))
-		}
-	default:
-		if bd > 0 {
-			out.Stops = append(out.Stops, stop(0, stops[0].Color))
-		}
-		for _, s := range stops {
-			out.Stops = append(out.Stops, stop(bd+float64((1-bd)*s.Offset), s.Color))
-		}
-	}
-	return out
+	return p
 }
 
-// clamp01 returns v held to [0, 1], 0 for NaN.
-func clamp01(v float64) float64 {
-	if !(v > 0) {
-		return 0
+// cssGradient returns the CSS gradient that paints the draw:gradient g over
+// a w by h box, h 0 while it waits for its content, its colours alpha opaque
+// ([builder.gradient]).
+func (b *builder) cssGradient(g *odf.Gradient, alpha, w, h float64) *css.Gradient {
+	p := b.gradient(g, alpha)
+	pct := func(v float64) css.Dimension { return css.Dimension{Kind: css.Percent, Value: v} }
+	out := &css.Gradient{Kind: css.LinearGradient, Angle: p.Angle + 90, Stops: make([]css.GradientStop, len(p.Stops))}
+	for i, st := range p.Stops {
+		out.Stops[i] = css.GradientStop{Color: css.Color(st.Color), Position: pct(st.Offset)}
 	}
-	return min(v, 1)
+	if !p.Radial {
+		return out
+	}
+	out.Kind, out.Size, out.Center = css.RadialGradient, css.RadialExplicit, [2]css.Dimension{pct(g.CX), pct(g.CY)}
+	if out.Circle = p.Circle && w > 0 && h > 0; out.Circle {
+		out.Radius[0] = css.Pts(math.Sqrt(float64(w*w)+float64(h*h)) / 2)
+	} else {
+		// The ellipse through the box's corners, which a circle is drawn as
+		// too in a box whose height is not known.
+		out.Radius = [2]css.Dimension{pct(math.Sqrt2 / 2), pct(math.Sqrt2 / 2)}
+	}
+	return out
 }

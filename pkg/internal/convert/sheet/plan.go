@@ -302,9 +302,9 @@ func (sp *sheetPlan) fixedZoom() float64 {
 // bands at the room a page leaves, the repeated rows and columns taking
 // theirs from every band after them, manual breaks unless the sheet fits
 // that direction to pages, and the bands of rows without content left out.
-// It returns the column bands and, per row band kept, which column bands
-// hold content. Under Excel's rules it keeps every band and returns no
-// such flags. ctx's error, checked every [rowsPerCheck] rows or columns,
+// It returns the column bands, the row bands kept and, per row band, which
+// column bands hold nothing. Under Excel's rules it keeps every band and
+// returns no such flags. ctx's error, checked every [rowsPerCheck] rows or columns,
 // stops it.
 func (sp *sheetPlan) layoutPages(ctx context.Context, a Range, zoom int) ([]band, []band, [][]bool, error) {
 	g := sp.g
@@ -511,7 +511,7 @@ func (g *grid) mergesCrossing(cols []band) [][]Range {
 	bandOf := func(c int) int {
 		return sort.Search(len(cols), func(i int) bool { return cols[i].first > c }) - 1
 	}
-	for _, m := range g.merges {
+	for _, m := range g.mergeRanges {
 		if m.LastColumn == m.FirstColumn {
 			continue
 		}
@@ -739,8 +739,8 @@ func (sp *sheetPlan) lastMerged(rows, cols []band) (int, int) {
 		return min(i, len(bs)-1)
 	}
 	lastR, lastC := -1, -1
-	for at0, m := range g.merges {
-		c := g.cell(at0[0], at0[1])
+	for _, m := range g.mergeRanges {
+		c := g.cell(m.FirstRow, m.FirstColumn)
 		if !g.doc.ExcelRules && (c == nil || !g.shows(c)) || m.LastRow < rows[0].first || m.LastColumn < cols[0].first {
 			continue
 		}
@@ -1217,7 +1217,7 @@ func (sp *sheetPlan) emit(ctx context.Context, sparse bool, room int) (int64, er
 
 // singleSize returns the content size of the sheet's first print range at
 // 100%, for a page the size of its content: the sum of the layout widths
-// and heights, which the cells, printed truncated ([calcPrinted]), may
+// and heights, those of the repeated rows and columns before them, which the cells, printed truncated ([calcPrinted]), may
 // fall a little short of.
 //
 // # Corpus evidence
@@ -1236,11 +1236,15 @@ func (sp *sheetPlan) singleSize() (float64, float64) {
 	}
 	p := sp.pages[0]
 	w, h := 0.0, 0.0
-	for c := p.cols.first; c <= p.cols.last; c++ {
-		w += sp.g.layoutColWidth(c)
+	for _, b := range []*band{p.repCols, &p.cols} {
+		for c := 0; b != nil && c <= b.last-b.first; c++ {
+			w += sp.g.layoutColWidth(b.first + c)
+		}
 	}
-	for r := p.rows.first; r <= p.rows.last; r++ {
-		h += sp.g.layoutRowHeight(r)
+	for _, b := range []*band{p.repRows, &p.rows} {
+		for r := 0; b != nil && r <= b.last-b.first; r++ {
+			h += sp.g.layoutRowHeight(b.first + r)
+		}
 	}
 	if sp.g.sh.Page.Headings {
 		w += sp.g.headW

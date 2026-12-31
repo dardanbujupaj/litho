@@ -11,7 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
-	"github.com/gotenberg/litho/pkg/internal/semantics"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -107,7 +106,7 @@ func TestReconstructText_RunGapAtItemScale(t *testing.T) {
 		{Text: "f", X: 150.48, Y: 100.3, Width: 9.9, FontSize: 18},
 		{Text: "1", X: 157.14, Y: 96.63, Width: 7.61, FontSize: 13.14},
 	}
-	fonts := []runFont{
+	fonts := []*runFont{
 		{name: "C2_0", font: f, size: 1, height: 18},
 		{name: "C2_0", font: f, size: 1, height: 13.14},
 	}
@@ -226,7 +225,7 @@ func TestReconstructText_BeadReadsContentOrder(t *testing.T) {
 		{Text: ",", X: 200.4, Y: 535.84, Width: 3, FontSize: 12},
 		{Text: "T", X: 72, Y: 100, Width: 7, FontSize: 12},
 	}
-	beads := []semantics.Bead{
+	beads := []document.Bead{
 		{Rect: [4]float64{50, 50, 300, 150}},
 		{Rect: [4]float64{50, 500, 300, 600}},
 	}

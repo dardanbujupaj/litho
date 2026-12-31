@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SVG pictures and the page around them</title>
+<style>
+  body { font: 11px "DejaVu Sans", sans-serif; margin: 2px; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  h2 { font-size: 13px; margin: 12px 0 6px; }
+  .cells { display: flex; flex-wrap: wrap; gap: 8px; }
+  .cells > div { width: 108px; }
+  .cells > div > svg, .host svg { display: block; width: 90px; height: 50px; outline: 1px solid #ccc; }
+
+  :root { --page: crimson; --ink: crimson; fill: crimson; }
+  img { display: block; }
+  .tile { width: 180px; height: 100px; background: url(bars.svg) 0 0 / 90px 50px; }
+  .cover { width: 180px; height: 100px; background: url(bars.svg) center / cover no-repeat; }
+  .small { width: 45px; height: 25px; background: url(bars.svg) 0 0 / 45px 25px; }
+  .row { display: flex; gap: 16px; align-items: flex-start; }
+</style>
+</head>
+<body>
+<h1>SVG pictures and the page around them</h1>
+<p>The variables and the rules of the page stop at the edge of a picture: none of its bars is crimson. The third bar tells the width of the picture.</p>
+<h2>As an image</h2>
+<div class="row">
+  <img src="bars.svg" alt="Seven bars">
+  <img src="bars.svg" width="180" height="100" alt="Seven bars, twice as large">
+  <img src="bars.svg" width="45" height="25" alt="Seven bars, half as large">
+</div>
+<h2>As a background</h2>
+<div class="row">
+  <div class="tile"></div>
+  <div class="cover"></div>
+  <div class="small"></div>
+</div>
+<h2>In an inline drawing</h2>
+<svg width="200" height="60" aria-hidden="true"><rect x="1" y="1" width="198" height="58" fill="none" stroke="#ccc"/><rect x="10" y="10" width="60" height="25"/><rect x="80" y="10" width="60" height="25" fill="var(--ink)"/></svg>
+<p>Both rectangles are crimson: an inline drawing takes the fill of the page's root and its variables.</p>
+</body>
+</html>

@@ -91,13 +91,7 @@ func (g *Group) plain() bool {
 // merged returns the group in, which g holds, as it stands beside g.
 func (d *depthFitter) merged(g, in *Group) *Group {
 	c := *in
-	outer, inner := g.Transform, in.Transform
-	if outer == (Matrix{}) {
-		outer = Identity
-	}
-	if inner == (Matrix{}) {
-		inner = Identity
-	}
+	outer, inner := g.Transform.OrIdentity(), in.Transform.OrIdentity()
 	if g.Clip != nil {
 		if in.Clip == nil && inner == Identity {
 			c.Clip = g.Clip
@@ -105,14 +99,7 @@ func (d *depthFitter) merged(g, in *Group) *Group {
 			d.lossy = true
 		}
 	}
-	c.Transform = Matrix{
-		A: float64(inner.A*outer.A) + float64(inner.B*outer.C),
-		B: float64(inner.A*outer.B) + float64(inner.B*outer.D),
-		C: float64(inner.C*outer.A) + float64(inner.D*outer.C),
-		D: float64(inner.C*outer.B) + float64(inner.D*outer.D),
-		E: float64(inner.E*outer.A) + float64(inner.F*outer.C) + outer.E,
-		F: float64(inner.E*outer.B) + float64(inner.F*outer.D) + outer.F,
-	}
+	c.Transform = inner.Then(outer)
 	if g.Opacity > 0 && g.Opacity < 1 {
 		o := in.Opacity
 		if o == 0 {

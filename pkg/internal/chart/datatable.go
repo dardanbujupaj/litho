@@ -130,6 +130,9 @@ func (rd *renderer) drawDataTable(d *dim, t *dataTable) {
 		}
 	}
 	for i, ts := range t.series {
+		if rd.ctx.Err() != nil {
+			return
+		}
 		y := t.top + float64(t.rowH*float64(i+1))
 		row := i + 1
 		indent := 0.0
@@ -180,7 +183,7 @@ func (rd *renderer) drawDataTable(d *dim, t *dataTable) {
 //
 // # Corpus evidence
 //
-//   - openxmlsdk/xlsx O14ISOStrict/Excel/xl8galry.xlsx: the data table of
+//   - openxmlsdk/xlsx: O14ISOStrict/Excel/xl8galry.xlsx: the data table of
 //     the chart on page 17 prints 971.648037629967, 1010.66381958525 and
 //     926.700928129913 as 971.6480376, 1010.66382 and 926.7009281 in Excel.
 func (rd *renderer) tableText(vals Data, j int) string {

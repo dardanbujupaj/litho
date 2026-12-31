@@ -7,6 +7,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/numeral"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -47,8 +48,14 @@ type abstractNum struct {
 	id           string
 	levels       [maxLevels]level
 	numStyleLink string
-	counters     [maxLevels]int
-	used         [maxLevels]bool
+	listCounts
+}
+
+// listCounts are the counters of a list's levels: the number each reached,
+// and whether it numbered an item since it last restarted.
+type listCounts struct {
+	counters [maxLevels]int
+	used     [maxLevels]bool
 }
 
 // numInstance is a w:num (17.9.15): the abstract numbering it instantiates
@@ -114,7 +121,7 @@ func (d *document) parseNumbering(part string, root *ooxml.Element) *numbering {
 				continue
 			}
 			if s, ok := ooxml.Int(attrOr(o.Child(w, "startOverride"), "val")); ok {
-				ni.starts[i] = new(s)
+				ni.starts[i] = new(countStart(s))
 			}
 			if l := o.Child(w, "lvl"); l != nil {
 				lv := d.parseLevel(l)
@@ -172,11 +179,15 @@ func (lv *level) withBullet(l *ooxml.Element, bullets map[string]picBullet) {
 	}
 }
 
+// countStart returns v, the number a list starts at, within the range its
+// counter grows from without overflow ([intconv.MaxCountStart]).
+func countStart(v int) int { return max(-intconv.MaxCountStart, min(v, intconv.MaxCountStart)) }
+
 // parseLevel reads a w:lvl element.
 func (d *document) parseLevel(l *ooxml.Element) level {
 	lv := level{start: 1, format: "decimal", suffix: "tab", restart: -1, set: true}
 	if v, ok := ooxml.Int(attrOr(l.Child(w, "start"), "val")); ok {
-		lv.start = max(-intconv.MaxCountStart, min(v, intconv.MaxCountStart))
+		lv.start = countStart(v)
 	}
 	if f := l.Child(w, "numFmt"); f != nil {
 		lv.format = attrOr(f, "val")
@@ -265,6 +276,12 @@ func (ni *numInstance) levelOf(ilvl int) *level {
 //     v2FxTestFiles/wordprocessing/mixed_features/MSDN_-_EULA.docx: the
 //     first item of a level that a deeper item passed over prints 2 and b.
 func (ni *numInstance) next(ilvl int) (string, int) {
+	ni.advance(ilvl)
+	return ni.label(ilvl), ni.abs.counters[ilvl]
+}
+
+// advance counts the next paragraph of instance ni at level ilvl.
+func (ni *numInstance) advance(ilvl int) {
 	a := ni.abs
 	for higher := range ilvl {
 		if !a.used[higher] {
@@ -279,7 +296,6 @@ func (ni *numInstance) next(ilvl int) (string, int) {
 		}
 		a.used[deeper] = false
 	}
-	return ni.label(ilvl), a.counters[ilvl]
 }
 
 // count moves the counter of level ilvl to its next number, its first when
@@ -296,6 +312,43 @@ func (ni *numInstance) count(ilvl int) {
 		a.used[ilvl] = true
 	}
 	a.counters[ilvl]++
+}
+
+// partCounts are the counters the lists of a header or a footer had before it
+// was built.
+type partCounts struct {
+	lists    map[*abstractNum]listCounts
+	restarts map[*numInstance][maxLevels]bool
+}
+
+// keepCounts records the counters of ni before a header or a footer first
+// numbers one of its paragraphs: the part is built again for every page and
+// each time it is measured, and its lists number each time as the first.
+func (d *document) keepCounts(ni *numInstance) {
+	if !d.inMargin {
+		return
+	}
+	if d.partCounts.lists == nil {
+		d.partCounts = partCounts{map[*abstractNum]listCounts{}, map[*numInstance][maxLevels]bool{}}
+	}
+	if _, ok := d.partCounts.lists[ni.abs]; !ok {
+		d.partCounts.lists[ni.abs] = ni.abs.listCounts
+	}
+	if _, ok := d.partCounts.restarts[ni]; !ok {
+		d.partCounts.restarts[ni] = ni.restarted
+	}
+}
+
+// restoreCounts gives the lists of the header or footer just built the
+// counters [document.keepCounts] recorded.
+func (d *document) restoreCounts() {
+	for a, c := range d.partCounts.lists {
+		a.listCounts = c
+	}
+	for ni, r := range d.partCounts.restarts {
+		ni.restarted = r
+	}
+	d.partCounts = partCounts{}
 }
 
 // label formats the lvlText of level ilvl: each %n stands for level n's
@@ -358,11 +411,13 @@ func knownNumberFormat(format string) bool {
 	return false
 }
 
-// romanNumerals are the additive symbols of roman numbers.
-var romanNumerals = []struct {
-	v int
-	s string
-}{{1000, "M"}, {900, "CM"}, {500, "D"}, {400, "CD"}, {100, "C"}, {90, "XC"}, {50, "L"}, {40, "XL"}, {10, "X"}, {9, "IX"}, {5, "V"}, {4, "IV"}, {1, "I"}}
+// The last numbers written in letters: Latin ones end where Word's do, at
+// 30 times z, Russian ones at 29 times the last of the 28 letters written.
+// A number past them is written in decimal digits. Not spec-mandated.
+const (
+	maxLatinLetterNumber   = 30 * 26
+	maxRussianLetterNumber = 29 * 28
+)
 
 // formatNumber writes n in an ST_NumberFormat (ECMA-376 Part 1,
 // 17.18.59); a format the converter does not write falls back to decimal
@@ -381,22 +436,15 @@ func formatNumber(n int, format string) string {
 			return "0" + strconv.Itoa(n)
 		}
 	case "upperRoman", "lowerRoman":
-		if n > 0 && n < 4000 {
-			var b strings.Builder
-			for _, r := range romanNumerals {
-				for n >= r.v {
-					b.WriteString(r.s)
-					n -= r.v
-				}
-			}
+		if s := numeral.Roman(n); s != "" {
 			if format == "lowerRoman" {
-				return strings.ToLower(b.String())
+				return strings.ToLower(s)
 			}
-			return b.String()
+			return s
 		}
 	case "upperLetter", "lowerLetter":
 		// Word repeats the letter: 27 is AA, 53 is AAA.
-		if n > 0 && n <= 780 {
+		if n > 0 && n <= maxLatinLetterNumber {
 			c := byte('A' + (n-1)%26)
 			if format == "lowerLetter" {
 				c += 'a' - 'A'
@@ -414,7 +462,7 @@ func formatNumber(n int, format string) string {
 			return strings.ToUpper(s[:1]) + s[1:]
 		}
 	case "russianLower", "russianUpper":
-		if n > 0 && n <= 29*28 {
+		if n > 0 && n <= maxRussianLetterNumber {
 			letters := []rune("абвгдежзиклмнопрстуфхцчшщэюя")
 			s := strings.Repeat(string(letters[(n-1)%len(letters)]), (n-1)/len(letters)+1)
 			if format == "russianUpper" {

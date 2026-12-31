@@ -175,7 +175,7 @@ func (l *layouter) menclose(e *Element, st *Style, c lctx, depth int) *box {
 	if n.circle {
 		hw, hh := float64(float64((gx1-gx0)/2)*math.Sqrt2), float64(float64((gy1-gy0)/2)*math.Sqrt2)
 		cx, cy := ox+float64((gx0+gx1)/2), float64((gy0+gy1)/2)
-		b.stroke(ellipseOps(cx, cy, hw+half, hh+half), rule, col)
+		b.stroke(typeset.EllipseOps(cx, cy, hw+half, hh+half), rule, col)
 	}
 	if n.longdiv {
 		// The left side of a long division is a bracket bowed to the
@@ -226,29 +226,10 @@ func lineTo(x, y float64) typeset.PathOp {
 	return typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x, Y: y}}}
 }
 
-// kappa is the distance of the control points of a cubic Bézier quarter
-// circle from its ends, in radii: 4(√2−1)/3.
-const kappa = 0.5522847498307936
-
-// ellipseOps returns the closed path of the ellipse of centre cx, cy and
-// semi-axes a and b, four cubic Béziers.
-func ellipseOps(cx, cy, a, b float64) []typeset.PathOp {
-	ka, kb := float64(kappa*a), float64(kappa*b)
-	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
-	return []typeset.PathOp{
-		moveTo(cx+a, cy),
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx+a, cy+kb), pt(cx+ka, cy+b), pt(cx, cy+b)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx-ka, cy+b), pt(cx-a, cy+kb), pt(cx-a, cy)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx-a, cy-kb), pt(cx-ka, cy-b), pt(cx, cy-b)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx+ka, cy-b), pt(cx+a, cy-kb), pt(cx+a, cy)}},
-		{Kind: typeset.ClosePath},
-	}
-}
-
 // roundedOps returns the closed path of the rectangle x0, y0 to x1, y1
 // with corners of radius r.
 func roundedOps(x0, y0, x1, y1, r float64) []typeset.PathOp {
-	k := float64(kappa * r)
+	k := float64(typeset.Kappa * r)
 	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
 	curve := func(c1, c2, to typeset.Point) typeset.PathOp {
 		return typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{c1, c2, to}}

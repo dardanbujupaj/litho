@@ -9,6 +9,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/compliance"
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -155,7 +156,7 @@ func (t *structOutput) join(ctx context.Context, s *structSource) error {
 		origin := structOrigin{doc: s.doc, view: s.view, obj: classMap[name]}
 		key := name
 		if existing, has := t.classOrigin[name]; has {
-			if sameObject(ctx, existing, origin, 0) {
+			if sameObject(ctx, existing, origin) {
 				continue
 			}
 			key = uniqueName(name, classNames)
@@ -198,12 +199,7 @@ func (t *structOutput) nameOf(ctx context.Context, obj ast.PdfObject) ast.PdfNam
 // nameOf returns the name one of s's objects resolves to, "" when it is no
 // name.
 func (s *structSource) nameOf(ctx context.Context, obj ast.PdfObject) ast.PdfName {
-	resolved, err := resolveAllocFirst(ctx, s.view, s.doc, obj)
-	if err != nil {
-		return ""
-	}
-	name, _ := resolved.(ast.PdfName)
-	return name
+	return nameAllocFirst(ctx, s.view, s.doc, obj)
 }
 
 // uniqueName returns name with the lowest suffix "_2", "_3" and so on that
@@ -232,9 +228,25 @@ func uniqueID(id string, taken, own map[string]bool) string {
 // hold the same value: equal scalars, or arrays and dictionaries whose entries
 // are the same in turn. A stream, and anything deeper than
 // [maxStructCompareDepth], is taken to differ.
-func sameObject(ctx context.Context, a, b structOrigin, depth int) bool {
+func sameObject(ctx context.Context, a, b structOrigin) bool {
+	return sameObjectAt(ctx, a, b, make(map[[2]int]bool), 0)
+}
+
+// sameObjectAt is [sameObject] at depth. compared holds the pairs of indirect
+// objects compared before, so two that name the next ones several times are
+// compared once: a pair that differs ends the comparison where it is first met.
+func sameObjectAt(ctx context.Context, a, b structOrigin, compared map[[2]int]bool, depth int) bool {
 	if depth > maxStructCompareDepth {
 		return false
+	}
+	aRef, aIsRef := a.obj.(ast.PdfIndirectRef)
+	bRef, bIsRef := b.obj.(ast.PdfIndirectRef)
+	if aIsRef && bIsRef {
+		pair := [2]int{aRef.ObjectNum, bRef.ObjectNum}
+		if compared[pair] {
+			return true
+		}
+		compared[pair] = true
 	}
 	av, err := resolveAllocFirst(ctx, a.view, a.doc, a.obj)
 	if err != nil {
@@ -252,7 +264,7 @@ func sameObject(ctx context.Context, a, b structOrigin, depth int) bool {
 		}
 		for key, value := range x {
 			other, has := y[key]
-			if !has || !sameObject(ctx, structOrigin{a.doc, a.view, value}, structOrigin{b.doc, b.view, other}, depth+1) {
+			if !has || !sameObjectAt(ctx, structOrigin{a.doc, a.view, value}, structOrigin{b.doc, b.view, other}, compared, depth+1) {
 				return false
 			}
 		}
@@ -263,7 +275,7 @@ func sameObject(ctx context.Context, a, b structOrigin, depth int) bool {
 			return false
 		}
 		for i := range x {
-			if !sameObject(ctx, structOrigin{a.doc, a.view, x[i]}, structOrigin{b.doc, b.view, y[i]}, depth+1) {
+			if !sameObjectAt(ctx, structOrigin{a.doc, a.view, x[i]}, structOrigin{b.doc, b.view, y[i]}, compared, depth+1) {
 				return false
 			}
 		}
@@ -297,7 +309,9 @@ func (t *structOutput) rename(ctx context.Context, s *structSource) {
 			continue
 		}
 		elem, _ := t.alloc.Pending()[dst].(ast.PdfDict)
-		t.renameElement(ctx, s, elem, attrs, 0)
+		if elem != nil {
+			t.renameElement(ctx, s, elem, attrs)
+		}
 	}
 }
 
@@ -306,10 +320,24 @@ func (t *structOutput) rename(ctx context.Context, s *structSource) {
 // already renamed: the attribute objects [structOutput.renameHeaders] renames,
 // and the /K arrays written as objects of their own, each read once
 // ([structKidListOnce]).
-func (t *structOutput) renameElement(ctx context.Context, s *structSource, elem ast.PdfDict, attrs map[int]bool, depth int) {
-	if elem == nil || depth > maxStructTreeDepth {
-		return
-	}
+func (t *structOutput) renameElement(ctx context.Context, s *structSource, elem ast.PdfDict, attrs map[int]bool) {
+	// ctx alone ends the walk early, and the callers check it.
+	_ = document.Descend(ctx, ast.PdfArray{elem}, struct{}{}, func(node ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		direct, isDict := node.(ast.PdfDict)
+		if !isDict {
+			return nil, down, nil
+		}
+		if kind, _ := direct["Type"].(ast.PdfName); kind == "MCR" || kind == "OBJR" {
+			return nil, down, nil
+		}
+		t.renameEntries(ctx, s, direct, attrs)
+		return t.kidListOnce(ctx, direct["K"], attrs), down, nil
+	})
+}
+
+// renameEntries applies the renames of s to the entries of elem itself (see
+// [structOutput.renameElement]).
+func (t *structOutput) renameEntries(ctx context.Context, s *structSource, elem ast.PdfDict, attrs map[int]bool) {
 	if _, hasNS := elem["NS"]; !hasNS {
 		if typ, isName := elem["S"].(ast.PdfName); isName {
 			if renamed, ok := s.roleRenames[typ]; ok {
@@ -342,28 +370,22 @@ func (t *structOutput) renameElement(ctx context.Context, s *structSource, elem 
 	if len(s.idRenames) > 0 {
 		t.renameHeaders(ctx, s, elem["A"], attrs)
 	}
-	for _, kid := range t.kidListOnce(ctx, elem["K"], attrs) {
-		direct, isDict := kid.(ast.PdfDict)
-		if !isDict {
-			continue
-		}
-		if kind, _ := direct["Type"].(ast.PdfName); kind == "MCR" || kind == "OBJR" {
-			continue
-		}
-		t.renameElement(ctx, s, direct, attrs, depth+1)
-	}
 }
 
 // renameHeaders renames the identifiers each attribute object of an element's
 // /A lists in /Headers. /A holds one attribute object or an array of them
-// interleaved with revision numbers (ISO 32000-1, 14.7.5); one written as an
-// object of its own is renamed once, however many elements share it.
+// interleaved with revision numbers (ISO 32000-1, 14.7.5). An attribute
+// object, an array of them or a /Headers array written as an object of its own
+// is renamed once, however many elements share it.
 func (t *structOutput) renameHeaders(ctx context.Context, s *structSource, aObj ast.PdfObject, attrs map[int]bool) {
 	var objs ast.PdfArray
 	switch v := t.resolve(ctx, aObj).(type) {
 	case ast.PdfDict:
 		objs = ast.PdfArray{aObj}
 	case ast.PdfArray:
+		if document.VisitedBefore(aObj, attrs) {
+			return
+		}
 		objs = v
 	}
 	for _, obj := range objs {
@@ -383,6 +405,12 @@ func (t *structOutput) renameHeaders(ctx context.Context, s *structSource, aObj 
 		if !isArray {
 			continue
 		}
+		ref, shared := attr["Headers"].(ast.PdfIndirectRef)
+		if _, own := t.alloc.Pending()[ref.ObjectNum]; !own {
+			shared = false
+		} else if document.VisitedBefore(ref, attrs) {
+			continue
+		}
 		out := slices.Clone(headers)
 		for i, entry := range out {
 			if id, isString := t.resolve(ctx, entry).(ast.PdfString); isString {
@@ -391,6 +419,10 @@ func (t *structOutput) renameHeaders(ctx context.Context, s *structSource, aObj 
 				}
 			}
 		}
-		attr["Headers"] = out
+		if shared {
+			t.alloc.AllocAt(ref.ObjectNum, out)
+		} else {
+			attr["Headers"] = out
+		}
 	}
 }

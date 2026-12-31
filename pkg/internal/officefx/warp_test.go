@@ -43,7 +43,7 @@ func warpedBounds(frags []typeset.Fragment) (x0, y0, x1, y1 float64, n int) {
 			case *typeset.Path:
 				n++
 				for _, op := range v.Ops {
-					for _, p := range op.P[:opPoints(op.Kind)] {
+					for _, p := range op.P[:op.Kind.Points()] {
 						x0, y0, x1, y1 = min(x0, p.X), min(y0, p.Y), max(x1, p.X), max(y1, p.Y)
 					}
 				}
@@ -135,7 +135,7 @@ func TestWarpText_SetsGlyphsOnAPath(t *testing.T) {
 				t.Errorf("fit %v glyph %d: %d glyphs, invisible %v", fit, i, len(tx.Glyphs), tx.Invisible)
 			}
 			// The glyph's baseline lies pathOffset ems below the path.
-			y := mapPoint(g.Transform, typeset.Point{X: 10, Y: 100}).Y
+			y := g.Transform.Apply(typeset.Point{X: 10, Y: 100}).Y
 			if want := 30 + pathOffset*10*k; math.Abs(y-want) > 1e-9 {
 				t.Errorf("fit %v glyph %d: baseline at %v, want %v", fit, i, y, want)
 			}
@@ -143,18 +143,10 @@ func TestWarpText_SetsGlyphsOnAPath(t *testing.T) {
 	}
 }
 
-func TestWarpText_DrawsUnwarpedPastItsBounds(t *testing.T) {
+func TestWarpText_DrawsATurnedTextUnwarped(t *testing.T) {
 	box := typeset.Rect{Width: 100, Height: 50}
-	run := blockRun(10)
-	run.Glyphs = make([]typeset.Glyph, MaxWarpGlyphs+1)
-	m := typeset.Matrix{A: 1, D: 1, E: 3}
-	out, notes, err := WarpText(context.Background(), []typeset.Fragment{run}, m, &Warp{Lanes: lanesOf(box, "t", "b")}, &text.Outlines{})
-	if err != nil || !notes.Capped || len(out) != 1 || out[0].(*typeset.Group).Transform != m {
-		t.Errorf("err %v, notes %+v, %d fragments; want the text unwarped", err, notes, len(out))
-	}
-	// A turned text is not warped either.
 	turned := typeset.Matrix{B: 1, C: -1}
-	out, _, _ = WarpText(context.Background(), []typeset.Fragment{blockRun(10)}, turned, &Warp{Lanes: lanesOf(box, "t", "b")}, &text.Outlines{})
+	out, _, _ := WarpText(context.Background(), []typeset.Fragment{blockRun(10)}, turned, &Warp{Lanes: lanesOf(box, "t", "b")}, &text.Outlines{})
 	if len(out) != 1 || out[0].(*typeset.Group).Transform != turned {
 		t.Error("a turned text was warped")
 	}
@@ -216,8 +208,8 @@ func TestWarpText_SetsLinesOutsideTheirPath(t *testing.T) {
 		}
 		for line := range 2 {
 			y := 100 + 12*float64(line)
-			a := mapPoint(out[2*line].(*typeset.Group).Transform, typeset.Point{X: 13, Y: y})
-			b := mapPoint(out[2*line+1].(*typeset.Group).Transform, typeset.Point{X: 19, Y: y})
+			a := out[2*line].(*typeset.Group).Transform.Apply(typeset.Point{X: 13, Y: y})
+			b := out[2*line+1].(*typeset.Group).Transform.Apply(typeset.Point{X: 19, Y: y})
 			r[line] = math.Hypot(a.X-50, a.Y-50)
 			gap[line] = math.Hypot(b.X-a.X, b.Y-a.Y)
 		}

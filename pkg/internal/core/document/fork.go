@@ -39,7 +39,6 @@ func (d *Document) Fork() *Document {
 		r:                       d.r,
 		size:                    d.size,
 		fontCache:               make(map[int]any),
-		cmapCache:               make(map[int]any),
 		maxCacheSize:            d.maxCacheSize,
 		limits:                  d.limits,
 		Crypto:                  d.Crypto,

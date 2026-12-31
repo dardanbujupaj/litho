@@ -196,11 +196,11 @@ func fixFormXObjectResources(ctx context.Context, alloc *writer.ObjAllocator, do
 		if !ok || stream.Dict == nil {
 			continue
 		}
-		if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype != "Form" {
+		if subtype, _ := liveValue(ctx, alloc, doc, stream.Dict["Subtype"]).(ast.PdfName); subtype != "Form" {
 			continue
 		}
 
-		data, err := doc.DecodeStream(ctx, stream)
+		data, err := doc.DecodeContent(ctx, stream)
 		if err != nil || len(data) == 0 {
 			continue
 		}
@@ -251,7 +251,7 @@ func fixTilingPatternResources(ctx context.Context, alloc *writer.ObjAllocator, 
 			continue
 		}
 
-		data, err := doc.DecodeStream(ctx, stream)
+		data, err := doc.DecodeContent(ctx, stream)
 		if err != nil || len(data) == 0 {
 			continue
 		}
@@ -302,7 +302,7 @@ func fixType3FontResources(ctx context.Context, alloc *writer.ObjAllocator, doc 
 		if fd == nil {
 			continue
 		}
-		if subtype, _ := fd["Subtype"].(ast.PdfName); subtype != "Type3" {
+		if subtype, _ := liveValue(ctx, alloc, doc, fd["Subtype"]).(ast.PdfName); subtype != "Type3" {
 			continue
 		}
 		charProcs, err := document.ResolveDict(ctx, doc, fd["CharProcs"])
@@ -324,7 +324,7 @@ func fixType3FontResources(ctx context.Context, alloc *writer.ObjAllocator, doc 
 			if err != nil {
 				continue
 			}
-			data, err := doc.DecodeStream(ctx, stream)
+			data, err := doc.DecodeContent(ctx, stream)
 			if err != nil || len(data) == 0 {
 				continue
 			}

@@ -13,7 +13,7 @@ import (
 func Tint(m *image.Alpha, c typeset.Color) *image.NRGBA {
 	b := m.Bounds()
 	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	r, g, bl, a := channel(c.R), channel(c.G), channel(c.B), unit(c.A)
+	r, g, bl, a := channel(c.R), channel(c.G), channel(c.B), numeric.Unit(c.A)
 	for y := 0; y < b.Dy(); y++ {
 		src := m.Pix[m.PixOffset(b.Min.X, b.Min.Y+y):]
 		dst := out.Pix[y*out.Stride:]
@@ -30,7 +30,7 @@ func Tint(m *image.Alpha, c typeset.Color) *image.NRGBA {
 // images share a size; the pixels of dst outside m are left as they are.
 func Paint(dst *image.NRGBA, m *image.Alpha, c typeset.Color) {
 	b := dst.Bounds().Intersect(m.Bounds())
-	sr, sg, sb, sa := unit(c.R), unit(c.G), unit(c.B), unit(c.A)
+	sr, sg, sb, sa := numeric.Unit(c.R), numeric.Unit(c.G), numeric.Unit(c.B), numeric.Unit(c.A)
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			a := float64(float64(m.Pix[m.PixOffset(x, y)]) / 255 * sa)
@@ -62,15 +62,7 @@ func Mask(img *image.NRGBA, m *image.Alpha) {
 	}
 }
 
-// unit clamps v to [0, 1], NaN to 0.
-func unit(v float64) float64 {
-	if !numeric.Positive(v) {
-		return 0
-	}
-	return min(v, 1)
-}
-
 // channel returns the byte of the colour channel v.
 func channel(v float64) uint8 {
-	return byteOf(unit(v) * 255)
+	return byteOf(numeric.Unit(v) * 255)
 }

@@ -52,7 +52,7 @@ func (p *pageWriter) late(ctx context.Context, l *Late, opacity float64) error {
 	p.forms++
 	name := fmt.Sprintf("Fm%d", p.forms)
 	p.xobjs = append(p.xobjs, xobjUse{name: name, ref: form.ref})
-	fmt.Fprintf(&p.buf, "/%s Do\n", name)
+	p.named(name, "Do")
 	return nil
 }
 
@@ -79,6 +79,9 @@ func (w *docWriter) drawLate(ctx context.Context, l *Late, index int) ([]Fragmen
 func (w *docWriter) writeLate(ctx context.Context) error {
 	w.lateForms = nil
 	for i, form := range w.lateOrder {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("writing page %d: %w", form.index+1, err)
+		}
 		// What draws it goes with the last page that needs it.
 		w.lateOrder[i] = nil
 		content, err := w.drawLate(ctx, form.late, form.index)

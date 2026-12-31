@@ -32,20 +32,7 @@ import (
 //     prstShdw) of absolutely anchored shapes as vector copies under them,
 //     as PowerPoint prints them ([officefx.PresetCopies]).
 func (r *reader) effectList(spPr, style *ooxml.Element) *css.OfficeEffects {
-	l := ooxml.ParseEffectList(spPr, style, r.theme)
-	for _, n := range l.Undrawn {
-		r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a drawing's %s is not drawn", n))
-	}
-	if p := l.Effects.Preset; p != nil {
-		if _, _, ok := officefx.PresetCopies(p); !ok {
-			r.warn(warn.ContentUnsupported, warn.Omitted, "a drawing's preset shadow "+p.Name+" is not drawn")
-			l.Effects.Preset = nil
-		}
-	}
-	if l.Effects == (css.OfficeEffects{}) {
-		return nil
-	}
-	return &l.Effects
+	return ooxml.DrawnEffects(spPr, style, r.theme, r.warn)
 }
 
 // lateWarnings gathers the warnings of the drawings' effects, which are
@@ -55,6 +42,18 @@ type lateWarnings struct {
 	mu   sync.Mutex
 	list []typeset.Warning
 	seen map[string]bool
+}
+
+// notLaidOut adds the warning for a text called what that err keeps from
+// being laid out. An error that ends the conversion drops its warnings.
+func (l *lateWarnings) notLaidOut(what string, err error) {
+	l.add(warn.TextNotLaidOut, warn.Omitted, what+" could not be laid out: "+err.Error())
+}
+
+// lateOf returns the late warnings of the conversion of ctx, nil for none.
+func lateOf(ctx context.Context) *lateWarnings {
+	l, _ := ctx.Value(lateKey{}).(*lateWarnings) // a type assertion, nil when absent
+	return l
 }
 
 // lateKey addresses the lateWarnings of a conversion on its context.
@@ -102,7 +101,7 @@ func underEffects(ctx context.Context, leaves []leaf, rect typeset.Rect, pixels 
 			continue
 		}
 		box := l.box(rect)
-		src := l.effectSource(box)
+		src := l.effectSource(limits.BudgetFrom(ctx), box)
 		frags, notes, err := officefx.Under(ctx, src, l.fx, pixels)
 		if l.fx.Preset != nil && err == nil {
 			copies, _ := officefx.PresetUnder(src, l.fx.Preset)
@@ -138,22 +137,22 @@ func underEffects(ctx context.Context, leaves []leaf, rect typeset.Rect, pixels 
 // effectSource returns what the effects of a leaf whose box is box are
 // drawn from ([underEffects]): a picture's box, or a shape's fills and
 // outlines, as its silhouette and its content.
-func (l *leaf) effectSource(box typeset.Rect) *officefx.Source {
+func (l *leaf) effectSource(mem *limits.Budget, box typeset.Rect) *officefx.Source {
 	var content []typeset.Fragment
 	var paths []effect.Path
 	if l.pic != nil {
 		if l.pic.Source != nil {
 			content = []typeset.Fragment{&typeset.Image{Rect: box, Source: l.pic.Source}}
 		}
-		paths = []effect.Path{{Ops: ooxml.RectPath(box).Ops}}
+		paths = []effect.Path{{Ops: typeset.RectOps(box)}}
 	} else {
-		for _, f := range opaque(l.style.Paint(l.geom, box)) {
+		for _, f := range opaque(l.style.Paint(mem, l.geom, box)) {
 			p, ok := f.(*typeset.Path)
 			if !ok {
 				continue
 			}
 			content = append(content, p)
-			paths = append(paths, officefx.Outlines(p)...)
+			paths = append(paths, officefx.Outlines(mem, p)...)
 		}
 	}
 	return &officefx.Source{Paths: paths, Bounds: box, Content: content}

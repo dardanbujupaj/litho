@@ -79,7 +79,7 @@ func ReadSMaskInData(ctx context.Context, doc *document.Document, stream ast.Pdf
 	}
 	img, err := jpx.Describe(data, limits.ScaleImageCap(doc.Limits(), jpx.DefaultMaxSamples))
 	if err != nil {
-		return nil, fmt.Errorf("%w: reading the JPEG 2000 header: %w", ErrDataSoftMask, err)
+		return nil, fmt.Errorf("%w: reading the JPEG 2000 header: %w", ErrDataSoftMask, filter.JPXError(err))
 	}
 	channels, err := img.Channels()
 	if err != nil {
@@ -118,7 +118,7 @@ func ReadSMaskInData(ctx context.Context, doc *document.Document, stream ast.Pdf
 	if err != nil {
 		// Render runs below the document, so a panic its workers recovered
 		// is logged here, with the document logger.
-		return nil, fmt.Errorf("%w: decoding the JPEG 2000 opacity: %w", ErrDataSoftMask, panicerr.Log(doc.Logger, err))
+		return nil, fmt.Errorf("%w: decoding the JPEG 2000 opacity: %w", ErrDataSoftMask, filter.JPXError(panicerr.Log(doc.Logger, err)))
 	}
 	return mask, nil
 }
@@ -155,7 +155,8 @@ func Unpremultiply(samples, alpha []byte, pixels, comps int) {
 // a reader that meets both keeps the mask the dictionary names, as one
 // without /SMaskInData support does. A stencil mask paints no colour of its
 // own (8.9.6.2), so its data's opacity has nothing to apply to. A mask that
-// cannot be read is left out, and the image paints opaque.
+// cannot be read is left out, and the image paints opaque, unless a limit refused
+// it ([limits.Refused]).
 func paintedDataMask(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream) *DataSoftMask {
 	dict := stream.Dict
 	if _, present := dict["SMaskInData"]; !present {
@@ -187,6 +188,7 @@ func paintedDataMask(ctx context.Context, doc *document.Document, name ast.PdfNa
 	}
 	m, err := ReadSMaskInData(ctx, doc, stream, width, height)
 	if err != nil {
+		limits.Refused(ctx, err)
 		doc.Logger.Debug("painting a JPEG 2000 image without the soft mask of its data",
 			slog.String("image", string(name)), slog.Any("err", err))
 		return nil

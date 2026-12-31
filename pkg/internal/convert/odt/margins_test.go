@@ -1,10 +1,15 @@
 package odt
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/text"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // TestMargins_Caller checks where the body and the border of a page of a
@@ -45,5 +50,109 @@ func TestMargins_Caller(t *testing.T) {
 			!near(inset[css.Top], tc.frame[0], 0.1) || !near(inset[css.Left], tc.frame[1], 0.1) {
 			t.Errorf("%s: body at %v, border at %v, want %v and %v down and in", tc.name, box.Margin, inset, tc.body, tc.frame)
 		}
+	}
+}
+
+// headedDoc returns a document of n pages under header and footer.
+func headedDoc(header, footer string, n int) doc {
+	return doc{
+		styles:      `<text:list-style style:name="L"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/></text:list-style>`,
+		autoStyles:  `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin="2cm"/></style:page-layout>`,
+		masters:     `<style:master-page style:name="Standard" style:page-layout-name="pm1"><style:header>` + header + `</style:header><style:footer>` + footer + `</style:footer></style:master-page>`,
+		contentAuto: `<style:style style:name="pb" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:break-before="page"/></style:style>`,
+		body:        `<text:p>a</text:p>` + strings.Repeat(`<text:p text:style-name="pb">a</text:p>`, n-1),
+	}
+}
+
+// TestMargins_NumbersOfTheirOwn numbers the lists and headings of a header
+// from the first on every page, and the body's as if the header had none.
+func TestMargins_NumbersOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	const list = `<text:list text:style-name="L" text:continue-numbering="true"><text:list-item><text:p>%</text:p></text:list-item></text:list>`
+	d := headedDoc(strings.Replace(list, "%", "head <text:page-number/>", 1)+`<text:h text:outline-level="1">Head</text:h>`, "", 2)
+	d.styles += `<text:outline-style style:name="Outline"><text:outline-level-style text:level="1" style:num-format="1" style:num-suffix="."/></text:outline-style>`
+	d.body += strings.Replace(list, "%", "body", 1) + `<text:h text:outline-level="1">Body</text:h>`
+	doc := convertDoc(t, d.pack(t), office.Options{})
+	if len(doc.Pages) != 2 || len(doc.Outline) != 1 {
+		t.Fatalf("%d pages and %d bookmarks, want 2 and 1", len(doc.Pages), len(doc.Outline))
+	}
+	for i, pg := range doc.Pages {
+		for _, l := range strings.Split(pageText(pg), "\n") {
+			if l != "a" && !strings.HasPrefix(l, "1.") {
+				t.Errorf("page %d: line %q, want it numbered 1.", i, l)
+			}
+		}
+	}
+}
+
+// TestMargins_Shared lays out once the header and footer that show nothing
+// of the page, gives each page links of its own, and lays out anew those
+// that show its number.
+func TestMargins_Shared(t *testing.T) {
+	t.Parallel()
+	const link = `<text:p><text:a xlink:href="https://example.com/">Site</text:a></text:p>`
+	box := func(content string) string {
+		return `<text:p><draw:frame text:anchor-type="paragraph" svg:width="3cm" svg:height="1cm"><draw:text-box><text:p>` + content + `</text:p></draw:text-box></draw:frame></text:p>`
+	}
+	for name, tc := range map[string]struct {
+		footer string
+		shared bool
+	}{
+		"text":         {`<text:p>Static</text:p>`, true},
+		"drawing":      {box("Static"), true},
+		"number":       {`<text:p><text:page-number/></text:p>`, false},
+		"count":        {`<text:p><text:page-count/></text:p>`, false},
+		"continuation": {`<text:p><text:page-continuation text:select-page="next" text:string-value="more"/></text:p>`, false},
+		"text box":     {box("<text:page-number/>"), false},
+	} {
+		b := newTestBuilder(t, headedDoc(link, tc.footer, 1))
+		b.pages.start("Standard", 0)
+		var content, front [4]typeset.Fragment
+		var links [4]typeset.Link
+		for i := range content {
+			b.pages.pageFor(layout.PageInfo{Index: i})
+		}
+		for i := range content {
+			c := b.pages.marginContent(layout.PageInfo{Index: i}, 4)
+			fr := b.pages.marginFront(layout.PageInfo{Index: i})
+			l := b.pages.marginLinks(layout.PageInfo{Index: i})
+			if len(c) == 0 || len(l) != 1 || (len(fr) > 0) != strings.Contains(tc.footer, "draw:frame") {
+				t.Fatalf("%s: page %d: %d fragments, %d over the body, %d links", name, i, len(c), len(fr), len(l))
+			}
+			content[i], links[i] = c[0], l[0]
+			if len(fr) > 0 {
+				front[i] = fr[0]
+			}
+		}
+		// The pages between are the first and a right one.
+		if shared := content[1] == content[3]; shared != tc.shared {
+			t.Errorf("%s: margins shared %v, want %v", name, shared, tc.shared)
+		}
+		if front[1] != nil && (front[1] == front[3]) != tc.shared {
+			t.Errorf("%s: drawings shared %v, want %v", name, front[1] == front[3], tc.shared)
+		}
+		if p := links[1].Parent; p == nil || p == links[3].Parent {
+			t.Errorf("%s: the links of two pages share the element %v", name, p)
+		}
+	}
+}
+
+// TestMargins_NotLaidOut leaves out, with one warning, a header that no font
+// of the index draws.
+func TestMargins_NotLaidOut(t *testing.T) {
+	t.Parallel()
+	b := newTestBuilder(t, headedDoc(`<text:p>Head</text:p>`, `<text:p>Foot</text:p>`, 1))
+	b.pages.start("Standard", 0)
+	b.pages.pageFor(layout.PageInfo{})
+	none, err := text.NewFonts(t.Context(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.fonts = none; b.pages.marginContent(layout.PageInfo{}, 1) != nil {
+		t.Error("a header drawn without a font")
+	}
+	b.pages.measure(b.pages.entries[0].geom.header, 1)
+	if b.err != nil || len(b.warnings) != 1 || b.warnings[0].Code != warn.TextNotLaidOut || b.warnings[0].Effect != warn.Omitted {
+		t.Errorf("error %v, warnings %+v, want one for the header", b.err, b.warnings)
 	}
 }

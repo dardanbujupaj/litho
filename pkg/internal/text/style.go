@@ -14,12 +14,16 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxFontSize bounds [Style.Size], and the magnitude of [Style.LetterSpacing]
-// and [Style.WordSpacing], in points. Overflow guard, not spec-mandated:
-// go-text's HarfBuzz scales glyph metrics in 32-bit integers, which stay
-// exact for any glyph at sizes up to 1000 points, and documents never set
-// type larger than a poster headline.
-const maxFontSize = 1000
+// MaxFontSize bounds [Style.Size], and the magnitude of the spacings of a
+// [Style], in points. The converters take their own bound from it, and report
+// larger text with [LargerSize]. Not spec-mandated: Word takes sizes up to
+// 1638 points (ECMA-376 Part 1, 17.3.2.38), but the Splash renderer
+// of poppler 26.11 draws no text of more than 1440, at any resolution. It also keeps
+// the widths of lines within go-text's 32-bit fixed point.
+const MaxFontSize = 1440
+
+// LargerSize warns of text laid out at [MaxFontSize] that asks for more.
+var LargerSize = fmt.Sprintf("a font size above %d points was laid out at %d points", MaxFontSize, MaxFontSize)
 
 // Style is what a converter asks for one run of text.
 type Style struct {
@@ -82,7 +86,7 @@ type Style struct {
 	// Autospace is the space, in points, added between an ideograph and
 	// a letter of another script when AutospaceAlpha is set, or a digit
 	// when AutospaceNumeric is, CSS text-autospace (CSS Text 4, 8.2). Its
-	// magnitude is at most 1000.
+	// magnitude is at most [MaxFontSize].
 	Autospace                        float64
 	AutospaceAlpha, AutospaceNumeric bool
 	// NoSpacingTrim keeps the full width of adjacent fullwidth
@@ -114,7 +118,8 @@ type Style struct {
 	// table cell as the columns of a vertical section. [Fonts.Layout]
 	// ignores it.
 	WordColumn bool
-	// Size is the font size in points, greater than 0 and at most 1000.
+	// Size is the font size in points, greater than 0 and at most
+	// [MaxFontSize].
 	Size float64
 	// Lang is the BCP 47 language tag of the text, "" when unknown. It
 	// selects language-specific shaping and, for Chinese, Japanese and
@@ -124,22 +129,23 @@ type Style struct {
 	Color typeset.Color
 	// LetterSpacing is added after every character cluster, in points,
 	// as CSS letter-spacing does. It may be negative; its magnitude is at
-	// most 1000.
+	// most [MaxFontSize].
 	LetterSpacing float64
 	// WordSpacing is added to every word separator (U+0020 SPACE, U+00A0
 	// NO-BREAK SPACE and a few script-specific separators), in points. It
-	// may be negative; its magnitude is at most 1000.
+	// may be negative; its magnitude is at most
+	// [MaxFontSize].
 	WordSpacing float64
 	// GridSpace is added after every character cluster, in points, once,
 	// whatever its width, as Word spaces the characters of a document grid
 	// of lines and characters. It may be negative; its magnitude is at
-	// most 1000. [Fonts.Layout] ignores it.
+	// most [MaxFontSize]. [Fonts.Layout] ignores it.
 	GridSpace float64
 	// GridCell sets every character cluster that starts with a wide or
 	// fullwidth character in the whole cells of this width, in points, its
 	// drawing centred in them, as Word snaps characters to a character
 	// grid (see snapToCells), in a horizontal line; 0 for none, else at
-	// most 1000. [Fonts.Layout] ignores it.
+	// most [MaxFontSize]. [Fonts.Layout] ignores it.
 	GridCell float64
 	// Scale scales the glyphs horizontally, the Office formats' text
 	// scale: [Fonts.Shape] shapes at the natural advances, lays the
@@ -436,23 +442,23 @@ func printerScale(size float64) float64 {
 
 // validate reports whether s can be laid out.
 func (s Style) validate() error {
-	if !numeric.Positive(s.Size) || s.Size > maxFontSize {
-		return fmt.Errorf("%w: size %v outside (0, %d]", ErrInvalidStyle, s.Size, maxFontSize)
+	if !numeric.Positive(s.Size) || s.Size > MaxFontSize {
+		return fmt.Errorf("%w: size %v outside (0, %d]", ErrInvalidStyle, s.Size, MaxFontSize)
 	}
-	if !finiteWithin(s.LetterSpacing, maxFontSize) {
-		return fmt.Errorf("%w: letter spacing %v outside [-%d, %d]", ErrInvalidStyle, s.LetterSpacing, maxFontSize, maxFontSize)
+	if !finiteWithin(s.LetterSpacing, MaxFontSize) {
+		return fmt.Errorf("%w: letter spacing %v outside [-%d, %d]", ErrInvalidStyle, s.LetterSpacing, MaxFontSize, MaxFontSize)
 	}
 	if !finiteWithin(s.Oblique, 90) || !finiteWithin(s.Stretch, 1000) || s.Stretch < 0 {
 		return fmt.Errorf("%w: oblique angle %v or stretch %v out of range", ErrInvalidStyle, s.Oblique, s.Stretch)
 	}
-	if !finiteWithin(s.Autospace, maxFontSize) {
-		return fmt.Errorf("%w: autospace %v outside [-%d, %d]", ErrInvalidStyle, s.Autospace, maxFontSize, maxFontSize)
+	if !finiteWithin(s.Autospace, MaxFontSize) {
+		return fmt.Errorf("%w: autospace %v outside [-%d, %d]", ErrInvalidStyle, s.Autospace, MaxFontSize, MaxFontSize)
 	}
-	if !finiteWithin(s.GridSpace, maxFontSize) || !finiteWithin(s.GridCell, maxFontSize) || s.GridCell < 0 {
+	if !finiteWithin(s.GridSpace, MaxFontSize) || !finiteWithin(s.GridCell, MaxFontSize) || s.GridCell < 0 {
 		return fmt.Errorf("%w: grid spacing %v or cell %v out of range", ErrInvalidStyle, s.GridSpace, s.GridCell)
 	}
-	if !finiteWithin(s.WordSpacing, maxFontSize) {
-		return fmt.Errorf("%w: word spacing %v outside [-%d, %d]", ErrInvalidStyle, s.WordSpacing, maxFontSize, maxFontSize)
+	if !finiteWithin(s.WordSpacing, MaxFontSize) {
+		return fmt.Errorf("%w: word spacing %v outside [-%d, %d]", ErrInvalidStyle, s.WordSpacing, MaxFontSize, MaxFontSize)
 	}
 	if s.Scale != 0 && (!numeric.Finite(s.Scale) || s.Scale < typeset.MinHScale || s.Scale > typeset.MaxHScale) {
 		return fmt.Errorf("%w: scale %v outside [%v, %v]", ErrInvalidStyle, s.Scale, typeset.MinHScale, typeset.MaxHScale)

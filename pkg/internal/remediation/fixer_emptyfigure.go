@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/compliance"
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -14,15 +16,20 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
-// maxDestSweepDepth bounds how deep the sweep for destinations naming a removed
-// Figure descends into the values written directly inside one object. Anti-DoS
-// guard, not spec-mandated: each step of a /Next chain of actions written
-// inline (ISO 32000-1, 12.6.2, Table 193) nests an array and a dictionary, so
-// twice [maxActionChainDepth] reaches every action the action splice reaches,
-// while a crafted value nested deeper cannot grow the goroutine stack with it.
-const maxDestSweepDepth = 2 * maxActionChainDepth
+// maxNumberTreeEditDepth bounds how deep [emptyFigures.editParentTree]
+// rewrites a /ParentTree, which it does from the leaves up. Anti-DoS guard, not
+// spec-mandated. A tree nested deeper leaves every Figure in place, for
+// [fixFigureAlt] to give its text.
+const maxNumberTreeEditDepth = 64
+
+// maxDirectFigureHops bounds how many /K arrays written as objects of their own
+// [emptyFigures.directGoes] follows from one Figure written directly to the
+// next. Anti-DoS guard, not spec-mandated. A Figure past it stays, for
+// [fixFigureAlt] to give its text.
+const maxDirectFigureHops = 200
 
 // destinationViews lists the names that follow the target of an explicit
 // destination (ISO 32000-1, 12.3.2.2, Table 151). An array whose second entry
@@ -201,6 +208,9 @@ type emptyFigures struct {
 	// the order the walk reached them.
 	elems map[int]ast.PdfDict
 	order []int
+	// inner lists the same elements with those an element's /K reaches ahead
+	// of it, the order their verdicts are taken in.
+	inner []int
 	// arrays marks the /K arrays written as objects of their own that the
 	// walk read, each read once: the direct elements such an array holds can
 	// each name it again as their /K.
@@ -230,9 +240,9 @@ type emptyFigures struct {
 	// annotKeys holds the /StructParent keys the pages' annotations carry,
 	// loaded on first use.
 	annotKeys map[int]bool
-	verdicts  map[int]bool
-	roleMap   map[ast.PdfName]ast.PdfName
-	profile   string
+	// verdicts says of each Figure judged so far whether it goes.
+	verdicts map[int]bool
+	reader   *compliance.FigureReader
 	// direct reports that the walk met a Figure written directly in a /K
 	// that lacks alternate text.
 	direct bool
@@ -241,6 +251,10 @@ type emptyFigures struct {
 	// the array's object number and the object number of the Figure's /Pg: a
 	// shared array's verdict is reached once per path through it otherwise.
 	directVerdicts map[[2]int]bool
+	// inlineVerdicts caches the same of a Figure whose kids are written in it,
+	// by the identity of its dictionary, while [emptyFigures.dropDirect] takes
+	// the Figures out: each one that stays has those nested in it judged again.
+	inlineVerdicts map[unsafe.Pointer]bool
 	// sdNamed marks the Figures a structure destination beside a page
 	// destination names.
 	sdNamed map[int]bool
@@ -280,18 +294,19 @@ func newEmptyFigures(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 		claims:     make(map[int][]parentTreeClaim),
 		mcids:      make(map[int]map[int]bool),
 		verdicts:   make(map[int]bool),
-		roleMap:    compliance.LoadRoleMap(ctx, doc, root),
-		profile:    profile,
+		reader:     compliance.NewFigureReader(doc, compliance.LoadRoleMap(ctx, doc, root), profile),
 
 		directVerdicts: make(map[[2]int]bool),
 		sdNamed:        make(map[int]bool),
 	}
-	if !f.walk(ctx, root["K"], rootRef.ObjectNum, 0) {
-		doc.Logger.Debug("empty-figure: the structure tree cannot be read whole")
+	if !treewalk.Walk(ctx, func(s *treewalk.Stack[figureKid], at figureKid) bool {
+		f.kid(ctx, s, at)
+		return true
+	}, f.listed(ctx, root["K"], rootRef.ObjectNum)...) {
 		return nil
 	}
 	for _, num := range f.order {
-		if compliance.FigureNeedsAltText(ctx, doc, f.elems[num], f.roleMap, profile) {
+		if f.reader.NeedsAltText(ctx, f.elems[num]) {
 			f.figures[num] = true
 		}
 	}
@@ -357,63 +372,74 @@ func isStructElement(d ast.PdfDict) bool {
 	return hasType
 }
 
-// walk records the elements the /K value kObj lists, holder being the object
-// number of the node listing them, 0 for an element written inline, and
-// descends into each. A /K array written as an object of its own is read once
-// ([emptyFigures.arrays]), as an element is: walked anew wherever it is
-// reached, direct elements that name it again fan it out 2^depth. It reports false when the walk stopped at
-// [compliance.MaxStructTreeWalkDepth], the depth validation walks to, with part
-// of the tree unread.
-func (f *emptyFigures) walk(ctx context.Context, kObj ast.PdfObject, holder, depth int) bool {
-	if depth > compliance.MaxStructTreeWalkDepth || ctx.Err() != nil {
-		return false
-	}
+// figureKid is a kid the walk of the structure tree reads: kid, listed by the
+// node whose object number is holder, 0 for an element written inline. One with
+// done set ends the element of that number, once the walk has read every kid
+// below it.
+type figureKid struct {
+	kid          ast.PdfObject
+	holder, done int
+}
+
+// listed returns the kids the /K value kObj of holder lists. A /K array written
+// as an object of its own is read once ([emptyFigures.arrays]), as an element
+// is: walked anew wherever it is reached, direct elements that name it again fan
+// it out 2^depth.
+func (f *emptyFigures) listed(ctx context.Context, kObj ast.PdfObject, holder int) []figureKid {
 	if v, state := f.lookup(ctx, kObj); state == lookupFound {
 		if _, isArr := v.(ast.PdfArray); isArr && document.VisitedBefore(kObj, f.arrays) {
-			return true
+			return nil
 		}
 	}
-	for _, kid := range f.kids(ctx, kObj) {
-		switch v := kid.(type) {
-		case ast.PdfIndirectRef:
-			obj, _ := f.lookup(ctx, v)
-			elem, isDict := obj.(ast.PdfDict)
-			if !isDict || !isStructElement(elem) || v.ObjectNum <= 0 {
-				continue
-			}
-			if holder == 0 {
-				f.inlineHeld[v.ObjectNum] = true
-			} else {
-				f.holders[v.ObjectNum] = append(f.holders[v.ObjectNum], holder)
-			}
-			if _, seen := f.elems[v.ObjectNum]; seen {
-				continue
-			}
-			f.elems[v.ObjectNum] = elem
-			f.order = append(f.order, v.ObjectNum)
-			if !f.walk(ctx, elem["K"], v.ObjectNum, depth+1) {
-				return false
-			}
-		case ast.PdfDict:
-			if !isStructElement(v) {
-				continue
-			}
-			if compliance.FigureNeedsAltText(ctx, f.doc, v, f.roleMap, f.profile) {
-				f.direct = true
-			}
-			// An element written inline has no object number to write it
-			// back at, so what it names in /Ref stays named.
-			for _, target := range f.kids(ctx, v["Ref"]) {
-				if ref, isRef := target.(ast.PdfIndirectRef); isRef {
-					f.kept[ref.ObjectNum] = true
-				}
-			}
-			if !f.walk(ctx, v["K"], 0, depth+1) {
-				return false
+	entries := f.kids(ctx, kObj)
+	out := make([]figureKid, 0, len(entries)+1)
+	for _, kid := range entries {
+		out = append(out, figureKid{kid: kid, holder: holder})
+	}
+	return out
+}
+
+// kid records the element at.kid is, when it is one, and pushes its kids.
+func (f *emptyFigures) kid(ctx context.Context, s *treewalk.Stack[figureKid], at figureKid) {
+	if at.done > 0 {
+		f.inner = append(f.inner, at.done)
+		return
+	}
+	switch v := at.kid.(type) {
+	case ast.PdfIndirectRef:
+		obj, _ := f.lookup(ctx, v)
+		elem, isDict := obj.(ast.PdfDict)
+		if !isDict || !isStructElement(elem) || v.ObjectNum <= 0 {
+			return
+		}
+		if at.holder == 0 {
+			f.inlineHeld[v.ObjectNum] = true
+		} else {
+			f.holders[v.ObjectNum] = append(f.holders[v.ObjectNum], at.holder)
+		}
+		if _, seen := f.elems[v.ObjectNum]; seen {
+			return
+		}
+		f.elems[v.ObjectNum] = elem
+		f.order = append(f.order, v.ObjectNum)
+		s.Push(f.listed(ctx, elem["K"], v.ObjectNum)...)
+		s.Push(figureKid{done: v.ObjectNum})
+	case ast.PdfDict:
+		if !isStructElement(v) {
+			return
+		}
+		if f.reader.NeedsAltText(ctx, v) {
+			f.direct = true
+		}
+		// An element written inline has no object number to write it back at,
+		// so what it names in /Ref stays named.
+		for _, target := range f.kids(ctx, v["Ref"]) {
+			if ref, isRef := target.(ast.PdfIndirectRef); isRef {
+				f.kept[ref.ObjectNum] = true
 			}
 		}
+		s.Push(f.listed(ctx, v["K"], 0)...)
 	}
-	return true
 }
 
 // plan returns the object numbers of the Figures to remove, in ascending
@@ -462,47 +488,32 @@ func (f *emptyFigures) plan(ctx context.Context) ([]int, error) {
 	return removed, nil
 }
 
-// removable returns the object numbers of the Figures that go, in ascending
-// order.
+// removable judges every Figure and returns the object numbers of the ones
+// that go, in ascending order. A Figure is judged after those its /K reaches
+// ([emptyFigures.inner]).
 func (f *emptyFigures) removable(ctx context.Context) []int {
 	var out []int
-	for _, num := range slices.Sorted(maps.Keys(f.figures)) {
-		if f.goes(ctx, num, make(map[int]bool)) {
+	for _, num := range f.inner {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if f.figures[num] && f.judge(ctx, num) {
+			f.verdicts[num] = true
 			out = append(out, num)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 
-// goes reports whether the Figure at num encloses nothing and nothing keeps
-// it. onPath holds the Figures whose verdict waits on this one, so a /K cycle
-// answers that the Figure stays.
-func (f *emptyFigures) goes(ctx context.Context, num int, onPath map[int]bool) bool {
-	if verdict, done := f.verdicts[num]; done {
-		return verdict
-	}
-	if onPath[num] || ctx.Err() != nil {
+// judge reports whether the Figure at num encloses nothing and nothing keeps
+// it. A kid not judged yet leads back to the Figure, a /K cycle, and answers
+// that the Figure stays.
+func (f *emptyFigures) judge(ctx context.Context, num int) bool {
+	if f.kept[num] || (len(f.holders[num]) == 0 && !f.inlineHeld[num]) {
 		return false
 	}
-	if !f.figures[num] || f.kept[num] || (len(f.holders[num]) == 0 && !f.inlineHeld[num]) {
-		f.verdicts[num] = false
-		return false
-	}
-	onPath[num] = true
-	fig := f.elems[num]
-	verdict := true
-	for _, kid := range f.kids(ctx, fig["K"]) {
-		if f.encloses(ctx, fig, kid, onPath) {
-			verdict = false
-			break
-		}
-	}
-	if verdict {
-		verdict = !f.claimed(ctx, num)
-	}
-	delete(onPath, num)
-	f.verdicts[num] = verdict
-	return verdict
+	return f.enclosesNothing(ctx, f.elems[num], make(map[int]bool)) && !f.claimed(ctx, num)
 }
 
 // encloses reports whether kid, a kid of the Figure fig, may enclose content:
@@ -551,7 +562,7 @@ func (f *emptyFigures) encloses(ctx context.Context, fig ast.PdfDict, kid ast.Pd
 	if !isRef {
 		return !f.directGoes(ctx, dict, onPath)
 	}
-	return !f.goes(ctx, ref.ObjectNum, onPath)
+	return !f.verdicts[ref.ObjectNum]
 }
 
 // directGoes reports whether fig, a structure element written directly in a
@@ -559,15 +570,25 @@ func (f *emptyFigures) encloses(ctx context.Context, fig ast.PdfDict, kid ast.Pd
 // the value holding it names such an element, so no reference keeps it. A
 // /K array written as an object of its own is judged once per /Pg
 // ([emptyFigures.directVerdicts]), and one the verdict already waits on
-// answers that the Figure stays, as a /K cycle does in [emptyFigures.goes].
+// answers that the Figure stays, as a /K cycle does in [emptyFigures.judge].
 func (f *emptyFigures) directGoes(ctx context.Context, fig ast.PdfDict, onPath map[int]bool) bool {
-	if ctx.Err() != nil || len(onPath) > compliance.MaxStructTreeWalkDepth ||
-		!compliance.FigureNeedsAltText(ctx, f.doc, fig, f.roleMap, f.profile) {
+	if ctx.Err() != nil || len(onPath) > maxDirectFigureHops ||
+		!f.reader.NeedsAltText(ctx, fig) {
 		return false
 	}
 	ref, isRef := fig["K"].(ast.PdfIndirectRef)
 	if !isRef {
-		return f.enclosesNothing(ctx, fig, onPath)
+		// A verdict outlives no dictionary: [emptyFigures.dropDirect] holds the
+		// object they are written in for as long.
+		id := reflect.ValueOf(fig).UnsafePointer()
+		verdict, done := f.inlineVerdicts[id]
+		if !done {
+			verdict = f.enclosesNothing(ctx, fig, onPath)
+			if f.inlineVerdicts != nil {
+				f.inlineVerdicts[id] = verdict
+			}
+		}
+		return verdict
 	}
 	if onPath[ref.ObjectNum] {
 		return false
@@ -819,7 +840,7 @@ func (f *emptyFigures) formMCIDs(ctx context.Context, obj ast.PdfObject, res ast
 		return true
 	}
 	visited[ref.ObjectNum] = true
-	body, err := f.doc.DecodeStream(ctx, stream)
+	body, err := f.doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return false
 	}
@@ -839,7 +860,7 @@ func (f *emptyFigures) formMCIDs(ctx context.Context, obj ast.PdfObject, res ast
 func (f *emptyFigures) pinDestinations(ctx context.Context) (bool, error) {
 	pinned := false
 	pin := func(v ast.PdfObject) {
-		if f.pinValue(ctx, v, 0) {
+		if f.pinValue(ctx, v) {
 			pinned = true
 		}
 	}
@@ -854,10 +875,7 @@ func (f *emptyFigures) pinDestinations(ctx context.Context) (bool, error) {
 
 // pinValue keeps the Figures the destinations written in v name with no page
 // destination beside them, and reports whether it kept one.
-func (f *emptyFigures) pinValue(ctx context.Context, v ast.PdfObject, depth int) bool {
-	if depth > maxDestSweepDepth {
-		return false
-	}
+func (f *emptyFigures) pinValue(ctx context.Context, v ast.PdfObject) bool {
 	pinned := false
 	switch x := v.(type) {
 	case ast.PdfArray:
@@ -869,7 +887,7 @@ func (f *emptyFigures) pinValue(ctx context.Context, v ast.PdfObject, depth int)
 			}
 		}
 		for _, item := range x {
-			pinned = f.pinValue(ctx, item, depth+1) || pinned
+			pinned = f.pinValue(ctx, item) || pinned
 		}
 	case ast.PdfDict:
 		if num, names := f.structDestTarget(ctx, x["SD"], f.figures); names && !remoteAction(x) {
@@ -886,7 +904,7 @@ func (f *emptyFigures) pinValue(ctx context.Context, v ast.PdfObject, depth int)
 			if key == "SD" {
 				continue
 			}
-			pinned = f.pinValue(ctx, x[key], depth+1) || pinned
+			pinned = f.pinValue(ctx, x[key]) || pinned
 		}
 	}
 	return pinned
@@ -988,6 +1006,7 @@ func (f *emptyFigures) dropDirect(ctx context.Context, gone map[int]bool) int {
 			continue
 		}
 		node := resolveFromAllocOrDoc(ctx, f.alloc, f.doc, ast.PdfIndirectRef{ObjectNum: num})
+		f.inlineVerdicts = make(map[unsafe.Pointer]bool)
 		updated, n, changed := f.pruneElement(ctx, node, gone)
 		if changed {
 			dropped += n
@@ -1000,6 +1019,7 @@ func (f *emptyFigures) dropDirect(ctx context.Context, gone map[int]bool) int {
 		if !isArr {
 			continue
 		}
+		f.inlineVerdicts = make(map[unsafe.Pointer]bool)
 		kept, n, changed := f.pruneKids(ctx, arr, gone)
 		if !changed {
 			continue
@@ -1010,6 +1030,7 @@ func (f *emptyFigures) dropDirect(ctx context.Context, gone map[int]bool) int {
 		}
 		f.alloc.AllocAt(num, kept)
 	}
+	f.inlineVerdicts = nil
 	return dropped
 }
 
@@ -1219,13 +1240,13 @@ type parentTreeEdit func(ctx context.Context, key int, value ast.PdfObject) (ast
 // number, so the tree keeps its shape; replace reports that the returned value
 // must take the place of nodeObj in its parent, which happens only for a node
 // written inline. ok is false when a node does not resolve, a /Nums array is
-// malformed, or the walk stopped at [maxNameTreeWalkDepth]: ISO 32000-1, 7.9.7
-// gives a number tree the shape of a name tree. An absent tree is read whole.
+// malformed, or the walk stopped at [maxNumberTreeEditDepth]. An absent tree is
+// read whole.
 func (f *emptyFigures) editParentTree(ctx context.Context, nodeObj ast.PdfObject, edit parentTreeEdit, visited map[int]bool, depth int) (value ast.PdfObject, replace, ok bool) {
 	if nodeObj == nil {
 		return nil, false, true
 	}
-	if depth > maxNameTreeWalkDepth || ctx.Err() != nil {
+	if depth > maxNumberTreeEditDepth || ctx.Err() != nil {
 		return nodeObj, false, false
 	}
 	nodeRef, isRef := nodeObj.(ast.PdfIndirectRef)
@@ -1325,7 +1346,7 @@ func (f *emptyFigures) retarget(ctx context.Context, gone map[int]bool) (destCou
 	picker := newStructElemPicker(ctx, f.alloc, f.doc, catalog)
 	_, err := walkNumberedObjects(ctx, f.alloc, f.doc,
 		func(_ int, d ast.PdfDict) (ast.PdfDict, bool) {
-			out, changed := f.retargetValue(ctx, d, gone, picker, &counts, 0)
+			out, changed := f.retargetValue(ctx, d, gone, picker, &counts)
 			if !changed {
 				return nil, false
 			}
@@ -1333,7 +1354,7 @@ func (f *emptyFigures) retarget(ctx context.Context, gone map[int]bool) (destCou
 			return updated, isDict
 		},
 		func(_ int, a ast.PdfArray) (ast.PdfArray, bool) {
-			out, changed := f.retargetValue(ctx, a, gone, picker, &counts, 0)
+			out, changed := f.retargetValue(ctx, a, gone, picker, &counts)
 			if !changed {
 				return nil, false
 			}
@@ -1349,15 +1370,12 @@ func (f *emptyFigures) retarget(ctx context.Context, gone map[int]bool) (destCou
 // retargetValue returns v with the destinations written in it repointed, and
 // whether anything changed. Only values written inline are rewritten here; an
 // object v names is rewritten on its own turn of the sweep.
-func (f *emptyFigures) retargetValue(ctx context.Context, v ast.PdfObject, gone map[int]bool, picker *structElemPicker, counts *destCounts, depth int) (ast.PdfObject, bool) {
-	if depth > maxDestSweepDepth {
-		return v, false
-	}
+func (f *emptyFigures) retargetValue(ctx context.Context, v ast.PdfObject, gone map[int]bool, picker *structElemPicker, counts *destCounts) (ast.PdfObject, bool) {
 	switch x := v.(type) {
 	case ast.PdfArray:
 		var out ast.PdfArray
 		for i, item := range x {
-			if updated, changed := f.retargetValue(ctx, item, gone, picker, counts, depth+1); changed {
+			if updated, changed := f.retargetValue(ctx, item, gone, picker, counts); changed {
 				if out == nil {
 					out = slices.Clone(x)
 				}
@@ -1381,7 +1399,7 @@ func (f *emptyFigures) retargetValue(ctx context.Context, v ast.PdfObject, gone 
 			out[key] = value
 		}
 		for _, key := range slices.Sorted(maps.Keys(x)) {
-			if updated, changed := f.retargetValue(ctx, x[key], gone, picker, counts, depth+1); changed {
+			if updated, changed := f.retargetValue(ctx, x[key], gone, picker, counts); changed {
 				set(key, updated)
 			}
 		}

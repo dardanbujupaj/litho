@@ -3,7 +3,6 @@ package markdown
 import (
 	"context"
 
-	"github.com/gotenberg/litho/pkg/internal/compliance"
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
@@ -22,7 +21,18 @@ type node struct {
 	// numbering is the /ListNumbering attribute of a list (ISO 32000-1,
 	// 14.8.5.5, Table 347), "" when it states none.
 	numbering string
+	// holds is what [holdsBlock] found, once asked.
+	holds blockHold
 }
+
+// blockHold is what [holdsBlock] knows of a node.
+type blockHold uint8
+
+const (
+	holdUnread blockHold = iota
+	holdsNone
+	holdsSome
+)
 
 // pageContent names content of a page: a marked-content sequence, or the
 // operations that start within [start, end) of the page's content.
@@ -40,15 +50,10 @@ type pageContent struct {
 // header, footer or page number.
 const roleArtifact = "Artifact"
 
-// maxRoleMapChain caps how many /RoleMap entries a role is followed through.
-// Anti-DoS guard, not spec-mandated: ISO 32000-1, 14.7.3 maps a role to a
-// standard one, directly or through other roles, and a cycle maps it to none.
-// Real role maps chain one or two names deep.
-const maxRoleMapChain = 16
-
 // structTree builds the nodes of the document's structure tree, nil when it
 // has none. pageIndex maps a page reference to its index in the pages the
-// writer reads; content on any other page is left out.
+// writer reads; content on any other page is left out. A tree nested past
+// [document.MaxTreeDepth] is an error ([document.TreeTooDeep]).
 func structTree(ctx context.Context, doc *document.Document, pageIndex map[ast.PdfIndirectRef]int) (*node, error) {
 	catalog, err := document.ResolveCatalog(ctx, doc)
 	if err != nil || catalog == nil {
@@ -65,8 +70,9 @@ func structTree(ctx context.Context, doc *document.Document, pageIndex map[ast.P
 		visited:   make(map[int]bool),
 	}
 	top := &node{role: "Document"}
-	w.kids(ctx, top, root["K"], -1, 0)
-	if err := ctx.Err(); err != nil {
+	if err := document.Descend(ctx, ast.PdfArray{root["K"]}, position{parent: top, page: -1}, func(k ast.PdfObject, at position) (ast.PdfArray, position, error) {
+		return w.kid(ctx, k, at)
+	}); err != nil {
 		return nil, err
 	}
 	return top, nil
@@ -79,37 +85,43 @@ type structWalker struct {
 	roleMap   map[string]string
 	// visited holds the object numbers of the elements read: the structure
 	// tree is a tree (ISO 32000-1, 14.7.2), so one reached twice is
-	// malformed, and reading it again could recurse without end.
+	// malformed, and reading it again might not end.
 	visited map[int]bool
 }
 
-// kids appends to parent the nodes the /K value k names. page is the index
-// of the page the enclosing element's /Pg names, -1 when none does.
-func (w *structWalker) kids(ctx context.Context, parent *node, k ast.PdfObject, page, depth int) {
-	if depth > compliance.MaxStructTreeWalkDepth || ctx.Err() != nil {
-		return
-	}
-	if ref, ok := k.(ast.PdfIndirectRef); ok {
-		if w.visited[ref.ObjectNum] {
-			return
-		}
-		w.visited[ref.ObjectNum] = true
+// position is where the nodes of a list go: under parent, depth levels below the
+// top, with page the index of the page the enclosing element's /Pg names, -1
+// when none does.
+type position struct {
+	parent *node
+	page   int
+	depth  int
+}
+
+// kid appends to at.parent the node k names, an item of its /K, and
+// returns what k holds with the position it goes to.
+func (w *structWalker) kid(ctx context.Context, k ast.PdfObject, at position) (ast.PdfArray, position, error) {
+	if document.VisitedBefore(k, w.visited) {
+		return nil, at, nil
 	}
 	resolved, err := document.ResolveObject(ctx, w.doc, k)
 	if err != nil {
-		return
+		return nil, at, nil //nolint:nilerr // An unresolvable kid is null (ISO 32000-1, 7.3.10).
 	}
 	switch v := resolved.(type) {
 	case ast.PdfArray:
-		for _, kid := range v {
-			w.kids(ctx, parent, kid, page, depth)
-		}
+		return v, at, nil
 	case ast.PdfInt:
-		w.content(parent, page, intconv.Clamp(int64(v)))
+		w.content(at.parent, at.page, intconv.Clamp(int64(v)))
 	case ast.PdfDict:
 		if _, ok := v["S"]; ok {
-			parent.kids = append(parent.kids, w.element(ctx, v, page, depth+1))
-			return
+			// The nodes are rendered by recursion.
+			if at.depth == document.MaxTreeDepth {
+				return nil, at, document.TreeTooDeep("the structure tree")
+			}
+			n := w.element(ctx, v)
+			at.parent.kids = append(at.parent.kids, n)
+			return ast.PdfArray{v["K"]}, position{parent: n, page: w.pageOf(v, at.page), depth: at.depth + 1}, nil
 		}
 		// A marked-content reference (ISO 32000-1, 14.7.4.3, Table 324).
 		// One with /Stm marks content inside a form XObject or an
@@ -117,23 +129,23 @@ func (w *structWalker) kids(ctx context.Context, parent *node, k ast.PdfObject, 
 		// page's own sequences, and an object reference marks no text.
 		mcid, ok := v["MCID"].(ast.PdfInt)
 		if !ok {
-			return
+			return nil, at, nil
 		}
 		if _, inStream := v["Stm"]; inStream {
-			return
+			return nil, at, nil
 		}
-		w.content(parent, w.pageOf(v, page), intconv.Clamp(int64(mcid)))
+		w.content(at.parent, w.pageOf(v, at.page), intconv.Clamp(int64(mcid)))
 	}
+	return nil, at, nil
 }
 
-// element reads the structure element dict.
-func (w *structWalker) element(ctx context.Context, dict ast.PdfDict, page, depth int) *node {
+// element reads the structure element dict, without its kids.
+func (w *structWalker) element(ctx context.Context, dict ast.PdfDict) *node {
 	n := &node{role: w.standardRole(dict["S"])}
 	if alt, err := document.ResolveString(ctx, w.doc, dict["Alt"]); err == nil {
 		n.alt = document.DecodePdfString(alt)
 	}
 	n.numbering = listNumbering(ctx, w.doc, dict["A"])
-	w.kids(ctx, n, dict["K"], w.pageOf(dict, page), depth)
 	return n
 }
 
@@ -159,16 +171,29 @@ func (w *structWalker) pageOf(dict ast.PdfDict, page int) int {
 }
 
 // standardRole returns the standard structure type the /S value s maps to
-// through the role map (ISO 32000-1, 14.8.4), s itself when it maps to none.
+// through the role map (ISO 32000-1, 14.8.4), s itself when it maps to none, as
+// one of a cycle does. The map is rewritten to name the last role straight from
+// each one followed, so a chain is followed once.
 func (w *structWalker) standardRole(s ast.PdfObject) string {
 	name, _ := s.(ast.PdfName)
 	role := string(name)
-	for range maxRoleMapChain {
+	var chain []string
+	seen := make(map[string]bool)
+	for {
 		mapped, ok := w.roleMap[role]
 		if !ok || mapped == role {
 			break
 		}
+		if seen[role] {
+			role = string(name)
+			break
+		}
+		seen[role] = true
+		chain = append(chain, role)
 		role = mapped
+	}
+	for _, from := range chain {
+		w.roleMap[from] = role
 	}
 	return role
 }

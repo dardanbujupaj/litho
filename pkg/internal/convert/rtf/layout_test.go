@@ -95,6 +95,7 @@ func TestConvert_Layout(t *testing.T) {
 		{"default stop before the indent", `\fs20\li2000\fi-2000\tx-400 a\tab b\par`, "20,28:a 56,28:b"},
 		{"wide spaces in a row", `\fs20 aaaa aaaa aaaa aaaa aaaa aa            bbb\par`, "20,28:aaaa aaaa aaaa aaaa aaaa aa 20,38:bbb"},
 		{"wide spaces wrapped", `\wraptrsp\fs20 aaaa aaaa aaaa aaaa aaaa aa            bbb\par`, "20,28:aaaa aaaa aaaa aaaa aaaa aa 40,38:bbb"},
+		{"picture in an endnote", `\fs20 a{\footnote\ftnalt n{\pict` + pict + `}}\par`, "box 20,42+40x1 20,28:a 20,59:n 25,49+20x10"},
 		{"page break", `\fs20 a\par\page b\par`, "20,28:a | 20,28:b"},
 		{"page break in a paragraph", `\fs20 a\page b\par`, "20,28:a | 20,28:b"},
 		{"page break with its paragraph kept", `\spltpgpar\fs20 a\page\par b\par`, "20,28:a | 20,28:b"},

@@ -22,6 +22,10 @@ import (
 // at an ancestor would otherwise recurse until the stack is exhausted. A field
 // below it fails [ExtractSignatures] with [fieldname.ErrFormTooLarge]. It is
 // [fieldname.MaxTreeDepth], the depth the listing of the form reads.
+//
+// The walks that compare a document with its signed revision stop there too
+// without a word: verification starts with [ExtractSignatures] of the same
+// document, so none of its fields goes on past it.
 const maxFieldTreeDepth = fieldname.MaxTreeDepth
 
 // ExtractSignatures locates signature fields, extracts the PKCS#7 payload,
@@ -70,8 +74,13 @@ type sigWalkMode struct {
 	hash, names, first bool
 }
 
-// extractSignatures is [ExtractSignatures] under mode.
-func extractSignatures(ctx context.Context, doc *document.Document, mode sigWalkMode) ([]models.Signature, error) {
+// extractSignatures is [ExtractSignatures] under mode. What the file damages is
+// skipped, and what a limit refuses fails the walk ([limits.Whole]): it may hold
+// a signature.
+func extractSignatures(ctx context.Context, doc *document.Document, mode sigWalkMode) (_ []models.Signature, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	catalog, err := document.ResolveCatalog(ctx, doc)
 	if err != nil {
 		return nil, err
@@ -127,6 +136,10 @@ func appendAnnotationSignatures(
 ) {
 	pages, err := document.ResolvePages(ctx, doc, catalog)
 	if err != nil {
+		if limits.Field(err) != "" {
+			walk.err = err
+			return
+		}
 		doc.Logger.Debug("resolving pages for signature annotations", slog.Any("err", err))
 		return
 	}

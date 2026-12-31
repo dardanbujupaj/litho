@@ -1,10 +1,16 @@
 package page
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"image"
+	"maps"
+	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -14,34 +20,112 @@ var overBudget = models.Limits{MaxRenderPixels: 12_000}
 
 // TestSoftMaskPastBudget checks that a soft mask of the graphics state whose
 // group would pass the render pixel budget still masks (ISO 32000-1,
-// 11.6.5.2), rendered coarser, where it painted the red square unmasked.
+// 11.6.5.2): in bands of rows, each drawn at device resolution, up to
+// [maxMaskBands] of them, and coarser past that.
 func TestSoftMaskPastBudget(t *testing.T) {
 	t.Parallel()
+	// The mask's group, four planes and a layer, takes 50,000 pixels. The least
+	// budget the page fits leaves 7,500 beside the mask's values, half of which
+	// hold 7 rows of the group: 15 bands.
+	const whole = 100 * 100 * 5
 	for _, kind := range []string{"Luminosity", "Alpha"} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-			f := fixture{
-				page:    "/Resources << /ExtGState << /M << /SMask << /S /" + kind + " /G 5 0 R >> >> >> >>",
-				content: "0 0 1 rg 0 0 100 100 re f /M gs 1 0 0 rg 0 0 100 100 re f",
-				objs: []string{stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>",
-					"1 g 0 0 50 100 re f")},
-			}
-			doc, pg := open(t, f.bytes(), overBudget)
+		f := fixture{
+			page:    "/Resources << /ExtGState << /M << /SMask << /S /" + kind + " /G 5 0 R >> >> >> >>",
+			content: "0 0 1 rg 0 0 100 100 re f /M gs 1 0 0 rg 0 0 100 100 re f",
+			// The skipped image tells whether each band reports what the group
+			// leaves out.
+			objs: []string{stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /I 6 0 R >> >>",
+				"1 g 0 0 50 100 re f 1 g 50 0 m 70 0 l 50 100 l f 30 0 0 100 5 0 cm /I Do"),
+				stream("/Type /XObject /Subtype /Image /Width 0 /Height 0 /ColorSpace /DeviceGray /BitsPerComponent 8", "")},
+		}
+		render := func(t *testing.T, pixels int64) (*image.NRGBA, Report) {
+			t.Helper()
+			doc, pg := open(t, f.bytes(), models.Limits{MaxRenderPixels: pixels})
 			c, report, err := Render(context.Background(), doc, pg, f.options())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if report.CoarseMasks != 1 || len(report.Unsupported) != 0 {
-				t.Errorf("report %+v, want one coarse soft mask and nothing left out", report)
+			return c.Image(), report
+		}
+		for _, tc := range []struct {
+			name   string
+			pixels int64
+		}{{"a few bands", whole - 1}, {"most bands", 100 * 100}} {
+			t.Run(kind+" in "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				want, all := render(t, 1_000_000)
+				got, report := render(t, tc.pixels)
+				if all.Unsupported[Skipped] != 1 || !maps.Equal(all.Unsupported, report.Unsupported) || report.SkippedImages != 1 || report.CoarseMasks != 0 {
+					t.Errorf("report %+v, want %+v", report, all)
+				}
+				if !bytes.Equal(got.Pix, want.Pix) {
+					t.Error("the page drawn in bands is not the one drawn whole")
+				}
+			})
+		}
+	}
+}
+
+// TestSoftMaskPastBands checks that a soft mask that would take more than
+// [maxMaskBands] bands is drawn coarser, and that one whose masks have drawn
+// [maxBandedShare] budgets of pixels in bands is too.
+func TestSoftMaskPastBands(t *testing.T) {
+	t.Parallel()
+	// A row of the page's mask group takes 1,000 pixels of the 20,000 left
+	// beside a knockout group and the mask's values.
+	narrow := fixture{
+		page:    "/MediaBox [0 0 200 200] /Resources << /XObject << /G 6 0 R >> >>",
+		content: "0 0 1 rg 0 0 200 200 re f /G Do",
+		objs: []string{
+			stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group << /S /Transparency /CS /DeviceGray >>", "1 g 0 0 50 200 re f"),
+			stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true /K true >> /Resources << /ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>",
+				"/M gs 1 0 0 rg 0 0 100 100 re f"),
+		},
+	}
+	// Each state installs a mask of its own, of the whole page.
+	var many strings.Builder
+	states := ""
+	const masks = 20
+	for i := range masks {
+		states += fmt.Sprintf("/M%d << /SMask << /S /Luminosity /G 5 0 R >> >> ", i)
+		fmt.Fprintf(&many, "/M%d gs 1 0 0 rg 0 0 100 100 re f ", i)
+	}
+	repeated := fixture{
+		page:    "/Resources << /ExtGState << " + states + ">> >>",
+		content: many.String(),
+		objs:    []string{stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>", "1 g 0 0 50 100 re f")},
+	}
+	for name, tc := range map[string]struct {
+		f      fixture
+		pixels int64
+		coarse int
+	}{
+		"bands": {narrow, 50_000, 1},
+		// 16 budgets of 12,000 pixels hold 19 masks of 10,000.
+		"share": {repeated, 12_000, masks - 19},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc, pg := open(t, tc.f.bytes(), models.Limits{MaxRenderPixels: tc.pixels})
+			c, report, err := Render(t.Context(), doc, pg, tc.f.options())
+			if err != nil {
+				t.Fatal(err)
 			}
-			expect(t, c.Image(), 2, map[[2]int]rgb{{5, 50}: red, {40, 10}: red, {60, 50}: blue, {95, 90}: blue})
+			if report.CoarseMasks != tc.coarse || len(report.Unsupported) != 0 {
+				t.Errorf("report %+v, want %d coarse masks and nothing left out", report, tc.coarse)
+			}
+			img := c.Image()
+			expect(t, img, 2, map[[2]int]rgb{{5, img.Rect.Dy() - 10}: red})
+			if c := at(t, img, 95, img.Rect.Dy()-10); c == red {
+				t.Error("the mask hides nothing")
+			}
 		})
 	}
 }
 
 // TestSoftMaskPastReduction checks that a soft mask that does not fit the
-// render pixel budget even at [maxMaskReduction] hides what it masks rather
-// than showing it unmasked. Six nested knockout groups, which no renderer
+// render pixel budget even at [maxMaskReduction] ends the render, naming the
+// limit, rather than hide what the mask lets through. Six nested knockout groups, which no renderer
 // elides (11.4.6), hold the budget until a page-wide mask group has too few
 // pixels left even at 1/16 of the resolution.
 func TestSoftMaskPastReduction(t *testing.T) {
@@ -64,14 +148,13 @@ func TestSoftMaskPastReduction(t *testing.T) {
 		objs:    append([]string{mask}, objs...),
 	}
 	doc, pg := open(t, f.bytes(), models.Limits{MaxRenderPixels: 1_000_000})
-	c, report, err := Render(context.Background(), doc, pg, f.options())
-	if err != nil {
-		t.Fatal(err)
+	_, report, err := Render(context.Background(), doc, pg, f.options())
+	if !errors.Is(err, ErrTooLarge) || limits.Field(err) != "MaxRenderPixels" {
+		t.Errorf("Render() = %v, want ErrTooLarge naming MaxRenderPixels", err)
 	}
 	if report.Unsupported[TransparencyOverBudget] != 1 {
 		t.Errorf("report %v, want one soft mask over budget", report.Unsupported)
 	}
-	expect(t, c.Image(), 0, map[[2]int]rgb{{40, 960}: blue, {500, 500}: blue})
 }
 
 // TestGroupPastBudgetKeepsEffects checks that a transparency group past the
@@ -112,15 +195,14 @@ func TestGroupPastBudgetKeepsEffects(t *testing.T) {
 // TestPatternCellReturnsMaskPixels checks that the soft masks a tiling
 // pattern's cells render return their pixels to the render pixel budget
 // once the cells are drawn: the page's soft mask after the pattern fits the
-// budget only with them back, and was rendered coarser while the cell's
-// cached mask held them.
+// budget only with them back.
 func TestPatternCellReturnsMaskPixels(t *testing.T) {
 	t.Parallel()
 	gray := "/Type /XObject /Subtype /Form /Group << /S /Transparency /CS /DeviceGray >> "
 	f := fixture{
 		page: "/Resources << /Pattern << /P 5 0 R >> " +
 			"/ExtGState << /M << /SMask << /S /Luminosity /G 7 0 R >> >> >> >>",
-		content: "/Pattern cs /P scn 0 0 50 50 re f /M gs 1 0 0 rg 0 0 100 100 re f",
+		content: "/Pattern cs /P scn " + strings.Repeat("0 0 50 50 re f ", 80) + "/M gs 1 0 0 rg 0 0 100 100 re f",
 		objs: []string{
 			tilePattern("/PaintType 1 /BBox [0 0 50 50] /XStep 50 /YStep 50 "+
 				"/Resources << /ExtGState << /C << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>",
@@ -130,9 +212,9 @@ func TestPatternCellReturnsMaskPixels(t *testing.T) {
 		},
 	}
 	// The page's mask group over 100 x 100 pixels holds four planes and a
-	// layer, 50,000 pixels: it fits 51,000 with nothing else held, and not
-	// beside the cell mask's 2,500.
-	doc, pg := open(t, f.bytes(), models.Limits{MaxRenderPixels: 51_000})
+	// layer, 50,000 pixels: it fits with nothing else held, and not beside the
+	// values of the masks 80 fills drew, 625 pixels each.
+	doc, pg := open(t, f.bytes(), models.Limits{MaxRenderPixels: 50_500})
 	c, report, err := Render(context.Background(), doc, pg, f.options())
 	if err != nil {
 		t.Fatal(err)

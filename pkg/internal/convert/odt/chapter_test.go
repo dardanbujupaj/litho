@@ -3,6 +3,7 @@ package odt
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ func TestChapter_HeaderFollowsPage(t *testing.T) {
 // of two lines, where the saved content holds one, on a page box whose
 // header holds them: LibreOffice prints the body of that page a line
 // lower and the first page's body where it was (probe through the
-// pinned image; see [maxRunningHeadPasses]).
+// pinned image; see [office.RunningHeads]).
 func TestChapter_HeaderGrows(t *testing.T) {
 	long := "A very long chapter title that runs over more than one line of the header, so that the header grows when the field resolves on this page, as wide as it is"
 	auto := `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin="2cm"/>` +
@@ -156,6 +157,27 @@ func TestNotes_RestartNumbering(t *testing.T) {
 		got := callPattern.FindAllString(strings.Join(strings.Fields(docText(res)), ""), -1)
 		if strings.Join(got, "|") != tc.want {
 			t.Errorf("%s: notes %q, want %q", tc.mode, strings.Join(got, "|"), tc.want)
+		}
+	}
+}
+
+// TestNotes_NumbersUnsettled reports a footnote whose number, viii on the
+// first page and i on the second, moves its call to the other page at each
+// layout: viii does not fit the page's last line, i does.
+func TestNotes_NumbersUnsettled(t *testing.T) {
+	note := `<text:note text:note-class="footnote"><text:note-citation>i</text:note-citation><text:note-body><text:p text:style-name="N">n</text:p></text:note-body></text:note>`
+	cfg := `<text:notes-configuration text:note-class="footnote" style:num-format="i" text:start-value="0" text:footnotes-position="page" text:start-numbering-at="page"/>`
+	auto := `<style:style style:name="N" style:family="paragraph"><style:text-properties fo:font-size="2pt"/></style:style>` +
+		`<style:style style:name="P" style:family="paragraph"><style:paragraph-properties fo:orphans="0" fo:widows="0"/><style:text-properties fo:font-size="20pt"/></style:style>`
+	for width, want := range map[string]bool{"200pt": false, "142pt": true} {
+		pages := `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="` + width + `" fo:page-height="58pt" fo:margin="0pt"/></style:page-layout>`
+		body := `<text:p text:style-name="P">` + strings.Repeat(`a`+note, 7) + ` b` + note + `</text:p>`
+		res := convertDoc(t, doc{styles: cfg, autoStyles: pages, contentAuto: auto, masters: `<style:master-page style:name="Standard" style:page-layout-name="pm1"/>`, body: body}.pack(t), office.Options{})
+		warned := slices.ContainsFunc(res.Warnings, func(w typeset.Warning) bool {
+			return strings.HasPrefix(w.Message, "the footnote numbers of a page still moved")
+		})
+		if warned != want {
+			t.Errorf("page of %s: warnings %+v, want the numbers reported: %v", width, res.Warnings, want)
 		}
 	}
 }

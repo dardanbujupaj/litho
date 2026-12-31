@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -227,6 +228,7 @@ func (p *player) playWMF(data []byte) (frame box, w, h float64, err error) {
 		}
 	}
 	p.ref = ref
+	p.reach = reachOf(ref)
 	if ref.w() != 0 && ref.h() != 0 {
 		p.dc.winOrg = pt{X: ref.x0, Y: ref.y0}
 		p.dc.winExt = pt{X: ref.w(), Y: ref.h()}
@@ -266,8 +268,9 @@ func (p *player) unsizedInch(frame box) float64 {
 	return max(pixelsPerInch, max(frame.w(), frame.h())/maxUnsizedInches)
 }
 
-// firstWindow returns the window the records set before they draw, an
-// empty box when they set none.
+// firstWindow returns the window of the first SETWINDOWEXT record, at the
+// origin the records set before it, an empty box when no record sets one or
+// its extent is zero on a side.
 func (p *player) firstWindow(recs []byte) box {
 	var org, ext pt
 	var hasExt bool
@@ -415,7 +418,7 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 		if r.bad || !p.charge(pixelPoints) {
 			return
 		}
-		a := apply(p.matrix(), q)
+		a := p.matrix().Apply(q)
 		p.paint(&typeset.Path{Ops: rectOps(box{a.X, a.Y, a.X + 1, a.Y + 1}), Fill: &typeset.Fill{Color: p.color(c)}})
 	case metaIntersectClipRect, metaExcludeClipRect:
 		b := wmfRect(r, 0)
@@ -423,7 +426,7 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 			return
 		}
 		m := p.matrix()
-		a, c := apply(m, pt{X: b.x0, Y: b.y0}), apply(m, pt{X: b.x1, Y: b.y1})
+		a, c := m.Apply(pt{X: b.x0, Y: b.y0}), m.Apply(pt{X: b.x1, Y: b.y1})
 		p.intersectClip([]box{{a.X, a.Y, c.X, c.Y}}, fn == metaExcludeClipRect)
 	case metaSelectClipRegion:
 		o := p.object(uint32(r.u16(0)))
@@ -437,7 +440,7 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 	case metaDeleteObject:
 		p.deleteObject(uint32(r.u16(0)))
 	case metaCreatePenIndirect:
-		style, width, c := uint32(r.u16(0)), float64(r.i16(2)), r.u32(6)
+		style, width, c := uint32(r.u16(0)), math.Abs(float64(r.i16(2))), r.u32(6)
 		if !r.bad {
 			p.add(object{pen: &pen{style: style, width: width, color: p.color(c)}})
 		}
@@ -486,7 +489,7 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 			p.approximated("a region of several bands is drawn as the box around it")
 		}
 		m := p.matrix()
-		a, c := apply(m, pt{X: b.x0, Y: b.y0}), apply(m, pt{X: b.x1, Y: b.y1})
+		a, c := m.Apply(pt{X: b.x0, Y: b.y0}), m.Apply(pt{X: b.x1, Y: b.y1})
 		p.add(object{region: []box{{a.X, a.Y, c.X, c.Y}}})
 	case metaTextOut:
 		p.wmfTextOut(r)

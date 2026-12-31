@@ -30,6 +30,7 @@ var patternAttrs = []string{
 // with those its href chain gives, and the element whose children are
 // its content, the first of the chain that has element children.
 type patternSource struct {
+	el      *html.Node
 	attrs   map[string]string
 	content *html.Node
 }
@@ -37,11 +38,11 @@ type patternSource struct {
 // resolvePattern follows the href chain of the pattern element of id,
 // nil when id names no pattern element.
 func (r *renderer) resolvePattern(id string) *patternSource {
-	el := r.d.ids[id]
+	el := r.d.server(id)
 	if el == nil || el.Data != "pattern" {
 		return nil
 	}
-	ps := &patternSource{attrs: map[string]string{}}
+	ps := &patternSource{el: el, attrs: map[string]string{}}
 	seen := map[*html.Node]bool{}
 	for cur := el; cur != nil && cur.Data == "pattern" && !seen[cur] && r.tick(1); {
 		seen[cur] = true
@@ -61,7 +62,7 @@ func (r *renderer) resolvePattern(id string) *patternSource {
 			r.hrefOutside(cur, warn.Approximated, templateOutside)
 			break
 		}
-		cur = r.d.ids[ref]
+		cur = r.d.server(ref)
 	}
 	return ps
 }
@@ -129,10 +130,10 @@ func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, boo
 		// nothing (SVG 2, 14.3.4).
 		return nil, true
 	}
-	if r.patterning[ps.content] {
+	if r.loops(r.patterning[ps.content]) {
 		return nil, true
 	}
-	if len(r.patterning) >= maxPatternChain {
+	if r.loops(len(r.patterning) >= maxPatternChain) {
 		r.d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("patterns nested deeper than %d are painted in one of their colours", maxPatternChain))
 		return r.patternColor(p, ps, st), true
 	}
@@ -149,13 +150,7 @@ func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, boo
 		}
 		cm = scale(bw, bh)
 	}
-	pm := identity
-	if t, ok := ps.attrs["patternTransform"]; ok {
-		if m, good := parseTransform(t); good {
-			pm = m
-		}
-	}
-	tm := mul(pm, translate(x, y))
+	tm := typeset.Translate(x, y).Then(r.serverTransform(ps.el, ps.attrs["patternTransform"]))
 	if !invertible(tm) {
 		return nil, true
 	}
@@ -168,19 +163,17 @@ func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, boo
 		r.patterning = map[*html.Node]bool{}
 	}
 	r.patterning[ps.content] = true
-	c := &container{}
 	cs := r.styleOf(ps.content)
 	// The content's own groups take the room the drawing's groups leave
 	// once the cell is one more level: what nests deeper folds into
 	// colours.
-	r.children(ps.content, cs, sink{c: c, pending: cm, nest: maxGroupNesting - 1, alpha: 1, ctm: cm})
+	t.Content = r.contentOf(ps.content, cs, cm, 1, maxGroupNesting-1, cm)
 	delete(r.patterning, ps.content)
-	if len(c.out) == 0 {
+	if len(t.Content) == 0 {
 		return nil, true
 	}
 	// The alpha of Color, which a tiling does not paint with, carries the
 	// opacity the pattern paints at ([withAlpha], [renderer.emitPaint]).
-	t.Content = c.out
 	return &typeset.Fill{Color: typeset.Black, Tiling: t}, true
 }
 

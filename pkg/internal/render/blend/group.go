@@ -273,11 +273,40 @@ func (g *Group) RGB(ctx context.Context, maxPixels int64) (*surface.Canvas, erro
 	if g.rgb != nil {
 		return g.rgb, nil
 	}
-	w, h := g.bounds.Dx(), g.bounds.Dy()
-	out, err := surface.NewCanvas(w, h, maxPixels)
+	out, err := surface.NewCanvas(g.bounds.Dx(), g.bounds.Dy(), maxPixels)
 	if err != nil {
 		return nil, fmt.Errorf("allocating the group's sRGB canvas: %w", err)
 	}
+	if err := g.convertRGB(ctx, out.Pix); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// TakeRGB is [Group.RGB] for a group its caller is done painting: a CMYK one,
+// whose pixels take more room than the canvas's, is converted where it lies, and
+// from then on is the sRGB group of that canvas. Nothing may read the group after
+// an error.
+func (g *Group) TakeRGB(ctx context.Context, maxPixels int64) (*surface.Canvas, error) {
+	if g.space.Kind() != CMYK {
+		return g.RGB(ctx, maxPixels)
+	}
+	w, h := g.bounds.Dx(), g.bounds.Dy()
+	pix := g.color.Pix[:4*w*h] // fits int: w*h <= MaxRenderPixels (<= MaxInt/16)
+	if err := g.convertRGB(ctx, pix); err != nil {
+		return nil, err
+	}
+	g.space, g.n, g.stride = nil, 3, 4
+	g.color = &surface.Plane{Width: w, Height: h, Channels: g.n, Pix: pix}
+	g.rgb = g.color.Canvas()
+	return g.rgb, nil
+}
+
+// convertRGB writes the group's pixels to out as those of an sRGB canvas. out may
+// be the start of the group's own plane where a pixel of it takes 4 values or
+// more: each is then read before its place is written.
+func (g *Group) convertRGB(ctx context.Context, out []float32) error {
+	w, h := g.bounds.Dx(), g.bounds.Dy()
 	var (
 		last    Components
 		lastRGB [3]float32
@@ -286,14 +315,16 @@ func (g *Group) RGB(ctx context.Context, maxPixels int64) (*surface.Canvas, erro
 	for y := range h {
 		if y%rowsPerContextCheck == 0 {
 			if err := ctx.Err(); err != nil {
-				return nil, fmt.Errorf("converting a group to sRGB: %w", err)
+				return fmt.Errorf("converting a group to sRGB: %w", err)
 			}
 		}
 		for x := range w {
 			i := y*w + x
 			p := g.color.Pix[g.stride*i:] // fits int: i < w*h <= MaxRenderPixels (<= MaxInt/16), stride <= 5
+			o := out[4*i : 4*i+4]
 			a := p[g.n]
 			if a <= 0 {
+				o[0], o[1], o[2], o[3] = 0, 0, 0, 0
 				continue
 			}
 			// A page repeats its colours pixel after pixel, so the last
@@ -303,11 +334,10 @@ func (g *Group) RGB(ctx context.Context, maxPixels int64) (*surface.Canvas, erro
 				lastRGB, last, seen = g.space.toRGB(c), c, true
 			}
 			rgb := lastRGB
-			o := out.Pix[4*i : 4*i+4]
 			o[0], o[1], o[2], o[3] = rgb[0]*a, rgb[1]*a, rgb[2]*a, a
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // RGBReader reads pixels of a group's sRGB canvas, as [Group.RGB] makes it,
@@ -611,6 +641,10 @@ func (g *Group) Touch(r image.Rectangle) {
 	g.touched = g.touched.Union(r.Intersect(g.bounds))
 }
 
+// Touched returns the pixels painted so far, which compositing the group or
+// deriving a mask from it reads.
+func (g *Group) Touched() image.Rectangle { return g.touched }
+
 // Into composites the finished group into parent as one element (ISO
 // 32000-1, 11.4.4): the group's colour, shape and alpha become the
 // element's colour, object shape and object alpha, combined with params'
@@ -756,22 +790,25 @@ func (g *Group) Underlay(bg Components, a float32) {
 	a = clamp01(a)
 	c := g.space.store(bg)
 	n, s := g.n, g.stride
+	// What a pixel the group leaves bare holds: most of a page's, set whole.
+	var paper [len(c) + 1]float32
+	for k := range n {
+		paper[k] = c[k] * a
+	}
+	paper[n] = a
+	rgb := [4]float32(paper[:])
 	for i := 0; i < len(g.color.Pix); i += s {
 		p := g.color.Pix[i : i+s]
-		keep := 1 - p[n]
-		switch {
+		switch keep := 1 - p[n]; {
 		case keep <= 0:
-			continue
+		case keep >= 1 && s == len(rgb):
+			*(*[4]float32)(p) = rgb // one store
 		case keep >= 1:
-			for k := range n {
-				p[k] = c[k] * a
+			copy(p, paper[:s])
+		default:
+			for k := range p {
+				p[k] += float32(paper[k] * keep)
 			}
-			p[n] = a
-			continue
 		}
-		for k := range n {
-			p[k] += float32(c[k] * a * keep)
-		}
-		p[n] += float32(a * keep)
 	}
 }

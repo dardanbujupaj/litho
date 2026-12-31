@@ -29,7 +29,7 @@ func (r *reader) currencies() []string {
 		return r.metadataFormats
 	}
 	r.metadataRead = true
-	name := r.pkg.RelatedPart(r.ctx, r.workbookPart, relSheetMetadata)
+	name := r.related(r.workbookPart, relSheetMetadata, "the metadata part", warn.Approximated, "the formats it gives the cells' values are left out")
 	if name == "" {
 		return nil
 	}

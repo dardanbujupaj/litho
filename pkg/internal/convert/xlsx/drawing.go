@@ -200,9 +200,9 @@ func (r *reader) cellValues(ref string, visible bool) []chart.Value {
 		}
 		area = r.withoutTotals(sh, area)
 		if visible {
-			out = append(out, sheet.ChartVisibleValues(limits.BudgetFrom(r.ctx), sh, area)...)
+			out = append(out, sheet.ChartVisibleValues(r.ctx, sh, area)...)
 		} else {
-			out = append(out, sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, area)...)
+			out = append(out, sheet.ChartValues(r.ctx, sh, area)...)
 		}
 	}
 	return out
@@ -264,7 +264,7 @@ func (r *reader) rangeValues(ref string) []chart.Value {
 			if sh.Name != name || name == "" {
 				continue
 			}
-			out = append(out, sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, r.withoutTotals(sh, area))...)
+			out = append(out, sheet.ChartValues(r.ctx, sh, r.withoutTotals(sh, area))...)
 			break
 		}
 	}
@@ -277,17 +277,21 @@ func (r *reader) rangeValues(ref string) []chart.Value {
 // controls of the legacy VML drawing are read by [sheetReader.controls].
 func (w *sheetReader) drawing(id string) error {
 	r := w.r
-	rel, ok := r.pkg.RelationshipByID(w.r.ctx, w.part, id)
-	if !ok || rel.External || rel.Type != relDrawing || !r.pkg.Has(rel.Target) {
+	part := r.partOf(w.part, id, relDrawing, fmt.Sprintf("the drawings of sheet %q are left out: their part is missing", warn.Shown(w.sh.Name)))
+	if part == "" {
 		return nil
 	}
-	root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
+	root, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
 		if isMalformed(err) {
 			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the drawings of sheet %q do not parse: %v", warn.Shown(w.sh.Name), err))
 			return nil
 		}
 		return err
+	}
+	if !root.Is(nsXDR, "wsDr") {
+		r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the drawings of sheet %q are left out: their part holds none", warn.Shown(w.sh.Name)))
+		return nil
 	}
 	for _, a := range root.Kids() {
 		var d sheet.Drawing
@@ -312,7 +316,7 @@ func (w *sheetReader) drawing(id string) error {
 		if !printsWithSheet(a) {
 			continue
 		}
-		if w.content(rel.Target, a, &d) {
+		if w.content(part, a, &d) {
 			w.sh.Drawings = append(w.sh.Drawings, d)
 		}
 	}
@@ -470,16 +474,16 @@ func (w *sheetReader) chartFrame(part string, data *ooxml.Element, name string) 
 		ns = ooxml.NSChartEx
 	}
 	id, _ := data.Child(ns, "chart").AttrNS(ooxml.NSR, "id")
-	rel, ok := r.pkg.RelationshipByID(r.ctx, part, id)
-	if !ok || rel.External || !r.pkg.Has(rel.Target) {
+	target := r.partOf(part, id, "", "a chart whose part is missing is left out")
+	if target == "" {
 		return nil, ""
 	}
 	if ns == nsC {
-		return r.chartShapes(rel.Target)
+		return r.chartShapes(target)
 	}
 	// An Office 2016 chart (MS-ODRAWXML, 2.24.3 cx:chart): Excel caches no
 	// data for it, so the chart reads its ranges through the workbook.
-	c, err := ooxml.ParseChartEx(r.ctx, r.pkg, rel.Target, nil)
+	c, err := ooxml.ParseChartEx(r.ctx, r.pkg, target, nil)
 	if err != nil {
 		if !r.stop(err) {
 			r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the Office 2016 chart %q is left out: %v", warn.Shown(name), err))
@@ -577,6 +581,9 @@ func (w *sheetReader) content(part string, a *ooxml.Element, d *sheet.Drawing) b
 			}
 			d.Picture = w.r.composite(leaves, d)
 			return d.Picture != nil
+		case "contentPart":
+			w.r.warn(warn.ContentUnsupported, warn.Omitted, inkLeftOut)
+			return false
 		}
 	}
 	return false
@@ -709,15 +716,18 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 		if msg := r.recolored.Cut(); msg != "" {
 			r.warn(warn.LimitReached, warn.Approximated, msg)
 		}
+		if msg := r.recolored.Unread(); msg != "" {
+			r.warn(warn.PictureUnreadable, warn.Approximated, msg)
+		}
 		if pic != nil {
 			// A picture draws in its shape's geometry, over its fill and under
 			// its line (ECMA-376 Part 1, 20.1.2.2.35 spPr).
-			style := ooxml.ParseShapeStyle(obj.Child(nsXDR, "spPr"), nil, r.theme)
+			style := r.shapeStyle(obj.Child(nsXDR, "spPr"), nil)
 			if framed := ooxml.Framed(ooxml.Cropped(pic, ref.Crop), ooxml.ParseGeometry(obj.Child(nsXDR, "spPr")), style, 0); framed.Vector != nil {
 				pic, ref.Crop = framed, [4]float64{}
 			}
 			l := leaf{x: x, y: y, w: bw, h: bh, rot: ref.Rotation, flipH: ref.FlipH, flipV: ref.FlipV, pic: pic, crop: ref.Crop, fx: r.effectList(obj.Child(nsXDR, "spPr"), obj.Child(nsXDR, "style"))}
-			l.scene = r.scene3D(obj.Child(nsXDR, "spPr"), obj.Child(nsXDR, "style"), ooxml.ParseShapeStyle(obj.Child(nsXDR, "spPr"), obj.Child(nsXDR, "style"), r.theme))
+			l.scene = r.scene3D(obj.Child(nsXDR, "spPr"), obj.Child(nsXDR, "style"), r.shapeStyle(obj.Child(nsXDR, "spPr"), obj.Child(nsXDR, "style")))
 			if l.scene != nil && l.scene.Top != nil {
 				r.warn(warn.ContentUnsupported, warn.Approximated, "a 3-D bevel over a picture is not drawn")
 				l.scene.Top = nil
@@ -738,7 +748,7 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 				r.warn(warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("a shape's geometry is drawn in part: %v", err))
 			}
 		}
-		l := leaf{x: x, y: y, w: bw, h: bh, geom: g, style: ooxml.ParseShapeStyle(spPr, obj.Child(nsXDR, "style"), r.theme), fx: r.effectList(spPr, obj.Child(nsXDR, "style"))}
+		l := leaf{x: x, y: y, w: bw, h: bh, geom: g, style: r.shapeStyle(spPr, obj.Child(nsXDR, "style")), fx: r.effectList(spPr, obj.Child(nsXDR, "style"))}
 		if b := l.style.Blip; b != nil && b.Embed != "" {
 			l.style.SetPicture(r.ctx, r.loadPicture(part, b.Embed))
 		}
@@ -761,7 +771,62 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 			}
 			w.leaves(part, k, box.X, box.Y, box.Width, box.Height, out)
 		}
+		r.unplacedMembers(obj)
 	}
+}
+
+// shapeStyle returns the style of a DrawingML shape's properties spPr and
+// style reference ref ([ooxml.ParseShapeStyle]), warning of a gradient of
+// more stops than are drawn.
+func (r *reader) shapeStyle(spPr, ref *ooxml.Element) ooxml.ShapeStyle {
+	return r.checkStops(ooxml.ParseShapeStyle(spPr, ref, r.theme))
+}
+
+// checkStops returns ss, warning of the stops it left out.
+func (r *reader) checkStops(ss ooxml.ShapeStyle) ooxml.ShapeStyle {
+	if ss.SampledStops() {
+		r.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
+	}
+	return ss
+}
+
+// unplacedMembers warns of the members of the group obj that
+// [groupMembers] passes over though they show: ink, and a member the file
+// gives no place in the group.
+func (r *reader) unplacedMembers(obj *ooxml.Element) {
+	_, sized := groupSpace(obj)
+	for _, k := range obj.Kids() {
+		if k.Space != nsXDR || hidden(k) {
+			continue
+		}
+		switch k.Local {
+		case "contentPart":
+			r.warn(warn.ContentUnsupported, warn.Omitted, inkLeftOut)
+		case "pic", "sp", "cxnSp", "grpSp", "graphicFrame":
+			if !sized || memberXfrm(k) == nil {
+				r.warn(warn.ContentUnsupported, warn.Omitted, "a drawing in a group is left out: the file gives it no place in the group")
+			}
+		}
+	}
+}
+
+// inkLeftOut is the warning for ink without the picture that stands for it.
+const inkLeftOut = "ink drawn on a sheet is left out"
+
+// groupSpace returns the box of the child coordinates of the group obj
+// (ECMA-376 Part 1, 20.1.7.5 chOff and chExt), the group's own where it
+// states none, false for one of no size.
+func groupSpace(obj *ooxml.Element) (typeset.Rect, bool) {
+	xfrm := obj.Child(nsXDR, "grpSpPr").Child(ooxml.NSA, "xfrm")
+	box := func(off, ext string) typeset.Rect {
+		o, e := xfrm.Child(ooxml.NSA, off), xfrm.Child(ooxml.NSA, ext)
+		return typeset.Rect{X: emuAttr(o, "x"), Y: emuAttr(o, "y"), Width: emuAttr(e, "cx"), Height: emuAttr(e, "cy")}
+	}
+	b := box("chOff", "chExt")
+	if b.Width <= 0 || b.Height <= 0 {
+		b = box("off", "ext")
+	}
+	return b, b.Width > 0 && b.Height > 0
 }
 
 // groupMembers yields the members of the group obj that print, each with
@@ -770,31 +835,26 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 // 20.1.7.5 chOff and chExt).
 func groupMembers(obj *ooxml.Element, box typeset.Rect) iter.Seq2[*ooxml.Element, typeset.Rect] {
 	return func(yield func(*ooxml.Element, typeset.Rect) bool) {
-		xfrm := obj.Child(nsXDR, "grpSpPr").Child(ooxml.NSA, "xfrm")
-		cx, cy := emuAttr(xfrm.Child(ooxml.NSA, "chOff"), "x"), emuAttr(xfrm.Child(ooxml.NSA, "chOff"), "y")
-		cw, ch := emuAttr(xfrm.Child(ooxml.NSA, "chExt"), "cx"), emuAttr(xfrm.Child(ooxml.NSA, "chExt"), "cy")
-		if cw <= 0 || ch <= 0 {
-			cw, ch = emuAttr(xfrm.Child(ooxml.NSA, "ext"), "cx"), emuAttr(xfrm.Child(ooxml.NSA, "ext"), "cy")
-			cx, cy = emuAttr(xfrm.Child(ooxml.NSA, "off"), "x"), emuAttr(xfrm.Child(ooxml.NSA, "off"), "y")
+		space, sized := groupSpace(obj)
+		if !sized {
+			return
 		}
 		for _, k := range obj.Kids() {
 			if k.Space != nsXDR || hidden(k) {
 				continue
 			}
-			kx := xfrmOf(k)
 			switch k.Local {
-			case "pic", "sp", "cxnSp", "grpSp":
-			case "graphicFrame":
-				kx = k.Child(nsXDR, "xfrm")
+			case "pic", "sp", "cxnSp", "grpSp", "graphicFrame":
 			default:
 				continue
 			}
-			if kx == nil || cw <= 0 || ch <= 0 {
+			kx := memberXfrm(k)
+			if kx == nil {
 				continue
 			}
 			ox, oy := emuAttr(kx.Child(ooxml.NSA, "off"), "x"), emuAttr(kx.Child(ooxml.NSA, "off"), "y")
 			ew, eh := emuAttr(kx.Child(ooxml.NSA, "ext"), "cx"), emuAttr(kx.Child(ooxml.NSA, "ext"), "cy")
-			b := typeset.Rect{X: box.X + float64((ox-cx)/cw*box.Width), Y: box.Y + float64((oy-cy)/ch*box.Height), Width: ew / cw * box.Width, Height: eh / ch * box.Height}
+			b := typeset.Rect{X: box.X + float64((ox-space.X)/space.Width*box.Width), Y: box.Y + float64((oy-space.Y)/space.Height*box.Height), Width: ew / space.Width * box.Width, Height: eh / space.Height * box.Height}
 			if !yield(k, b) {
 				return
 			}
@@ -843,9 +903,12 @@ func asPicture(obj *ooxml.Element) *ooxml.Element {
 	return out
 }
 
-// xfrmOf returns the transform of a group member: its shape properties'
-// a:xfrm, or its group properties' for a group.
-func xfrmOf(k *ooxml.Element) *ooxml.Element {
+// memberXfrm returns the transform of a group member: a frame's own, a
+// shape's properties' a:xfrm, or a group's properties'; nil for none.
+func memberXfrm(k *ooxml.Element) *ooxml.Element {
+	if k.Local == "graphicFrame" {
+		return k.Child(nsXDR, "xfrm")
+	}
 	for _, pr := range []string{"spPr", "grpSpPr"} {
 		if x := k.Child(nsXDR, pr).Child(ooxml.NSA, "xfrm"); x != nil {
 			return x
@@ -882,7 +945,7 @@ func (r *reader) composite(leaves []leaf, d *sheet.Drawing) *layout.Picture {
 	fx := slices.ContainsFunc(leaves, func(l leaf) bool { return l.fx != nil })
 	pixels := &r.effectPixels
 	pixels.Bind(r.ctx)
-	late, _ := r.ctx.Value(lateKey{}).(*lateWarnings) // a type assertion, nil when absent
+	late := lateOf(r.ctx)
 	// An outline is centred on its geometry, and Excel prints its outer
 	// half past the anchor's box, a line's whole width along a row.
 	grow := 0.0
@@ -908,7 +971,7 @@ func (r *reader) composite(leaves []leaf, d *sheet.Drawing) *layout.Picture {
 		var outlines text.Outlines
 		flush := func() {
 			if len(frags) > 0 {
-				drawn = append(drawn, &typeset.Group{Clip: ooxml.RectPath(clip), Content: frags})
+				drawn = append(drawn, &typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(clip)}, Content: frags})
 				frags = nil
 			}
 		}
@@ -920,14 +983,12 @@ func (r *reader) composite(leaves []leaf, d *sheet.Drawing) *layout.Picture {
 			outer, box := l.outer(rect), l.box(rect)
 			var content, upright, own, over []typeset.Fragment
 			if l.pic != nil {
-				pic := ooxml.Cropped(l.pic, l.crop)
-				if pic.Vector != nil {
-					content = pic.Vector(ctx, box)
-				} else if pic.Source != nil {
-					content = []typeset.Fragment{&typeset.Image{Rect: box, Source: pic.Source}}
-				}
+				content = ooxml.Cropped(l.pic, l.crop).Paint(ctx, box)
 			} else {
-				content = opaque(l.lit(box).Paint(l.geom, box))
+				if l.style.LargerTiles(box) {
+					late.add(warn.LimitReached, warn.Approximated, shape.LargerTiles)
+				}
+				content = opaque(l.lit(box).Paint(limits.BudgetFrom(ctx), l.geom, box))
 				// The text sits in the geometry's text rectangle (ECMA-376
 				// Part 1, 20.1.9.22 rect), as LibreOffice lays it out; text
 				// kept upright in a turned shape keeps the outer box, and
@@ -1111,36 +1172,5 @@ func transform(box typeset.Rect, rot float64, flipH, flipV bool) (typeset.Matrix
 // loadPicture decodes the picture the relationship id of part names, once
 // per target, nil with a warning when it cannot be drawn.
 func (r *reader) loadPicture(part, id string) *layout.Picture {
-	rel, ok := r.pkg.RelationshipByID(r.ctx, part, id)
-	if !ok || rel.External {
-		if ok {
-			r.warn(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
-		}
-		return nil
-	}
-	if pic, ok := r.pictures[rel.Target]; ok {
-		return pic
-	}
-	r.pictures[rel.Target] = nil
-	data, err := r.pkg.Read(r.ctx, rel.Target)
-	if err != nil {
-		if r.stop(err) {
-			return nil
-		}
-		r.warn(warn.PictureMissing, warn.Omitted, fmt.Sprintf("picture %s cannot be read: %v", warn.Shown(rel.Target), err))
-		return nil
-	}
-	pic, note, err := ooxml.DecodePicture(r.ctx, data, r.fonts, rel.Target)
-	if err != nil {
-		if !r.stop(err) {
-			code, fate := ooxml.PictureFault(err)
-			r.warn(code, warn.Omitted, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
-		}
-		return nil
-	}
-	if note != "" {
-		r.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("picture %s is drawn reduced: %s", warn.Shown(rel.Target), note))
-	}
-	r.pictures[rel.Target] = pic
-	return pic
+	return r.pkg.Picture(r.ctx, r.pictures, r.fonts, part, id)
 }

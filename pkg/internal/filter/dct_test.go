@@ -155,8 +155,8 @@ func TestDecodeDCT_Lenient(t *testing.T) {
 
 	sos := bytes.Index(data, []byte{0xFF, 0xDA})
 	cut := data[:sos+(len(data)-sos)/2]
-	if got, err := decodeDCT(context.Background(), cut, nil, nil, dct.DefaultMaxSamples); err != nil || len(got) != 64*16*3 {
-		t.Errorf("truncated: %d bytes, %v; want %d", len(got), err, 64*16*3)
+	if got, err := decodeDCT(context.Background(), cut, nil, nil, dct.DefaultMaxSamples); !errors.Is(err, errDamagedData) || len(got) != 64*16*3 {
+		t.Errorf("truncated: %d bytes, %v; want %d and damaged data", len(got), err, 64*16*3)
 	}
 
 	tall := bytes.Clone(data)

@@ -83,11 +83,32 @@ func (rd *renderer) blanks(g *Group) Blanks {
 	return b
 }
 
-// stack resolves the plotted values of a category group.
+// stack returns the plotted values of a category group, which the caller
+// doesn't change: resolved once, and charged to the conversion's budget
+// until [Render] returns. Past the budget the group has no category.
 func (rd *renderer) stack(g *Group) stackedValues {
+	if sv, ok := rd.stacks[g]; ok {
+		return sv
+	}
+	sv := rd.stacked(g)
+	if rd.stacks == nil {
+		rd.stacks = map[*Group]stackedValues{}
+	}
+	rd.stacks[g] = sv
+	return sv
+}
+
+// stacked resolves what stack returns.
+func (rd *renderer) stacked(g *Group) stackedValues {
 	var sv stackedValues
 	for _, s := range g.Series {
 		sv.n = max(sv.n, rd.data(s.Values).Len())
+	}
+	// Three values of eight bytes a point, whatever the length of the
+	// series' own data.
+	if !rd.hold(int64(len(g.Series)+1) * int64(sv.n) * 24) {
+		none := make([][]float64, len(g.Series))
+		return stackedValues{raw: none, lo: none, hi: none}
 	}
 	blank := math.NaN()
 	if rd.blanks(g) == BlanksZero {
@@ -178,7 +199,8 @@ func (rd *renderer) valueRange(g *Group) (float64, float64, bool) {
 		lo, hi := boxRange(g)
 		return lo, hi, false
 	}
-	if g.Kind == Scatter || g.Kind == Bubble {
+	if g.Kind == Scatter || g.Kind == Bubble ||
+		g.Kind == Surface && g.Grouping == Clustered && rd.blanks(g) != BlanksZero {
 		for _, s := range g.Series {
 			vals := rd.data(s.Values)
 			for j := range vals.Len() {
@@ -255,21 +277,12 @@ func (rd *renderer) bars(g *Group, x, y *dim) []func() {
 	if k == 0 {
 		return nil
 	}
-	gap := math.Max(0, math.Min(g.GapWidth, 500)) / 100
+	gap := math.Max(0, math.Min(g.GapWidth, maxGapWidth)) / 100
 	ov := math.Max(-1, math.Min(g.Overlap, 100)/100)
 	if g.Grouping != Clustered {
 		ov = 1
 	}
-	catW := x.length() / float64(max(x.n, 1))
-	if !x.between && x.n > 1 {
-		catW = x.length() / float64(x.n-1)
-	}
-	if x.time != nil {
-		catW = x.length() / float64(x.time.slots)
-		if !x.between && x.time.slots > 1 {
-			catW = x.length() / float64(x.time.slots-1)
-		}
-	}
+	catW := x.slotWidth()
 	barW := catW / (float64(k) - float64(float64(k-1)*ov) + gap)
 	step := barW * (1 - ov)
 	total := barW + float64(float64(k-1)*step)
@@ -283,7 +296,7 @@ func (rd *renderer) bars(g *Group, x, y *dim) []func() {
 		if g.Grouping != Clustered {
 			slot = 0
 		}
-		for j := 0; j < sv.n && j < x.n; j++ {
+		for j := 0; j < sv.n && j < x.n && rd.ctx.Err() == nil; j++ {
 			v := sv.hi[i][j]
 			if math.IsNaN(v) {
 				continue
@@ -391,7 +404,15 @@ func (rd *renderer) valueInk(s *Series, v float64, lb Labels) TextStyle {
 	return st
 }
 
-// barLabel draws the data label of a bar r.
+// barLabel draws the data label of a bar r. Under [OfficeRules] the
+// label's layout moves it from its placement.
+//
+// # Corpus evidence
+//
+//   - libreoffice/pptx: chart2/CustomDataLabel_tdf115107.pptx moves two
+//     labels outside the ends of its columns down by 0.0045 and 0.0047 of
+//     the chart's height: PowerPoint prints them that much nearer their
+//     columns than the labels it does not move.
 func (rd *renderer) barLabel(g *Group, s *Series, j int, v float64, lb Labels, r typeset.Rect, horizontal, neg, stacked bool) {
 	b := rd.measure(rd.labelText(g, s, j, v, lb, 0), rd.valueInk(s, v, lb), 0)
 	if b == nil {
@@ -467,13 +488,6 @@ func (rd *renderer) barLabel(g *Group, s *Series, j int, v float64, lb Labels, r
 	}
 	if lb.Layout != nil && rd.office() {
 		// The file moves the label from the place it states.
-		//
-		// # Corpus evidence
-		//
-		//   - libreoffice/pptx: chart2/CustomDataLabel_tdf115107.pptx moves
-		//     two labels outside the ends of its columns down by 0.0045 and
-		//     0.0047 of the chart's height: PowerPoint prints them that much
-		//     nearer their columns than the labels it does not move.
 		cx, cy = rd.officeLabelPlace(lb.Layout, w, h, cx, cy)
 	}
 	rd.labelFrame(b, lb, cx, cy)
@@ -526,8 +540,8 @@ func (rd *renderer) officeLabelInside(w, h, cx, cy float64) (float64, float64) {
 }
 
 // labelText composes a data label's text from its parts: the series
-// name, the category, the value and the percentage, joined by the
-// separator.
+// name, the category, the value, the bubble's size and the percentage,
+// joined by the separator.
 func (rd *renderer) labelText(g *Group, s *Series, j int, v float64, lb Labels, pct float64) string {
 	if len(lb.Custom) > 0 {
 		return rd.customLabel(g, s, j, v, lb, pct)
@@ -604,8 +618,8 @@ func defaultSeparator(lb Labels, rules Rules) string {
 }
 
 // customLabel returns a data label's own text, its fields filled: the
-// value in the label's or the data's format, the percentage in 0%, the
-// category and the series name.
+// value in the label's or the data's format, the percentage in the
+// label's percentage format or 0%, the category and the series name.
 func (rd *renderer) customLabel(g *Group, s *Series, j int, v float64, lb Labels, pct float64) string {
 	var b strings.Builder
 	for _, f := range lb.Custom {
@@ -749,6 +763,9 @@ func (rd *renderer) lines(g *Group, x, y *dim) []func() {
 	span := rd.blanks(g) == BlanksSpan
 	var labels []func()
 	for i, s := range g.Series {
+		if rd.ctx.Err() != nil {
+			break
+		}
 		var runs [][]typeset.Point
 		var cur []typeset.Point
 		var pts []typeset.Point
@@ -780,6 +797,9 @@ func (rd *renderer) lines(g *Group, x, y *dim) []func() {
 			}
 		}
 		for k, p := range pts {
+			if rd.ctx.Err() != nil {
+				return labels
+			}
 			rd.marker(rd.markerOf(g, s, idx[k]), p.X, p.Y)
 		}
 		for k, p := range pts {
@@ -865,7 +885,7 @@ func (rd *renderer) pointLeader(p typeset.Point, lx, ly, w float64, lb Labels) {
 			ux, uy := dx/n, dy/n
 			bx, by := p.X+float64(ux*size), p.Y+float64(uy*size)
 			half := size / 2
-			tri := polyline([]typeset.Point{p, {X: bx - float64(uy*half), Y: by + float64(ux*half)}, {X: bx + float64(uy*half), Y: by - float64(ux*half)}}, true)
+			tri := polygon(p, typeset.Point{X: bx - float64(uy*half), Y: by + float64(ux*half)}, typeset.Point{X: bx + float64(uy*half), Y: by - float64(ux*half)})
 			rd.emit(&typeset.Path{Ops: tri, Fill: &typeset.Fill{Color: st.Color}})
 			start = typeset.Point{X: bx, Y: by}
 		}
@@ -905,6 +925,9 @@ func (rd *renderer) areas(g *Group, x, y *dim) []func() {
 	span := rd.blanks(g) == BlanksSpan
 	var labels []func()
 	for i, s := range areaOrder(g.Series, rd.c.Rules) {
+		if rd.ctx.Err() != nil {
+			break
+		}
 		var top, bottom []typeset.Point
 		var pieces [][2]int
 		first := -1
@@ -996,6 +1019,9 @@ func (rd *renderer) scatter(g *Group, x, y *dim) []func() {
 	}
 	blanks := rd.blanks(g)
 	for _, s := range g.Series {
+		if rd.ctx.Err() != nil {
+			break
+		}
 		cats, vals, sizes := rd.data(s.Categories), rd.data(s.Values), rd.data(s.Sizes)
 		xAt := xValues(cats)
 		var pts []typeset.Point
@@ -1028,6 +1054,9 @@ func (rd *renderer) scatter(g *Group, x, y *dim) []func() {
 		radii := make([]float64, len(pts))
 		if g.Kind == Bubble {
 			for k, p := range pts {
+				if rd.ctx.Err() != nil {
+					return labels
+				}
 				v, ok := sizes.number(idx[k])
 				fill := rd.fillOf(g, s, idx[k])
 				if ok && v < 0 && g.NegativeBubbles {
@@ -1044,7 +1073,7 @@ func (rd *renderer) scatter(g *Group, x, y *dim) []func() {
 					r = rmax * v / maxSize
 				}
 				radii[k] = r
-				rd.paint(ellipse(p.X, p.Y, r, r), fill, rd.borderOf(g, s, idx[k]))
+				rd.paint(typeset.EllipseOps(p.X, p.Y, r, r), fill, rd.borderOf(g, s, idx[k]))
 			}
 		} else {
 			if st := rd.borderOf(g, s, -1).compose(); st != nil {
@@ -1059,6 +1088,9 @@ func (rd *renderer) scatter(g *Group, x, y *dim) []func() {
 				}
 			}
 			for k, p := range pts {
+				if rd.ctx.Err() != nil {
+					return labels
+				}
 				rd.marker(rd.markerOf(g, s, idx[k]), p.X, p.Y)
 			}
 		}

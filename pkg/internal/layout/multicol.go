@@ -41,11 +41,20 @@ import (
 // through a finite number of them, as Chromium clamps it.
 const minColumnHeight = css.Pt
 
-// maxColumns bounds the columns of one column set: past it the columns
-// repeat the last one's place. Anti-DoS guard, not spec-mandated: the
-// column flow of a long article over a thousand pages needs a few
-// thousand columns.
+// maxColumns bounds the columns side by side in one row. Anti-DoS guard,
+// not spec-mandated: no container is that many pixels wide. The rows, and
+// the columns past the last one of a row that no other follows, have no
+// bound but the memory budget ([colChunk]).
 const maxColumns = 1 << 16
+
+// colChunk is how many columns a column set adds between two charges of
+// colCost bytes each, a [colFrag] and its share of the [colRow]s with the
+// slack of the slices they grow in: the sets of ordinary documents, which
+// balancing lays out again and again, cost the budget nothing.
+const (
+	colChunk = 4096
+	colCost  = 256
+)
 
 // maxBalancePasses bounds the layouts of a column set that balancing its
 // last row takes. Anti-DoS guard, not spec-mandated: each pass halves the
@@ -123,8 +132,10 @@ type colFrag struct {
 }
 
 // room returns the column flow the slice of f holds below its column's
-// lead and above its tail, its overflow aside.
-func (f colFrag) room() float64 { return max(f.h-f.lead-f.tail, 0) }
+// lead and above its tail, its overflow aside: no less than
+// [minColumnHeight], so that content whose cloned edges fill a whole column
+// still advances from column to column (CSS Fragmentation 3, 4.4).
+func (f colFrag) room() float64 { return max(f.h-f.lead-f.tail, min(f.h, minColumnHeight)) }
 
 // end returns the column flow position the slice of f ends at, where the
 // next column's starts.
@@ -160,8 +171,8 @@ func (e *engine) columnGap(b *box, w float64) float64 {
 }
 
 // maxNotePasses bounds the layouts of a column set again for the footnote
-// areas its calls change: 4. Anti-DoS guard, not spec-mandated: a page's
-// footnotes settle in one or two passes.
+// areas its calls change: 4. Anti-DoS guard, not spec-mandated: an area
+// that pushes its call to the next page may come and go at each layout.
 const maxNotePasses = 4
 
 // minColumnWidth is the used column-width of a column-width of 0: a CSS
@@ -297,14 +308,17 @@ func (c *colCtx) newRow(top float64) {
 	c.frags = append(c.frags, c.cloned(colFrag{vtop: vtop, h: h, row: r}))
 }
 
-// grow appends the next column, reporting false past [maxColumns].
+// grow appends the next column, reporting false once the layout failed.
 func (c *colCtx) grow() bool {
 	n := len(c.frags)
 	if n == 0 {
 		c.newRow(c.start)
 		return true
 	}
-	if n >= maxColumns || c.e.err != nil {
+	if n%colChunk == 0 {
+		c.e.charge(colChunk*colCost, "columns")
+	}
+	if c.e.err != nil {
 		return false
 	}
 	last := c.frags[n-1]
@@ -366,7 +380,8 @@ func (c *colCtx) of(y float64) int {
 		return 0
 	}
 	if last := c.bottom(); last <= y+eps {
-		// Past the cap: the columns beyond are as tall as the last.
+		// Refused by the budget: the columns beyond are as tall as the
+		// last.
 		h := c.frags[len(c.frags)-1].h
 		return len(c.frags) + int(min((y+eps-last)/h, math.MaxInt32/2))
 	}
@@ -728,6 +743,9 @@ func (e *engine) layoutColumnSet(b *box, s *colSet, cb cblock, y, limit float64,
 		sig = now
 		cons = pass(-1, 0)
 	}
+	if e.noteSignature() != sig {
+		e.warnNotesMoved("columns", maxNotePasses+1, y)
+	}
 	notes = e.snapshotNotes()
 	last := ctx.lastFrag(cons)
 	r := ctx.frags[last].row
@@ -803,6 +821,9 @@ func (e *engine) layoutColumnSet(b *box, s *colSet, cb cblock, y, limit float64,
 				break
 			}
 			cons = pass(r, lo)
+			if e.err != nil {
+				return y, false
+			}
 			if fits() {
 				hi, best, bestFits = lo, lo, true
 				break
@@ -835,6 +856,10 @@ func (e *engine) layoutColumnSet(b *box, s *colSet, cb cblock, y, limit float64,
 			if cons = pass(r, g); fits() {
 				best = g
 			}
+		}
+		if e.err != nil {
+			// A layout that failed leaves the rows it did not reach out.
+			return y, false
 		}
 		if !bestFits || ctx.rows[r].h != best || !fits() {
 			cons = pass(r, best)
@@ -1643,13 +1668,17 @@ func (e *engine) cloneEdges(b *box, hSet bool) {
 		return
 	}
 	base, edges := b.h, vEdges(b)
-	for range maxFitPasses {
-		k := e.pageOf(b.y+b.borderH()-1e-3) - e.pageOf(b.y)
-		want := base + float64(float64(k)*edges)
-		if k <= 0 || want <= b.h+eps {
-			return
-		}
-		b.h = want
+	if edges <= eps {
+		return
+	}
+	first := e.pageOf(b.y)
+	// over is what the edges take past the columns that they fill, each of
+	// which still holds [minColumnHeight] of the content.
+	over := 0.0
+	for last := first; e.err == nil && e.pageOf(b.y+b.borderH()-1e-3) > last; {
+		last++
+		over += max(edges-max(e.areaH(last)-minColumnHeight, 0), 0)
+		b.h = base + float64(float64(last-first)*edges) - over
 	}
 }
 

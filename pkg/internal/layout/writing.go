@@ -67,7 +67,7 @@ func frameTurn(b *box) (typeset.Matrix, bool) {
 			continue
 		}
 		if t, _, ok := transformOf(a, typeset.Rect{X: a.x, Y: a.y, Width: a.borderW(), Height: a.borderH()}); ok {
-			m = mul(t, m)
+			m = m.Then(t)
 			turned = true
 		}
 	}
@@ -90,12 +90,7 @@ func toFrame(from, to *box) (typeset.Matrix, bool) {
 	if !ok {
 		return typeset.Identity, false
 	}
-	return mul(inv, fm), true
-}
-
-// applyPoint returns the point (x, y) mapped by m.
-func applyPoint(m typeset.Matrix, x, y float64) (float64, float64) {
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
+	return fm.Then(inv), true
 }
 
 // innerTurner returns the turner of the orthogonal flow b is laid out in,

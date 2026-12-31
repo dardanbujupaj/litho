@@ -453,7 +453,15 @@ func (t *tokenizer) consumeIdentLike() token {
 // consumeString consumes a string token after its opening quote (CSS
 // Syntax 3, 4.3.5).
 func (t *tokenizer) consumeString(quote rune) token {
+	// What holds no escape is a slice of the text: an embedded font or
+	// picture is a string of megabytes.
+	run := t.run(func(c byte) bool { return rune(c) == quote || c == '\n' || c == '\\' })
+	if c, n := t.at(t.pos); c == quote {
+		t.pos += n
+		return token{typ: tString, value: run}
+	}
 	var b strings.Builder
+	b.WriteString(run)
 	for {
 		c, n := t.at(t.pos)
 		switch {
@@ -485,8 +493,17 @@ func (t *tokenizer) consumeString(quote rune) token {
 
 // consumeURL consumes a url token after "url(" (CSS Syntax 3, 4.3.6).
 func (t *tokenizer) consumeURL() token {
-	var b strings.Builder
 	t.skipWS()
+	run := t.run(func(c byte) bool {
+		r := rune(c)
+		return r == ')' || isWS(r) || r == '"' || r == '\'' || r == '(' || r == '\\' || isNonPrintable(r)
+	})
+	if c, n := t.at(t.pos); c == ')' {
+		t.pos += n
+		return token{typ: tURL, value: run}
+	}
+	var b strings.Builder
+	b.WriteString(run)
 	for {
 		c0, c1, _ := t.peek()
 		_, n := t.at(t.pos)
@@ -523,6 +540,16 @@ func (t *tokenizer) consumeURL() token {
 			t.pos += n
 		}
 	}
+}
+
+// run consumes the text before the first byte that ends reports, an ASCII one,
+// or to the end of the input.
+func (t *tokenizer) run(ends func(byte) bool) string {
+	start := t.pos
+	for t.pos < len(t.s) && (t.s[t.pos] >= utf8.RuneSelf || !ends(t.s[t.pos])) {
+		t.pos++
+	}
+	return t.s[start:t.pos]
 }
 
 func (t *tokenizer) skipWS() {

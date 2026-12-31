@@ -47,7 +47,9 @@ type Stream struct {
 }
 
 // NewStream returns the stroke of path with s under ctm, as [Outline] takes and
-// checks them, for a raster of the device pixels raster.
+// checks them, for a raster of the device pixels raster. The Stream keeps path
+// and reads it at each [Stream.Read]: don't modify it while the Stream is in
+// use.
 func NewStream(ctx context.Context, path geom.Path, s Style, ctm geom.Matrix, tolerance float64, raster geom.Rect) (*Stream, error) {
 	pn, err := newPen(path, s, ctm, tolerance)
 	if err != nil {
@@ -84,8 +86,8 @@ func NewStream(ctx context.Context, path geom.Path, s Style, ctm geom.Matrix, to
 	return st, nil
 }
 
-// Bounds returns a rectangle that holds the stroke, in device space, false when
-// it draws nothing.
+// Bounds returns a rectangle that holds the stroke, in device space. It reports
+// false for a path of no point and under a ctm that cannot be inverted.
 func (st *Stream) Bounds() (geom.Rect, bool) {
 	r, ok := st.path.Transform(st.pen.ctm).Bounds()
 	return r.Grow(st.reach), ok
@@ -102,7 +104,8 @@ func (st *Stream) Steps() int { return len(st.path.Ops) }
 // Dashes too short to tell apart in a pixel are drawn as one dash of their
 // length in all in each, so a line costs its pixels, whatever its pattern.
 //
-// Read fails with the error of ctx once it is done.
+// Read fails with the error of ctx once it is done, and with [ErrMalformedPath]
+// for a path whose steps consume more points than it holds.
 func (st *Stream) Read(ctx context.Context, view geom.Rect, emit func([]geom.Point)) error {
 	d := &drawing{Stream: st, ctx: ctx, view: view.Grow(viewMargin), emit: emit, stroker: st.pen.stroker(math.MaxInt)}
 	d.near = d.view.Grow(st.reach)
@@ -506,10 +509,16 @@ func (d *drawing) lay(a, b geom.Point, smooth bool) {
 	d.u += l
 	t0, t1, ok := d.abreast(g, d.near, d.corners)
 	x, to := &d.dash, drawnDash{d}
-	if !d.laid || t0 > 0 || !ok {
+	lost := ok && x.lost(g.u+t1)
+	if !d.laid || t0 > 0 || !ok || lost {
 		d.flush(ButtCap)
 		d.run.pts = d.run.pts[:0]
 		if d.laid = false; !ok {
+			return
+		}
+		if lost {
+			// Where its dashes lie cannot be told: the line shows solid.
+			d.bar(a, b)
 			return
 		}
 		d.dasher.enter(x.at(g.u + t0))
@@ -562,7 +571,7 @@ func (d *drawing) dashAt(g segment, t0, t1 float64, start, end bool) {
 func (d *drawing) blend(g segment, t0, t1 float64) {
 	step := 1 / g.pixels(d.pen.ctm)
 	// A skewed matrix can put a stretch of the line that no view shows abreast of
-	// the raster: no more dashes than the raster has pixels along two sides.
+	// the raster: no more dashes than twice the pixels along two sides of it.
 	r := d.raster
 	if a, b, ok := d.abreast(g, r.Grow(d.reach), rectCorners(r, d.inv)); ok {
 		step = max(step, (b-a)/(2*(r.Max.X-r.Min.X+r.Max.Y-r.Min.Y)))

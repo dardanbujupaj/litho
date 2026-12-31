@@ -106,10 +106,10 @@ const fieldTextRoom = 700 * mm100
 // The fills of the field buttons and the colour of their outlines and
 // arrows.
 var (
-	fieldButtonFill    = rgb(0xe6e6e6)
-	dataButtonFill     = rgb(0xf6f6f6)
-	fieldButtonOutline = rgb(0xcccccc)
-	filteredArrow      = rgb(0x0000ff)
+	fieldButtonFill    = typeset.RGB(0xe6e6e6)
+	dataButtonFill     = typeset.RGB(0xf6f6f6)
+	fieldButtonOutline = typeset.RGB(0xcccccc)
+	filteredArrow      = typeset.RGB(0x0000ff)
 )
 
 // fieldButtonText is the text of the field buttons: LibreOffice sets it

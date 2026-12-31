@@ -12,12 +12,12 @@ import (
 // TestSeriesColor_OneAccent locks PowerPoint's colours of four series under a
 // chart style of one accent.
 func TestSeriesColor_OneAccent(t *testing.T) {
-	c := &Chart{Palette: []typeset.Color{rgb(0x9f2936)}, PaletteCycleTint: true}
+	c := &Chart{Palette: []typeset.Color{typeset.RGB(0x9f2936)}, PaletteCycleTint: true}
 	for _, tc := range []struct {
 		i, n int
 		want uint32
 	}{{0, 4, 0x7c1e28}, {1, 4, 0x942632}, {2, 4, 0xb16f73}, {3, 4, 0xcfb0b1}, {0, 1, 0x9f2936}} {
-		got, w := c.SeriesColor(tc.i, tc.n), rgb(tc.want)
+		got, w := c.SeriesColor(tc.i, tc.n), typeset.RGB(tc.want)
 		if d := max(math.Abs(got.R-w.R), math.Abs(got.G-w.G), math.Abs(got.B-w.B)); d > 0.6/255 {
 			t.Errorf("series %d of %d is %v, want %06x", tc.i, tc.n, got, tc.want)
 		}
@@ -71,14 +71,14 @@ func TestRender_EveryPointOverriddenStaysLinear(t *testing.T) {
 // TestBorderOf_ShadedOutlines outlines a filled series, and each sector of a
 // pie, in half the light of its own colour.
 func TestBorderOf_ShadedOutlines(t *testing.T) {
-	c := &Chart{Rules: OfficeRules, Palette: []typeset.Color{rgb(0x4472c4), rgb(0xed7d31)}, PaletteCycleTint: true, ShadedOutlines: 0.75}
+	c := &Chart{Rules: OfficeRules, Palette: []typeset.Color{typeset.RGB(0x4472c4), typeset.RGB(0xed7d31)}, PaletteCycleTint: true, ShadedOutlines: 0.75}
 	s := &Series{Values: Data{Values: []Value{Num(1), Num(2)}, Cached: true}}
 	pie := &Group{Kind: Pie, VaryColors: true, Series: []*Series{s}}
 	c.Groups = []*Group{pie}
 	rd := &renderer{c: c}
 	for j := range 2 {
 		b, f := rd.borderOf(pie, s, j), rd.fillOf(pie, s, j)
-		if b == nil || f == nil || math.Abs(linearLight(b.Color.R)-linearLight(f.Color.R)/2) > 1e-6 {
+		if b == nil || f == nil || math.Abs(typeset.LinearLight(b.Color.R)-typeset.LinearLight(f.Color.R)/2) > 1e-6 {
 			t.Errorf("point %d: outline %+v around %+v", j, b, f)
 		}
 	}

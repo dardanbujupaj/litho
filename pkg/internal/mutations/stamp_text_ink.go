@@ -55,7 +55,7 @@ func lineInkBox(glyphs []inkGlyph, fontSize float64) [4]float64 {
 }
 
 // standardInkGlyphs returns the glyphs the codes draw in the standard font
-// baseFont, as [StampText] writes it, bounded by the font's Adobe Font
+// baseFont, as [EditRun.StampText] writes it, bounded by the font's Adobe Font
 // Metrics: a font a PDF does not embed has no outlines of its own, and a
 // viewer draws it with a program whose glyphs match those metrics (ISO
 // 32000-1, 9.6.2.2).
@@ -81,7 +81,7 @@ type glyphOutliner func(ctx context.Context, gid int) (geom.Path, error)
 // embeddedInkGlyphs returns the glyphs text draws in the TrueType or OpenType
 // program f, the one the stamp embeds, bounded by their outlines: its CFF
 // table when it has one, its glyf table otherwise. A character the program
-// lacks draws glyph 0, as [encodeTextAsGIDs] encodes it. A program whose
+// lacks draws glyph 0, as [sharedTextFont.encode] encodes it. A program whose
 // outlines do not read bounds each glyph by its advance and the font's ascent
 // and descent instead, which still places the stamp, a little less tightly.
 func embeddedInkGlyphs(ctx context.Context, doc *document.Document, f *embed.Font, text string) ([]inkGlyph, error) {

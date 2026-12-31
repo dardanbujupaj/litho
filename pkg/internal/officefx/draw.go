@@ -7,17 +7,14 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/effect"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// Notes say what drawing a source's effects left out or drew coarser
-// than its rule.
+// Notes say what drawing a source's effects drew coarser than its rule.
 type Notes struct {
-	// Skipped is never set: an effect past the pixels a page or a document
-	// allows is Reduced.
-	Skipped bool
 	// Reduced reports an effect drawn at a lower resolution than its rule
 	// gives: past the pixels [effect.MaxPixels] allows a bitmap, or once the
 	// effects before it hold the pixels [effect.Page] allows.
@@ -26,7 +23,7 @@ type Notes struct {
 
 // join returns n with what o notes too.
 func (n Notes) join(o Notes) Notes {
-	return Notes{Skipped: n.Skipped || o.Skipped, Reduced: n.Reduced || o.Reduced}
+	return Notes{Reduced: n.Reduced || o.Reduced}
 }
 
 // MaxRadius caps a blur, glow, soft edge or reflection radius and a
@@ -49,11 +46,17 @@ const maxSkew = 89
 type Source struct {
 	// Paths is the silhouette: the outlines of what the source paints.
 	Paths []effect.Path
+	// Fills is the outlines of the source's fills alone, its lines left out:
+	// what [Inner] draws an inner shadow in.
+	Fills []effect.Path
 	// Bounds is the box a shadow's or a reflection's alignment refers to:
-	// a shape's or a picture's box, a run's ink.
+	// a shape's or a picture's box; for a run of Word's text, its ink
+	// across and its font size up from the baseline.
 	Bounds typeset.Rect
-	// Content is what a reflection or a soft edge shows, drawn by
-	// [effect.Paint]; nil shows the silhouette in Color.
+	// Content is what the source paints: a reflection and the bitmap of
+	// [Content] draw it ([effect.Paint]), and the shadows of [Under] and
+	// [Inner] take its alpha. With nil, a reflection shows the silhouette
+	// in Color and [Content] returns nothing.
 	Content []typeset.Fragment
 	// Color fills the silhouette a reflection shows when Content is nil.
 	Color typeset.Color
@@ -64,17 +67,19 @@ type Source struct {
 	Size float64
 	// Glyphs is the run of text, placed on the page in its colour, that
 	// PowerPoint's rules draw a run's effects from ([glyphEffects]); nil
-	// for a shape or a picture. Paths then holds the glyphs' outlines, or
-	// nothing for a face without them.
+	// for a shape or a picture. Paths then holds the glyphs' outlines,
+	// which a shadow without a blur fills, or nothing, and that shadow
+	// copies the glyphs' text.
 	Glyphs *typeset.Text
 }
 
 // Under returns the bitmaps of fx drawn under src, in paint order: the
 // reflection, then the outer shadow, then the glow. Each is an
-// [typeset.Image] with a nil parent, an artifact. pixels counts the
-// pixels of the page's effects; an effect that would pass its cap is left
-// out, which the notes say, once the others are drawn. The error is the
-// engine's: the budget's refusal, ctx's end; it returns no bitmap with
+// [typeset.Image] with a nil parent, an artifact, except the shadow without
+// a blur of a run on PowerPoint's rules, a [typeset.Group] that copies the
+// glyphs. pixels counts the pixels of the page's effects; an effect past
+// its caps is drawn at a lower resolution, which the notes say. The error
+// is the engine's: the budget's refusal, ctx's end; it returns no bitmap with
 // one. A run of text on PowerPoint's rules ([css.OfficePowerPoint]) is
 // drawn from src.Glyphs ([glyphEffects]), a run of Word's text by
 // [wordRun], any other source from its paths.
@@ -170,9 +175,9 @@ func paintAlpha(content []typeset.Fragment) float64 {
 	switch p, _ := content[0].(*typeset.Path); {
 	case p == nil || p.Fill != nil && p.Stroke != nil:
 	case p.Stroke != nil:
-		return unit(p.Stroke.Color.A)
+		return numeric.Unit(p.Stroke.Color.A)
 	case p.Fill != nil && p.Fill.Shading == nil && p.Fill.Tiling == nil:
-		return unit(p.Fill.Color.A)
+		return numeric.Unit(p.Fill.Color.A)
 	}
 	return 1
 }
@@ -190,7 +195,7 @@ func fillAlpha(content []typeset.Fragment) float64 {
 		if p.Fill == nil {
 			continue
 		}
-		v := unit(p.Fill.Color.A)
+		v := numeric.Unit(p.Fill.Color.A)
 		if p.Fill.Shading != nil || p.Fill.Tiling != nil || !math.IsNaN(a) && a != v {
 			return 1
 		}
@@ -204,8 +209,8 @@ func fillAlpha(content []typeset.Fragment) float64 {
 
 // Outlines returns the silhouette of the path p, for [Source.Paths]: its
 // fill by its rule, then its line, whose joins, caps and dashes a shadow
-// repeats.
-func Outlines(p *typeset.Path) []effect.Path {
+// repeats. A line too detailed for mem refuses it ([shape.StrokeOutline]).
+func Outlines(mem *limits.Budget, p *typeset.Path) []effect.Path {
 	var out []effect.Path
 	if p.Fill != nil {
 		rule := effect.NonZero
@@ -215,7 +220,7 @@ func Outlines(p *typeset.Path) []effect.Path {
 		out = append(out, effect.Path{Ops: p.Ops, Rule: rule})
 	}
 	if s := p.Stroke; s != nil {
-		if ops := shape.StrokeOutline(p.Ops, shape.Line{Width: s.Width, Dash: s.Dash, Cap: s.Cap, Join: s.Join}); ops != nil {
+		if ops := shape.StrokeOutline(mem, p.Ops, shape.Line{Width: s.Width, Dash: s.Dash, Cap: s.Cap, Join: s.Join}); ops != nil {
 			return append(out, effect.Path{Ops: ops, Rule: effect.NonZero})
 		}
 		out = append(out, effect.Path{Ops: p.Ops, Width: max(s.Width, 0.1)})
@@ -249,7 +254,7 @@ func glow(ctx context.Context, src *Source, g *css.OfficeGlow, rules *Rules, pix
 		return nil, Notes{}, nil
 	}
 	sigma, morph := rules.GlowSize(r)
-	gr, notes, ok := take(Grow(pathBounds(src.Paths), r), sigma, morph, pixels)
+	gr, notes, ok := take(pathBounds(src.Paths).Grow(r), sigma, morph, pixels)
 	if !ok {
 		return nil, notes, nil
 	}
@@ -278,7 +283,7 @@ func glow(ctx context.Context, src *Source, g *css.OfficeGlow, rules *Rules, pix
 // position, positions taken along the extent of the mapped bounds.
 func reflection(ctx context.Context, src *Source, r *css.OfficeReflection, pixels *effect.Page) (typeset.Fragment, Notes, error) {
 	m := reflectionMatrix(r, src.Bounds)
-	b := mapRect(src.Bounds, m)
+	b := m.Bounds(src.Bounds)
 	return reflect(ctx, src, r, m, b, b, pixels)
 }
 
@@ -330,9 +335,9 @@ func reflect(ctx context.Context, src *Source, r *css.OfficeReflection, m typese
 		t := float64((2*f - 1) * half)
 		return px(cx+float64(t*dx), s.Grid.X), px(cy+float64(t*dy), s.Grid.Y)
 	}
-	x0, y0 := at(unit(r.StartPos))
-	x1, y1 := at(unit(r.EndPos))
-	if err := effect.AlphaRamp(ctx, s, x0, y0, x1, y1, unit(r.StartAlpha), unit(r.EndAlpha)); err != nil {
+	x0, y0 := at(numeric.Unit(r.StartPos))
+	x1, y1 := at(numeric.Unit(r.EndPos))
+	if err := effect.AlphaRamp(ctx, s, x0, y0, x1, y1, numeric.Unit(r.StartAlpha), numeric.Unit(r.EndAlpha)); err != nil {
 		return nil, Notes{}, err
 	}
 	f, err := encodeFrag(ctx, s)
@@ -341,10 +346,10 @@ func reflect(ctx context.Context, src *Source, r *css.OfficeReflection, m typese
 
 // cover returns a coverage surface of paths mapped by m, over area mapped
 // by m and grown by pad points, at the resolution of a blur of sigma; nil
-// when they cover nothing or the page's pixels refuse it, which the notes
-// say.
+// when there is no area to draw. The notes say when a cap lowered the
+// resolution.
 func cover(ctx context.Context, paths []effect.Path, area typeset.Rect, m typeset.Matrix, sigma, pad float64, pixels *effect.Page) (*effect.Surface, Notes, error) {
-	return coverArea(ctx, paths, mapRect(area, m), m, sigma, pad, pixels)
+	return coverArea(ctx, paths, m.Bounds(area), m, sigma, pad, pixels)
 }
 
 // coverArea is [cover] over area, in page points already.
@@ -359,7 +364,7 @@ func coverArea(ctx context.Context, paths []effect.Path, area typeset.Rect, m ty
 	}
 	k := grid.Scale
 	// Page points to pixels: m, then less the grid's origin, times k.
-	tr := mul(typeset.Matrix{A: k, D: k, E: float64(-grid.X * k), F: float64(-grid.Y * k)}, m)
+	tr := m.Then(typeset.Matrix{A: k, D: k, E: float64(-grid.X * k), F: float64(-grid.Y * k)})
 	if err := effect.Fill(ctx, s, paths, tr); err != nil {
 		s.Release()
 		return nil, Notes{}, err
@@ -369,13 +374,14 @@ func coverArea(ctx context.Context, paths []effect.Path, area typeset.Rect, m ty
 
 // planArea returns the resolution and grid of an effect over b grown by pad
 // points, blurred by sigma. A zero resolution draws nothing: an empty
-// effect. The notes say when a cap lowered it.
+// effect, or one [plan] refuses. The notes say when a cap lowered
+// it.
 func planArea(b typeset.Rect, sigma, pad float64, pixels *effect.Page) (effect.Resolution, effect.Grid, Notes) {
 	if !numeric.Finite(b.X) || !numeric.Finite(b.Y) || !(b.Width >= 0) || !(b.Height >= 0) {
 		return effect.Resolution{}, effect.Grid{}, Notes{}
 	}
-	b = typeset.Rect{X: b.X - pad, Y: b.Y - pad, Width: b.Width + 2*pad, Height: b.Height + 2*pad}
-	res, ok := effect.Plan(sigma, b.Width, b.Height)
+	b = b.Grow(pad)
+	res, ok := plan(sigma, b.Width, b.Height)
 	if !ok {
 		return effect.Resolution{}, effect.Grid{}, Notes{}
 	}
@@ -404,7 +410,7 @@ func tinted(ctx context.Context, cov *effect.Surface, c typeset.Color) (typeset.
 
 // opaqueEnough returns c as a page colour and whether it paints anything.
 func opaqueEnough(c css.Color) (typeset.Color, bool) {
-	t := typeset.Color{R: unit(c.R), G: unit(c.G), B: unit(c.B), A: unit(c.A)}
+	t := typeset.Color{R: numeric.Unit(c.R), G: numeric.Unit(c.G), B: numeric.Unit(c.B), A: numeric.Unit(c.A)}
 	return t, t.A > 0
 }
 
@@ -417,25 +423,12 @@ func radius(r float64) float64 {
 	return min(r, MaxRadius)
 }
 
-// unit returns v within [0, 1], 0 for NaN.
-func unit(v float64) float64 {
-	if !(v > 0) {
-		return 0
-	}
-	return min(v, 1)
-}
-
 // offset returns the move of dist points along dir degrees, clockwise
 // from the x axis with y downward.
 func offset(dist, dir float64) (float64, float64) {
 	d := radius(dist)
 	s, c := sincosDeg(dir)
 	return float64(d * c), float64(d * s)
-}
-
-// translate returns the move by (dx, dy).
-func translate(dx, dy float64) typeset.Matrix {
-	return typeset.Matrix{A: 1, D: 1, E: dx, F: dy}
 }
 
 // factor returns a scale factor within [-maxScale, maxScale], 1 for a
@@ -456,34 +449,6 @@ func tanDeg(deg float64) float64 {
 	return s / c
 }
 
-// mul returns the map that applies b, then a.
-func mul(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.C*b.B),
-		B: float64(a.B*b.A) + float64(a.D*b.B),
-		C: float64(a.A*b.C) + float64(a.C*b.D),
-		D: float64(a.B*b.C) + float64(a.D*b.D),
-		E: float64(a.A*b.E) + float64(a.C*b.F) + a.E,
-		F: float64(a.B*b.E) + float64(a.D*b.F) + a.F,
-	}
-}
-
-// apply maps p by m.
-func apply(m typeset.Matrix, x, y float64) (float64, float64) {
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
-}
-
-// mapRect returns the bounds of r mapped by m.
-func mapRect(r typeset.Rect, m typeset.Matrix) typeset.Rect {
-	x0, y0 := math.Inf(1), math.Inf(1)
-	x1, y1 := math.Inf(-1), math.Inf(-1)
-	for _, p := range [4][2]float64{{r.X, r.Y}, {r.X + r.Width, r.Y}, {r.X, r.Y + r.Height}, {r.X + r.Width, r.Y + r.Height}} {
-		x, y := apply(m, p[0], p[1])
-		x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
-	}
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
-}
-
 // pathBounds returns the bounds of the points of paths, strokes grown by
 // half their width.
 func pathBounds(paths []effect.Path) typeset.Rect {
@@ -495,15 +460,7 @@ func pathBounds(paths []effect.Path) typeset.Rect {
 			hw = p.Width / 2
 		}
 		for _, op := range p.Ops {
-			n := 1
-			switch op.Kind {
-			case typeset.MoveTo, typeset.LineTo:
-			case typeset.ClosePath:
-				n = 0
-			case typeset.CurveTo:
-				n = 3
-			}
-			for _, q := range op.P[:n] {
+			for _, q := range op.P[:op.Kind.Points()] {
 				if !numeric.Finite(q.X) || !numeric.Finite(q.Y) {
 					continue
 				}

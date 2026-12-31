@@ -3,18 +3,11 @@ package jbig2
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/filter/mq"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
-
-// maxSymbols bounds how many symbols a dictionary may define or export and how
-// many a text region may address. It is an anti-DoS guard, not spec-mandated:
-// the counts are 32-bit fields, and IAID needs 2^(n+1) contexts for n-bit
-// symbol IDs. A dictionary shared by a whole scanned book holds a few
-// thousand symbols; 2^20 leaves a wide margin, and a dictionary's input and
-// new symbols together then need at most 21-bit IDs, 8 MB of IAID contexts.
-const maxSymbols = 1 << 20
 
 // pointerSize and bitmapSize are the bytes a list of bitmaps takes for each: a
 // pointer, and the [Bitmap] behind it with the smallest allocation its data
@@ -108,13 +101,8 @@ func decodeSymbolDict(ctx context.Context, seg segment, inSyms []*Bitmap, last *
 	if err != nil {
 		return nil, err
 	}
-	if h.numNew > maxSymbols || h.numExported > maxSymbols || int64(len(inSyms)) > maxSymbols {
-		return nil, fmt.Errorf("%w: symbol dictionary of %d new and %d exported symbols over %d input symbols exceeds %d",
-			ErrLimit, h.numNew, h.numExported, len(inSyms), maxSymbols)
-	}
-	// The list of the symbols an aggregation draws on, the list exported, and
-	// the new symbols themselves.
-	if err := b.chargeMemory((int64(len(inSyms))+h.numNew+h.numExported)*pointerSize + h.numNew*bitmapSize); err != nil {
+	// The list of the symbols an aggregation draws on starts with the input.
+	if err := b.chargeMemory(int64(len(inSyms)) * pointerSize); err != nil {
 		return nil, err
 	}
 
@@ -144,18 +132,23 @@ func decodeSymbolDict(ctx context.Context, seg segment, inSyms []*Bitmap, last *
 		if newSyms, err = decodeSymbolsHuffman(ctx, h, inSyms, hs); err != nil {
 			return nil, err
 		}
-		exported, err = exportSymbols(h, inSyms, newSyms, func() (int64, error) {
+		exported, err = exportSymbols(h, inSyms, newSyms, b, func() (int64, error) {
 			return hs.exRun.value(hs.r, "export run length")
 		})
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		st.iaid = newIAID(symbolCodeLen(len(inSyms) + intconv.Clamp(h.numNew)))
-		if newSyms, err = decodeSymbols(ctx, h, inSyms, st); err != nil {
-			return nil, err
+		// Only an aggregation reads symbol IDs.
+		if h.refagg {
+			if st.iaid, err = newIAID(int64(len(inSyms))+h.numNew, b); err != nil {
+				return nil, err
+			}
 		}
-		exported, err = exportSymbols(h, inSyms, newSyms, func() (int64, error) {
+		if newSyms, err = decodeSymbols(ctx, h, inSyms, st); err != nil {
+			return nil, st.blame(err)
+		}
+		exported, err = exportSymbols(h, inSyms, newSyms, b, func() (int64, error) {
 			return st.iaex.value(st.dec, "export run length")
 		})
 		if err != nil {
@@ -182,17 +175,19 @@ func decodeSymbols(ctx context.Context, h symbolHeader, inSyms []*Bitmap, st *ar
 	// all holds the input symbols followed by those decoded so far, the array
 	// an aggregation draws on (6.5.8.2.4), grown in place rather than rebuilt
 	// per symbol.
-	all := make([]*Bitmap, len(inSyms), int64(len(inSyms))+h.numNew)
-	copy(all, inSyms)
+	all := slices.Clone(inSyms)
 	var height int64
 	// A height class that ends before its first symbol makes no progress, and
 	// past the end of its data the decoder can produce such classes forever.
-	// Allowing as many empty classes as symbols bounds the loop at twice the
-	// declared count without refusing an encoder that emits a few.
+	// Allowing as many empty classes as symbols, each charged, bounds the loop
+	// without refusing an encoder that emits a few.
 	var empty int64
 	decoded := func() int64 { return int64(len(all) - len(inSyms)) }
 	for decoded() < h.numNew {
 		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := st.budget.chargeMemory(instanceUnits); err != nil {
 			return nil, err
 		}
 		before := len(all)
@@ -224,6 +219,9 @@ func decodeSymbols(ctx context.Context, h symbolHeader, inSyms []*Bitmap, st *ar
 			bs, err := decodeSymbolBitmap(ctx, h, intconv.Clamp(width), intconv.Clamp(height), all, st)
 			if err != nil {
 				return nil, fmt.Errorf("symbol %d: %w", decoded(), err)
+			}
+			if err := st.budget.chargeMemory(pointerSize + bitmapSize); err != nil {
+				return nil, err
 			}
 			all = append(all, bs)
 		}
@@ -297,9 +295,15 @@ func decodeSymbolBitmap(ctx context.Context, h symbolHeader, width, height int, 
 // exportSymbols decodes the export flags, ITU-T T.88 6.5.10, as runs of
 // alternating value starting with not-exported, read by nextRun (IAEX, or
 // Table B.1 in the Huffman variant), and returns the exported symbols in
-// input-then-new order.
-func exportSymbols(h symbolHeader, inSyms, newSyms []*Bitmap, nextRun func() (int64, error)) ([]*Bitmap, error) {
+// input-then-new order, a list charged to b.
+func exportSymbols(h symbolHeader, inSyms, newSyms []*Bitmap, b *budget, nextRun func() (int64, error)) ([]*Bitmap, error) {
 	total := int64(len(inSyms) + len(newSyms))
+	if h.numExported > total {
+		return nil, fmt.Errorf("%w: dictionary of %d symbols exports %d", ErrMalformed, total, h.numExported)
+	}
+	if err := b.chargeMemory(h.numExported * pointerSize); err != nil {
+		return nil, err
+	}
 	exported := make([]*Bitmap, 0, h.numExported)
 	var index int64
 	export := false
@@ -413,10 +417,9 @@ func newHuffSymbols(h symbolHeader, data []byte, user []*huffTable, gr []mq.Cont
 // dictionary, ITU-T T.88 6.5.5 step 4: symbol by symbol when SDREFAGG is 1,
 // otherwise as one collective bitmap per class (6.5.9).
 func decodeSymbolsHuffman(ctx context.Context, h symbolHeader, inSyms []*Bitmap, hs *huffSymbols) ([]*Bitmap, error) {
-	all := make([]*Bitmap, len(inSyms), int64(len(inSyms))+h.numNew)
-	copy(all, inSyms)
+	all := slices.Clone(inSyms)
 	// 6.5.8.2.3: fixed-length IDs over every symbol the dictionary can see.
-	hs.idLen = max(symbolCodeLen(len(inSyms)+intconv.Clamp(h.numNew)), 1)
+	hs.idLen = max(symbolCodeLen(int64(len(inSyms))+h.numNew), 1)
 	hs.agg.idLen = hs.idLen
 	decoded := func() int64 { return int64(len(all) - len(inSyms)) }
 	var height, empty int64
@@ -452,6 +455,9 @@ func decodeSymbolsHuffman(ctx context.Context, h symbolHeader, inSyms []*Bitmap,
 			total += width
 			if width < 0 {
 				return nil, fmt.Errorf("%w: symbol of %dx%d pixels", ErrMalformed, width, height)
+			}
+			if err := hs.budget.chargeMemory(pointerSize + bitmapSize); err != nil {
+				return nil, err
 			}
 			// total is the width of the class so far, at least width.
 			if limit := hs.budget.byteCap(); bitmapExceeds(total, height, limit) {

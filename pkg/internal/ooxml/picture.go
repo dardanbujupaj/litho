@@ -1,12 +1,10 @@
 package ooxml
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"image/color"
+	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
@@ -24,39 +22,33 @@ import (
 // layout refuses a picture without a positive size.
 const minPictureSide = 1e-3
 
-// PictureFormat names the format of picture data from its signature:
-// "png", "jpeg", "gif", "bmp", "tiff", "ico", "jpeg 2000", "svg", "emf",
-// "wmf", or "" when unknown.
+// PictureFormat names the format of picture data from its signature, as
+// [imagefile.Sniff] and [metafile.Format] tell it: "png", "jpeg", "gif",
+// "webp", "bmp", "tiff", "ico", "jpeg 2000", "svg", "emf", "wmf", or "" for any
+// other.
 func PictureFormat(data []byte) string {
 	switch imagefile.Sniff(data) {
+	case imagefile.PNG:
+		return "png"
+	case imagefile.JPEG:
+		return "jpeg"
+	case imagefile.GIF:
+		return "gif"
+	case imagefile.WebP:
+		return "webp"
+	case imagefile.BMP:
+		return "bmp"
+	case imagefile.TIFF:
+		return "tiff"
 	case imagefile.ICO:
 		return "ico"
 	case imagefile.JPEG2000:
 		return "jpeg 2000"
-	case imagefile.Unknown, imagefile.PNG, imagefile.JPEG, imagefile.GIF, imagefile.WebP, imagefile.BMP, imagefile.TIFF, imagefile.SVG:
-	}
-	switch {
-	case bytes.HasPrefix(data, []byte("\x89PNG")):
-		return "png"
-	case bytes.HasPrefix(data, []byte{0xFF, 0xD8}):
-		return "jpeg"
-	case bytes.HasPrefix(data, []byte("GIF8")):
-		return "gif"
-	case bytes.HasPrefix(data, []byte("BM")):
-		return "bmp"
-	case bytes.HasPrefix(data, []byte("II*\x00")), bytes.HasPrefix(data, []byte("MM\x00*")):
-		return "tiff"
-	case len(data) >= 44 && binary.LittleEndian.Uint32(data) == 1 && string(data[40:44]) == " EMF":
-		return "emf"
-	case bytes.HasPrefix(data, []byte{0xD7, 0xCD, 0xC6, 0x9A}), bytes.HasPrefix(data, []byte{1, 0, 9, 0}), bytes.HasPrefix(data, []byte{2, 0, 9, 0}):
-		return "wmf"
-	}
-	head := bytes.TrimSpace(data[:min(len(data), 1024)])
-	head = bytes.TrimPrefix(head, []byte("\xef\xbb\xbf"))
-	if bytes.HasPrefix(head, []byte("<?xml")) || bytes.HasPrefix(head, []byte("<svg")) || bytes.Contains(head, []byte("<svg")) {
+	case imagefile.SVG:
 		return "svg"
+	case imagefile.Unknown:
 	}
-	return ""
+	return strings.ToLower(metafile.Format(data))
 }
 
 // PictureFault returns the code of the warning for a picture that err,
@@ -68,21 +60,57 @@ func PictureFault(err error) (warn.Code, string) {
 	return warn.PictureUnreadable, "does not decode"
 }
 
+// Picture decodes the picture the relationship id of part names, once per
+// target: seen holds those decoded. It returns nil for one that cannot be
+// drawn, whose relationship or part is missing or whose file does not decode,
+// and for a linked one, which is not read; each is reported
+// ([Package.ReportTo]), one that does not decode the first time.
+func (p *Package) Picture(ctx context.Context, seen map[string]*layout.Picture, fonts *text.Fonts, part, id string) *layout.Picture {
+	rel, ok := p.RelationshipByID(ctx, part, id)
+	if !ok {
+		p.warn(warn.PictureMissing, warn.Omitted, "a picture whose part is missing is left out")
+		return nil
+	}
+	if rel.External {
+		p.warn(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
+		return nil
+	}
+	if pic, ok := seen[rel.Target]; ok {
+		return pic
+	}
+	seen[rel.Target] = nil
+	data, err := p.Read(ctx, rel.Target)
+	if err != nil {
+		p.fail(err, warn.PictureMissing, fmt.Sprintf("picture %s cannot be read: %v", warn.Shown(rel.Target), err))
+		return nil
+	}
+	pic, note, err := DecodePicture(imagefile.Labelled(ctx, "picture "+warn.Shown(rel.Target)), data, fonts, rel.Target)
+	if err != nil {
+		code, fate := PictureFault(err)
+		p.fail(err, code, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
+		return nil
+	}
+	if note != "" {
+		p.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("picture %s is drawn reduced: %s", warn.Shown(rel.Target), note))
+	}
+	seen[rel.Target] = pic
+	return pic
+}
+
 // DecodePicture decodes picture data into a layout picture at its natural
 // size (96 pixels an inch for a raster picture, as Word and LibreOffice
-// size one without a resolution). JPEG pictures keep their bytes, a PNG
-// picture its compressed scanlines where [typeset.PNGImage] writes them as
-// they are, other raster pictures are encoded as they decode and keep no
-// decoded pixels,
-// an ICO file draws its largest image (see [iconPicture]), SVG, EMF
-// and WMF draw as vectors with fonts, their drawing added to the
-// conversion's collector of picture warnings (see svg.Collect) under the
-// part name name. Any other format fails with [ErrUnsupportedPicture].
+// size one without a resolution). Grey, YCbCr and CMYK JPEG pictures keep
+// their bytes, a PNG picture its compressed scanlines where
+// [typeset.PNGImage] writes them as they are, other raster pictures are
+// encoded as they decode and keep no decoded pixels, an ICO file draws its
+// largest image (see [iconPicture]), SVG, EMF and WMF draw as vectors with
+// fonts, their drawing added to the conversion's collector of picture
+// warnings (see svg.Collect) under the part name name. Any other format fails with [ErrUnsupportedPicture].
 // The decoded pixels are charged to the conversion's memory budget before
 // they are decoded, and a refused charge fails with the budget's error.
 //
-// A PNG or JPEG picture past the conversion's Limits.MaxImagePixels, or
-// whose decoded pixels would not fit Limits.MaxConvertMemoryBytes by
+// A PNG or JPEG picture past the conversion's Limits.MaxImagePixels, or one
+// to be decoded whose pixels would not fit Limits.MaxConvertMemoryBytes by
 // themselves, is read reduced ([imagefile.ReducedPicture]) at its natural
 // size, and note says so for the caller's warning; note is "" otherwise.
 // A picture past the pixel cap that cannot be read reduced fails with
@@ -95,7 +123,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 	case "svg":
 		doc, err := svg.Parse(ctx, data, svg.Options{Fonts: fonts})
 		if err != nil {
-			return nil, "", fmt.Errorf("parsing the SVG picture: %w", err)
+			return nil, "", err
 		}
 		svg.Collect(ctx, doc, svg.PictureLabel(name))
 		return vectorPicture(doc), "", nil
@@ -107,14 +135,14 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 		svg.Collect(ctx, mf, metafile.Label(data, name))
 		return &layout.Picture{Width: max(mf.Width, minPictureSide), Height: max(mf.Height, minPictureSide), Vector: mf.Draw, Held: &mf.Held}, "", nil
 	case "ico":
-		pic, err := iconPicture(ctx, data)
+		pic, note, err := iconPicture(ctx, data)
 		if limits.Stops(err) {
 			return nil, "", fmt.Errorf("%s: %w", name, err)
 		}
 		if errors.Is(err, imagefile.ErrUnsupported) {
 			return nil, "", fmt.Errorf("%w: %w", ErrUnsupportedPicture, err)
 		}
-		return pic, "", err
+		return pic, note, err
 	case "jpeg 2000":
 		// LibreOffice and Chromium draw none.
 		return nil, "", fmt.Errorf("%w: JPEG 2000", ErrUnsupportedPicture)
@@ -145,10 +173,10 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 	case err != nil:
 		return nil, "", err
 	}
-	if format == "jpeg" && (cfg.ColorModel == color.GrayModel || cfg.ColorModel == color.YCbCrModel || cfg.ColorModel == color.CMYKModel) {
-		src, err := typeset.JPEGImage(ctx, data)
+	if format == "jpeg" && typeset.KeepsJPEG(cfg.ColorModel) {
+		src, err := imagefile.JPEGImage(ctx, data)
 		if err != nil {
-			return nil, "", fmt.Errorf("reading the JPEG picture: %w", err)
+			return nil, "", err
 		}
 		pic.Source = src
 		return pic, "", nil
@@ -156,7 +184,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 	if format == "png" {
 		src, ok, err := typeset.PNGImage(ctx, data, nil)
 		if err != nil {
-			return nil, "", fmt.Errorf("reading the PNG picture: %w", err)
+			return nil, "", err
 		}
 		if ok {
 			pic.Source = src
@@ -165,11 +193,11 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 	}
 	if !imagefile.DecodeFits(ctx, data, cfg) {
 		// A picture the budget cannot hold decoded is read reduced; one
-		// that cannot be is decoded as before, and the budget refuses it.
+		// that cannot be is decoded whole, and the budget refuses it.
 		src, note, rerr := imagefile.ReducedPicture(ctx, data, false)
 		if !errors.Is(rerr, imagefile.ErrUnreducible) {
 			if rerr != nil {
-				return nil, "", fmt.Errorf("reading the %s picture reduced: %w", format, rerr)
+				return nil, "", fmt.Errorf("reading the picture reduced: %w", rerr)
 			}
 			pic.Source = src
 			return pic, note, nil
@@ -180,7 +208,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 		if limits.Stops(err) {
 			return nil, "", err
 		}
-		return nil, "", fmt.Errorf("decoding the %s picture: %w", format, err)
+		return nil, "", fmt.Errorf("decoding the picture: %w", err)
 	}
 	src, err := imagefile.EncodeDecoded(ctx, img)
 	if err != nil {
@@ -196,18 +224,18 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 // against the pixel cap of ctx's memory budget before it is decoded and
 // charged to that budget while it decodes. Its samples are written as for
 // PDF 1.4, which every output version reads: 8 bits a sample, a colour
-// profile of a major version past 2 left out. It fails with Read's
-// errors.
-func iconPicture(ctx context.Context, data []byte) (*layout.Picture, error) {
-	var pic *layout.Picture
-	_, err := imagefile.Read(ctx, data, imagefile.ICO, imagefile.Options{PDF14: true}, func(p *imagefile.Picture) error {
+// profile of a major version past 2 left out. note says that the image is
+// read reduced, "" otherwise. It fails with Read's errors.
+func iconPicture(ctx context.Context, data []byte) (pic *layout.Picture, note string, err error) {
+	_, err = imagefile.Read(ctx, data, imagefile.ICO, imagefile.Options{PDF14: true}, func(p *imagefile.Picture) error {
 		pic = &layout.Picture{Width: float64(p.Width) * css.Pt, Height: float64(p.Height) * css.Pt, Source: p.Source}
+		note = p.ReductionNote
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return pic, nil
+	return pic, note, nil
 }
 
 // vectorPicture returns the layout picture of an SVG drawing at its
@@ -246,13 +274,8 @@ func Framed(pic *layout.Picture, g *shape.Geometry, ss ShapeStyle, outset float6
 	over.Fill, over.Gradient, over.Blip = nil, nil, nil
 	inner := *pic
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Vector: func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
-		out := under.Paint(g, r)
-		var content []typeset.Fragment
-		if inner.Vector != nil {
-			content = inner.Vector(ctx, r)
-		} else if inner.Source != nil {
-			content = []typeset.Fragment{&typeset.Image{Rect: r, Source: inner.Source}}
-		}
+		out := under.Paint(limits.BudgetFrom(ctx), g, r)
+		content := inner.Paint(ctx, r)
 		switch {
 		case len(content) == 0:
 		case plain:
@@ -268,7 +291,7 @@ func Framed(pic *layout.Picture, g *shape.Geometry, ss ShapeStyle, outset float6
 				out = append(out, &typeset.Group{Clip: &typeset.Path{Ops: ops}, Content: content})
 			}
 		}
-		return append(out, over.Paint(g, typeset.Rect{X: r.X - outset, Y: r.Y - outset, Width: r.Width + 2*outset, Height: r.Height + 2*outset})...)
+		return append(out, over.Paint(limits.BudgetFrom(ctx), g, r.Grow(outset))...)
 	}}
 }
 
@@ -292,24 +315,8 @@ func Cropped(pic *layout.Picture, crop [4]float64) *layout.Picture {
 			X: r.X - crop[css.Left]*r.Width/fw, Y: r.Y - crop[css.Top]*r.Height/fh,
 			Width: r.Width / fw, Height: r.Height / fh,
 		}
-		var content []typeset.Fragment
-		if inner.Vector != nil {
-			content = inner.Vector(ctx, full)
-		} else if inner.Source != nil {
-			content = []typeset.Fragment{&typeset.Image{Rect: full, Source: inner.Source}}
-		}
-		return []typeset.Fragment{&typeset.Group{Clip: RectPath(r), Content: content}}
+		content := inner.Paint(ctx, full)
+		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(r)}, Content: content}}
 	}
 	return out
-}
-
-// RectPath returns the closed path of the rectangle r.
-func RectPath(r typeset.Rect) *typeset.Path {
-	return &typeset.Path{Ops: []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: r.X, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y + r.Height}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X, Y: r.Y + r.Height}}},
-		{Kind: typeset.ClosePath},
-	}}
 }

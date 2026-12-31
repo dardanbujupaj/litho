@@ -318,6 +318,11 @@ const maxGraphemeScan = 256
 // graphemeLen returns the bytes of the extended grapheme cluster s starts
 // with (UAX #29), one character when s does not segment.
 func graphemeLen(s string) int {
+	// ASCII breaks from ASCII everywhere but between CR and LF (UAX #29,
+	// GB3 to GB999), so the common letter needs no segmenter.
+	if len(s) > 1 && s[0] < utf8.RuneSelf && s[1] < utf8.RuneSelf && s[0] != '\r' {
+		return 1
+	}
 	_, size := utf8.DecodeRuneInString(s)
 	head := s
 	if len(head) > maxGraphemeScan {

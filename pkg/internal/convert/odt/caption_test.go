@@ -31,6 +31,7 @@ func TestConvert_CaptionedPictures(t *testing.T) {
 		{"figure caption", captioned("Figure", pic("")), []string{"Figure 1: Sales by region"}},
 		{"illustration caption", captioned("Illustration", pic("")), []string{"Illustration 1: Sales by region"}},
 		{"table caption", captioned("Table", pic("")), []string{""}},
+		{"linked picture", captioned("Figure", `<draw:a xlink:type="simple" xlink:href="http://x.org/">`+pic("")+`</draw:a>`), []string{"Figure 1: Sales by region"}},
 		{"two pictures", captioned("Figure", pic("")+strings.Replace(pic(""), "Image1", "Image2", 1)), []string{"", ""}},
 		{"described", captioned("Figure", pic("<svg:title>Own</svg:title>")), []string{"Own"}},
 	}

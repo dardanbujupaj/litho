@@ -241,7 +241,7 @@ type seqComp struct {
 func walkSequential(ctx context.Context, data []byte, v visitor) ([32]byte, error) {
 	var sum [32]byte
 	h := &digest{h: sha256.New(), buf: make([]byte, 0, digestBufferLen)}
-	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+	if !hasStart(data) {
 		return sum, fmt.Errorf("%w: no start-of-image marker", errNotOptimizable)
 	}
 	v.segment(data[:2])
@@ -443,29 +443,16 @@ func readTables(b []byte, frame *seqFrame, dc, ac *[4]*huffman) error {
 		return fmt.Errorf("%w: empty DHT segment", errNotOptimizable)
 	}
 	for len(b) > 0 {
-		if len(b) < 17 {
-			return fmt.Errorf("%w: DHT segment", errNotOptimizable)
-		}
-		tc, th := b[0]>>4, int(b[0]&15)
-		var counts [16]byte
-		copy(counts[:], b[1:17])
-		total := 0
-		for _, c := range counts {
-			total += int(c)
-		}
-		if tc > 1 || th >= slots || len(b) < 17+total {
-			return fmt.Errorf("%w: Huffman table %d/%d", errNotOptimizable, tc, th)
-		}
-		t, err := newHuffman(counts, b[17:17+total])
+		class, slot, h, rest, err := nextTable(b, slots)
 		if err != nil {
 			return fmt.Errorf("%w: %w", errNotOptimizable, err)
 		}
-		if tc == 0 {
-			dc[th] = t
+		if class == 0 {
+			dc[slot] = h
 		} else {
-			ac[th] = t
+			ac[slot] = h
 		}
-		b = b[17+total:]
+		b = rest
 	}
 	return nil
 }

@@ -16,7 +16,7 @@ func fieldDrawing(x, y, w, h float64) Drawing {
 	return Drawing{Absolute: true, X: x, Y: y, Width: w, Height: h, Shape: true, Field: &DrawingField{
 		Field: typeset.Field{Kind: typeset.FieldText, Name: "T", Value: "v"},
 		Widget: func(_ context.Context, box typeset.Rect) (typeset.Rect, []typeset.Fragment, []typeset.Fragment, bool) {
-			return box, []typeset.Fragment{&typeset.Path{Ops: rectOps(box.X, box.Y, box.Width, box.Height), Fill: &typeset.Fill{Color: typeset.Black}}}, nil, true
+			return box, []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(box), Fill: &typeset.Fill{Color: typeset.Black}}}, nil, true
 		},
 	}}
 }
@@ -86,7 +86,7 @@ func TestFields_CaptionOutsideTheForm(t *testing.T) {
 	sh.Page = a4()
 	d := fieldDrawing(10, 20, 100, 30)
 	d.Field.Page = func(_ context.Context, box typeset.Rect) []typeset.Fragment {
-		return []typeset.Fragment{&typeset.Path{Ops: rectOps(box.X, box.Y, 5, 5), Fill: &typeset.Fill{Color: typeset.Black}}}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: box.X, Y: box.Y, Width: 5, Height: 5}), Fill: &typeset.Fill{Color: typeset.Black}}}
 	}
 	sh.Drawings = []Drawing{d}
 	out := convert(t, newDoc(sh), office.Options{FormFields: true})

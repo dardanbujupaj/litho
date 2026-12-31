@@ -31,7 +31,7 @@ type placed struct {
 // bounds returns the page bounds of the fragment.
 func (p placed) bounds() typeset.Rect {
 	if p.img != nil {
-		return transformRect(p.m, p.img.Rect)
+		return p.m.Bounds(p.img.Rect)
 	}
 	return placedPath{p.path, p.m}.bounds()
 }
@@ -49,7 +49,7 @@ func flatten(frags []typeset.Fragment, m typeset.Matrix, opacity float64, out *[
 			if o == 0 {
 				o = 1
 			}
-			flatten(v.Content, then(v.Transform, m), opacity*o, out)
+			flatten(v.Content, v.Transform.Then(m), opacity*o, out)
 		}
 	}
 }
@@ -205,7 +205,7 @@ func TestShape_Glow(t *testing.T) {
 				t.Fatalf("%d fragments, want %d glows then the shape", len(ps), len(tc.grown))
 			}
 			for i, d := range tc.grown {
-				if got := ps[i].bounds(); !rectNear(got, grow(box, d), 0.01) {
+				if got := ps[i].bounds(); !rectNear(got, box.Grow(d), 0.01) {
 					t.Errorf("glow %d bounds %+v, want the box grown by %v", i, got, d)
 				}
 			}
@@ -292,7 +292,7 @@ func TestShadowMatrix_SkewThenScale(t *testing.T) {
 	// The bottom-left corner, 5 below and 10 left of the centre: skewed
 	// to (-5, 5), scaled to (-5, -2.5), back about the centre (10, 5),
 	// moved by 3.
-	if x, y := apply(m, 0, 10); !near(x, 8, 1e-9) || !near(y, 2.5, 1e-9) {
+	if x, y := m.ApplyXY(0, 10); !near(x, 8, 1e-9) || !near(y, 2.5, 1e-9) {
 		t.Errorf("bottom left to %v, %v, want 8, 2.5", x, y)
 	}
 	if m := shadowMatrix(&Shadow{ScaleX: 1, ScaleY: 1, SkewX: math.NaN()}, b); m != typeset.Identity {
@@ -318,7 +318,7 @@ func TestShape_ShadowUnder(t *testing.T) {
 		c  css.Color
 		at float64
 	}{{light, 108}, {gray, 104}, {red, 100}} {
-		if got := ps[i].bounds(); ps[i].path.Fill == nil || ps[i].path.Fill.Color != colorOf(want.c) || !near(got.X, want.at, 1e-9) {
+		if got := ps[i].bounds(); ps[i].path.Fill == nil || ps[i].path.Fill.Color != typeset.Color(want.c) || !near(got.X, want.at, 1e-9) {
 			t.Errorf("fragment %d at %+v, want %+v at x %v", i, got, want.c, want.at)
 		}
 	}

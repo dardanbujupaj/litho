@@ -109,7 +109,7 @@ type document struct {
 	// its styles state none ([document.lang]); set once the tree is built.
 	stated string
 	// ctx is the conversion's context: a document lives for the one
-	// [Convert] call that makes it.
+	// [Convert] or [ConvertRTF] call that makes it.
 	ctx context.Context
 	// recolored remembers the pictures their blips recoloured.
 	recolored ooxml.BlipMemo
@@ -222,6 +222,9 @@ type document struct {
 	// lineFactors caches the ascent, descent and line gap of a font, as
 	// factors of its size.
 	lineFactors map[string][3]float64
+	// familyLists holds the font family lists of the runs, by their typefaces
+	// ([document.families]).
+	familyLists map[fontSpec][]string
 	// fontClass maps a lower-cased family to its fallback face.
 	fontClass map[string]string
 	// fontAlt maps a lower-cased family to the alternate name its font
@@ -241,8 +244,8 @@ type document struct {
 	noteSect                     *ooxml.Element
 	noteSects, footSect, endSect int
 	// pageNotes are the footnotes numbered on each page, in document
-	// order ([document.renumberNotes]).
-	pageNotes []*pageNote
+	// order ([office.PageNotes.Renumber]).
+	pageNotes office.PageNotes
 	// noteSizes holds the elements of each note's body built.
 	noteSizes     map[*ooxml.Element]int64
 	endnoteBodies []*layout.Node
@@ -306,6 +309,12 @@ type document struct {
 	// the run took them ([document.twoLines]).
 	combineWith []*ooxml.Element
 	combined    bool
+	// partCounts are the list counters the header or footer being built
+	// changed ([document.keepCounts]).
+	partCounts partCounts
+	// combineApart is set while a run is built whose layout its group leaves
+	// plain ([combineGroup.combines]).
+	combineApart bool
 	// runSeq counts the runs built, which places a run among them
 	// ([document.recordRunRef]).
 	runSeq int
@@ -426,6 +435,7 @@ func load(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 		settings: settings{defaultTab: 36, math: omml.DefaultSettings()}, shared: css.NewStyles(), tree: &treeHold{mem: limits.BudgetFrom(ctx)},
 		revisions: &revisions{view: opts.TrackedChanges, authors: map[string]int{}, marked: map[*ooxml.Element]bool{}, markEnd: map[*ooxml.Element]bool{}, markStart: map[*ooxml.Element]bool{}, moved: map[*ooxml.Element]bool{}},
 	}
+	pkg.ReportTo(d.warn, d.stop)
 	if d.root, d.dropRoot, err = d.partReleasable(main); err != nil {
 		return nil, fmt.Errorf("reading the main part: %w", err)
 	}
@@ -434,47 +444,36 @@ func load(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 	// 20.1.6.10 leaves a missing theme to the application).
 	d.theme = ooxml.OfficeTheme()
 	d.readFontTable(nil)
-	if name := pkg.RelatedPart(ctx, main, ooxml.RelTheme); name != "" {
-		if root, err := d.part(name); err == nil {
-			d.theme = ooxml.ParseTheme(root)
-		} else if !isSoft(err) {
-			return nil, err
-		}
+	_, theme, err := d.relatedPart(ooxml.RelTheme, "the theme part", warn.Approximated, "the colors, fonts and effects of the Office theme stand in")
+	if err != nil {
+		return nil, err
 	}
-	if name := pkg.RelatedPart(ctx, main, ooxml.RelSettings); name != "" {
-		root, err := d.part(name)
-		if err != nil && !isSoft(err) {
-			return nil, err
-		}
-		d.readSettings(root)
+	if theme != nil {
+		d.theme = ooxml.ParseTheme(theme)
 	}
-	if name := pkg.RelatedPart(ctx, main, ooxml.RelWebSettings); name != "" {
-		root, err := d.part(name)
-		if err != nil && !isSoft(err) {
-			return nil, err
-		}
-		d.divs = readDivs(root)
+	_, set, err := d.relatedPart(ooxml.RelSettings, "the settings part", warn.Approximated, "its settings take their defaults")
+	if err != nil {
+		return nil, err
 	}
-	var stylesRoot *ooxml.Element
-	if name := pkg.RelatedPart(ctx, main, ooxml.RelStyles); name != "" {
-		if stylesRoot, err = d.part(name); err != nil && !isSoft(err) {
-			return nil, err
-		}
+	d.readSettings(set)
+	_, web, err := d.relatedPart(ooxml.RelWebSettings, "the web settings part", warn.Approximated, "the margins of its HTML divisions are left out")
+	if err != nil {
+		return nil, err
+	}
+	d.divs = readDivs(web)
+	_, stylesRoot, err := d.relatedPart(ooxml.RelStyles, "the styles part", warn.Approximated, lostStyles)
+	if err != nil {
+		return nil, err
 	}
 	d.styles = d.parseStyles(stylesRoot)
-	var numRoot *ooxml.Element
-	if name := pkg.RelatedPart(ctx, main, ooxml.RelNumbering); name != "" {
-		if numRoot, err = d.part(name); err != nil && !isSoft(err) {
-			return nil, err
-		}
+	numPart, numRoot, err := d.relatedPart(ooxml.RelNumbering, "the numbering part", warn.Omitted, lostNumbering)
+	if err != nil {
+		return nil, err
 	}
-	d.numbering = d.parseNumbering(pkg.RelatedPart(ctx, main, ooxml.RelNumbering), numRoot)
-	var fontRoot *ooxml.Element
-	fontPart := pkg.RelatedPart(ctx, main, ooxml.RelFontTable)
-	if fontPart != "" {
-		if fontRoot, err = d.part(fontPart); err != nil && !isSoft(err) {
-			return nil, err
-		}
+	d.numbering = d.parseNumbering(numPart, numRoot)
+	fontPart, fontRoot, err := d.relatedPart(ooxml.RelFontTable, "the font table part", warn.Approximated, "the fonts it embeds and the alternate names it gives are left out")
+	if err != nil {
+		return nil, err
 	}
 	d.readFontTable(fontRoot)
 	if d.loadEmbeddedFonts(fontPart, fontRoot); d.err != nil {
@@ -492,6 +491,29 @@ func load(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 		return nil, err
 	}
 	return d, nil
+}
+
+// What is lost with a styles or a numbering part ([document.relatedPart]).
+const (
+	lostStyles    = "its styles are left out"
+	lostNumbering = "the numbers and bullets of its lists are left out"
+)
+
+// relatedPart parses the part the main part relates by the type rel, and
+// returns its name with its root: "" and nil without one. A part that does
+// not parse has a nil root and a warning of the given effect, which calls the
+// part what and says what is lost with it. The error is one that ends the conversion.
+func (d *document) relatedPart(rel, what string, effect warn.Effect, lost string) (string, *ooxml.Element, error) {
+	name := d.pkg.RelatedPart(d.ctx, d.main, rel)
+	if name == "" {
+		return "", nil, nil
+	}
+	root, err := d.part(name)
+	if isSoft(err) {
+		d.warn(warn.PartMalformed, effect, what+" does not parse; "+lost)
+		return name, nil, nil
+	}
+	return name, root, err
 }
 
 // part parses the part name with the converter's markup compatibility,
@@ -700,7 +722,7 @@ func blankSeparator(n *ooxml.Element) bool {
 	return !texts(n, 0)
 }
 
-// warn records a warning, once per effect and message.
+// warn records a warning, once per code, effect and message.
 func (d *document) warn(code warn.Code, effect warn.Effect, msg string) {
 	key := code.String() + "\x00" + effect.String() + "\x00" + msg
 	if d.warned[key] {

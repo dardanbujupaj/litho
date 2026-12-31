@@ -10,7 +10,7 @@ import (
 
 // oneStreamFonts returns n run fonts in one font at one size, shown in the
 // page's own stream, so no font change or stream edge starts a run.
-func oneStreamFonts(n int) []runFont {
+func oneStreamFonts(n int) []*runFont {
 	streams := make([]int, n)
 	segments := make([]int, n)
 	for i := range n {

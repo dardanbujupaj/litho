@@ -214,6 +214,7 @@ func (d *document) chunkCascade(root *dom.Node) *chunkCSS {
 				// No Fetch: an @import loads nothing.
 				s, err := css.Parse(d.ctx, []byte(b.String()), css.ParseOptions{})
 				if err != nil {
+					d.stop(err)
 					return
 				}
 				s = s.Filter(func(keys []string) bool { return !defined(keys) })
@@ -457,8 +458,9 @@ func (hb *htmlBody) authorRun(n *dom.Node) []*ooxml.Element {
 		}
 	}
 	if a.FontSize != b.FontSize && a.FontSize > 0 && !ownSize {
-		// ST_HpsMeasure, half-points (17.3.2.38); fits int: clamped.
-		hp := strconv.Itoa(int(math.Round(min(a.FontSize, maxFontSize) * 2)))
+		// ST_HpsMeasure, half-points (17.3.2.38); fits int: clamped, past the
+		// size that is reported ([document.applyRun]).
+		hp := strconv.Itoa(int(math.Round(min(a.FontSize, 2*maxFontSize) * 2)))
 		out = append(out, hb.el("sz", "val", hp), hb.el("szCs", "val", hp))
 	}
 	if bold := a.FontWeight >= 600; bold != (b.FontWeight >= 600) && !ownBold {
@@ -643,6 +645,12 @@ func (hb *htmlBody) contain(n *dom.Node, kids func()) {
 	hb.indent, hb.box = keepIndent, keepBox
 }
 
+// maxChunkLineMultiple is the most single lines the line-height of an HTML
+// chunk counts when it is a number: a larger one is read as this. Anti-DoS
+// guard, not spec-mandated: a line a hundred times single spacing is far
+// past what a page of text states.
+const maxChunkLineMultiple = 100
+
 // paraStyle sets the paragraph properties of the open paragraph by the
 // author's styling and the paragraphs before it: its space before
 // collapses with the space after the paragraph before it and the margins
@@ -715,7 +723,7 @@ func (hb *htmlBody) paraStyle() {
 				setChild(hb, pPr, "spacing", "lineRule", "atLeast")
 			case css.Number:
 				// fits int: a multiple of a 240th of a line, clamped.
-				setChild(hb, pPr, "spacing", "line", strconv.Itoa(int(math.Round(max(0.01, min(a.LineHeight.Value, 100))*240))))
+				setChild(hb, pPr, "spacing", "line", strconv.Itoa(int(math.Round(max(0.01, min(a.LineHeight.Value, maxChunkLineMultiple))*240))))
 				setChild(hb, pPr, "spacing", "lineRule", "auto")
 			}
 		}
@@ -901,8 +909,8 @@ func cssWidth(a, b css.Dimension) (kind, val string) {
 	case css.Points:
 		return "dxa", strconv.Itoa(twips(max(0, a.Value)))
 	case css.Percent:
-		// fits int: clamped to ten times the width.
-		return "pct", strconv.Itoa(int(math.Round(max(0, min(a.Value, 10)) * 5000)))
+		// fits int: clamped to maxWidthShare.
+		return "pct", strconv.Itoa(int(math.Round(max(0, min(a.Value, maxWidthShare)) * 5000)))
 	}
 	return "", ""
 }

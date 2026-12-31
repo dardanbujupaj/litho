@@ -71,7 +71,8 @@ func TestWriteLinked_OnePass(t *testing.T) {
 	}
 }
 
-// TestWriteText_Quotes draws no more bars than leave room beside them.
+// TestWriteText_Quotes draws no more bars than leave room beside them, and
+// prints the marks past those.
 func TestWriteText_Quotes(t *testing.T) {
 	var b page
 	if err := writeText(&b, mail.Section{Text: strings.Repeat(">", 1000) + " x"}); err != nil {
@@ -79,6 +80,34 @@ func TestWriteText_Quotes(t *testing.T) {
 	}
 	if got := strings.Count(b.String(), "<blockquote>"); got != maxQuoteDepth {
 		t.Errorf("%d quotes", got)
+	}
+	if want := strings.Repeat("&gt;", 1000-maxQuoteDepth) + " x</p>"; !strings.Contains(b.String(), "<p>"+want) {
+		t.Error("the marks past the bars do not print")
+	}
+}
+
+// TestBodyHTML_KeepsTheLookOfEachPart gives each HTML document of a body of
+// several the language, the direction and the style of its own body element.
+func TestBodyHTML_KeepsTheLookOfEachPart(t *testing.T) {
+	for name, tc := range map[string]struct{ html, want string }{
+		"nothing":        {"<p>a</p>", "<div><p>a</p></div>"},
+		"style":          {`<body class="k" style="color:red"><p>a</p>`, `<div class="k" style="color:red"><p>a</p></div>`},
+		"right to left":  {`<html lang="ar" dir="rtl"><body>a`, `<div lang="ar" dir="rtl">a</div>`},
+		"body over root": {`<html lang="ar"><body lang="he">a`, `<div lang="he">a</div>`},
+		"colors":         {`<body bgcolor="#FFEEDD" text=navy style="margin:0">a`, `<div style="background-color:#FFEEDD;color:navy;margin:0">a</div>`},
+		"no hash":        {`<body bgcolor="ffeedd">a`, `<div style="background-color:#ffeedd;">a</div>`},
+		"not a color":    {`<body bgcolor="red;position:fixed" text="">a`, `<div>a</div>`},
+		"style sheets":   {`<head><title>t</title><style>p{color:red}</style></head><body><p>a</p>b`, `<div><style>p{color:red}</style><p>a</p>b</div>`},
+	} {
+		src, _, err := bodyHTML(t.Context(), &mail.Message{Body: []mail.Section{{HTML: tc.html}, {Text: "end"}}})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		_, got, _ := strings.Cut(src, "<body>")
+		if got, _, _ = strings.Cut(got, `<div class="litho-text">`); got != tc.want {
+			t.Errorf("%s:\n%s\nwant\n%s", name, got, tc.want)
+		}
 	}
 }
 

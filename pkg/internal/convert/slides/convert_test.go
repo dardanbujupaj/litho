@@ -707,8 +707,8 @@ func TestConvert_PictureDrawingInFigure(t *testing.T) {
 	img := tinyPicture(t)
 	vector := &layout.Picture{Width: 2, Height: 2, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 		return []typeset.Fragment{
-			&typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}},
-			&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(r)}, Content: []typeset.Fragment{&typeset.Image{Rect: r, Source: img.Source}}},
+			&typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}},
+			&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(r)}, Content: []typeset.Fragment{&typeset.Image{Rect: r, Source: img.Source}}},
 		}
 	}}
 	pic := &Shape{Kind: KindPicture, Name: "Logo", Alt: "Company logo", Box: typeset.Rect{Width: 100, Height: 50}, Picture: vector}
@@ -748,7 +748,7 @@ func TestConvert_PictureDrawingInFigure(t *testing.T) {
 	soft := *pic
 	soft.SoftEdge = 5
 	soft.Picture = &layout.Picture{Width: 2, Height: 2, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
-		return []typeset.Fragment{&typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}}
 	}}
 	d := deck(&Slide{Shapes: []*Shape{&soft}})
 	d.Effects = EffectsPowerPoint

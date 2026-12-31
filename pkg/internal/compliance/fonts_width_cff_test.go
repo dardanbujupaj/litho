@@ -48,7 +48,7 @@ func TestSimpleFontGlyphMetrics_CFFBuiltinEncodingFallback(t *testing.T) {
 	if !ok {
 		t.Fatal("simpleFontGlyphMetrics: not ok")
 	}
-	gid, mapped := charCodeToGID[160]
+	gid, mapped := charCodeToGID.gid(160)
 	if !mapped || gid == 0 {
 		t.Fatalf("code 160 resolved to GID %d (mapped=%v); want the built-in-encoding \"space\" glyph, not .notdef", gid, mapped)
 	}

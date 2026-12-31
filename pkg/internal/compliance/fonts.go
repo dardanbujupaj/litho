@@ -12,8 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
-	"github.com/gotenberg/litho/pkg/internal/typography"
-	"github.com/gotenberg/litho/pkg/internal/typography/cff"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 	"github.com/gotenberg/litho/pkg/internal/typography/cmap"
 )
 
@@ -687,7 +686,7 @@ func checkFormXObjectFonts(ctx context.Context, doc *document.Document, ops []co
 		site.real = parent.real
 		site.cellsOff = parent.cellsOff
 		results = append(results, checkResourceFonts(ctx, doc, form.res, form.ops, site, pageNum, profile, judged)...)
-		results = append(results, checkFormPUA(ctx, doc, form.res, judged.pageRes, form.ops, form.data, form.dict, treeRoot, pageNum, profile)...)
+		results = append(results, checkFormPUA(ctx, doc, form.res, judged.pageRes, form.streamReading, form.dict, treeRoot, pageNum, profile)...)
 		results = append(results, checkDrawnStreamFonts(ctx, doc, form.ops, form.res, site, treeRoot, pageNum, profile, judged, visited, depth+1)...)
 	}
 	return results
@@ -729,14 +728,13 @@ func checkDrawnStreamFonts(ctx context.Context, doc *document.Document, ops []co
 }
 
 // fontForm is a Form XObject a Do operator draws, with what the font walks
-// read from it: the object that holds it, its dictionary and resources, and its
-// decoded content with the operators parsed from it.
+// read from it: the object that holds it, its dictionary and resources, and what
+// its content reads as.
 type fontForm struct {
 	ref  ast.PdfObject
 	dict ast.PdfDict
 	res  ast.PdfDict
-	data []byte
-	ops  []content.Operation
+	streamReading
 }
 
 // resolveFontForm returns the Form XObject the operator op draws from the
@@ -771,16 +769,15 @@ func resolveFontForm(ctx context.Context, doc *document.Document, xobjDict ast.P
 	if xobjRes == nil {
 		return fontForm{}, false
 	}
-	data, reads := decodeContentStream(ctx, doc, stream)
+	reading, reads, err := readContentStream(ctx, doc, xobjRef, stream)
 	if !reads {
 		return fontForm{}, false
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: cannot parse Form XObject", "page", pageNum, "error", err)
 		return fontForm{}, false
 	}
-	return fontForm{ref: xobjRef, dict: stream.Dict, res: xobjRes, data: data, ops: ops}, true
+	return fontForm{ref: xobjRef, dict: stream.Dict, res: xobjRes, streamReading: *reading}, true
 }
 
 // checkPatternFonts checks fonts used for rendering inside the tiling patterns a
@@ -934,16 +931,15 @@ func resolveFontPattern(ctx context.Context, doc *document.Document, patternRef 
 	if res == nil {
 		return fontForm{}, false
 	}
-	data, reads := decodeContentStream(ctx, doc, stream)
+	reading, reads, err := readContentStream(ctx, doc, patternRef, stream)
 	if !reads {
 		return fontForm{}, false
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: cannot parse tiling pattern", "page", pageNum, "error", err)
 		return fontForm{}, false
 	}
-	return fontForm{ref: patternRef, dict: stream.Dict, res: res, data: data, ops: ops}, true
+	return fontForm{ref: patternRef, dict: stream.Dict, res: res, streamReading: *reading}, true
 }
 
 // checkType3CharProcFonts checks fonts used for rendering inside the glyph
@@ -1087,17 +1083,16 @@ func parseType3Proc(ctx context.Context, doc *document.Document, procRef ast.Pdf
 	if err != nil {
 		return nil, false
 	}
-	data, reads := decodeContentStream(ctx, doc, stream)
+	reading, reads, err := readContentStream(ctx, doc, procRef, stream)
 	if !reads {
 		return nil, false
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: cannot parse Type3 CharProc",
 			"page", pageNum, "glyph", glyphName, "error", err)
 		return nil, false
 	}
-	return ops, true
+	return reading.ops, true
 }
 
 // type3ProcSite returns the [showSite] of the glyph procedure procRef of the
@@ -1229,14 +1224,6 @@ func streamSite(ctx context.Context, doc *document.Document, ref, rawRes ast.Pdf
 	return site
 }
 
-// maxAppearanceStateFonts bounds how many sub-appearances a single /AP entry's
-// state subdictionary is walked for fonts. This is an anti-DoS guard, not
-// spec-mandated: an appearance state dictionary names one stream per widget
-// state, which is a handful in any real document, so 256 is far above any
-// legitimate count while still capping a crafted dictionary with thousands of
-// states.
-const maxAppearanceStateFonts = 256
-
 // checkAnnotationAppearanceFonts checks fonts used for rendering inside a page's
 // annotation appearance streams. veraPDF reaches these fonts through the
 // appearance content stream and applies the same §6.2.11 font rules it applies
@@ -1273,16 +1260,17 @@ func checkAnnotationAppearanceFonts(ctx context.Context, doc *document.Document,
 			if !ok {
 				continue
 			}
-			results = append(results, checkAppearanceStreamFonts(ctx, doc, apObj, treeRoot, pageNum, profile, judged, visited, 0)...)
+			for _, streamObj := range appearanceStreamObjects(ctx, doc, apObj) {
+				results = append(results, checkAppearanceStreamFonts(ctx, doc, streamObj, treeRoot, pageNum, profile, judged, visited)...)
+			}
 		}
 	}
 	return results
 }
 
-// checkAppearanceStreamFonts resolves one appearance entry (a stream, or a state
-// subdictionary of streams) and checks the subset glyph coverage of every font
-// the stream actually uses for rendering. visited guards against parsing the
-// same appearance stream twice.
+// checkAppearanceStreamFonts resolves one appearance stream and checks the
+// subset glyph coverage of every font it actually uses for rendering. visited
+// guards against parsing the same appearance stream twice.
 //
 // # Corpus evidence
 //
@@ -1291,23 +1279,10 @@ func checkAnnotationAppearanceFonts(ctx context.Context, doc *document.Document,
 //     reached only through a Form XObject the appearance invokes.
 //   - pdfjs issue17069.pdf: shows both routes at once, one font named by the
 //     appearance itself and one only by the form it invokes.
-func checkAppearanceStreamFonts(ctx context.Context, doc *document.Document, apObj ast.PdfObject, treeRoot ast.PdfDict, pageNum int, profile string, judged *fontJudgements, visited map[int]bool, stateCount int) []Violation {
+func checkAppearanceStreamFonts(ctx context.Context, doc *document.Document, apObj ast.PdfObject, treeRoot ast.PdfDict, pageNum int, profile string, judged *fontJudgements, visited map[int]bool) []Violation {
 	stream, err := document.ResolveStream(ctx, doc, apObj)
-	if err != nil {
-		// A state subdictionary: each value is an appearance stream.
-		subDict, err := document.ResolveDict(ctx, doc, apObj)
-		if err != nil || subDict == nil {
-			return nil
-		}
-		var results []Violation
-		for _, stateName := range sortedNames(subDict) {
-			if stateCount >= maxAppearanceStateFonts {
-				break
-			}
-			stateCount++
-			results = append(results, checkAppearanceStreamFonts(ctx, doc, subDict[stateName], treeRoot, pageNum, profile, judged, visited, stateCount)...)
-		}
-		return results
+	if err != nil || ctx.Err() != nil {
+		return nil
 	}
 
 	if ref, ok := apObj.(ast.PdfIndirectRef); ok {
@@ -1326,17 +1301,16 @@ func checkAppearanceStreamFonts(ctx context.Context, doc *document.Document, apO
 	// before that test is what reaches those, and the walk below judges them.
 	fontDict, _ := document.ResolveDict(ctx, doc, res["Font"])
 
-	data, reads := decodeContentStream(ctx, doc, stream)
+	reading, reads, err := readContentStream(ctx, doc, apObj, stream)
 	if !reads {
 		return nil
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: cannot parse appearance stream", "page", pageNum, "error", err)
 		return nil
 	}
 	site := streamSite(ctx, doc, apObj, stream.Dict["Resources"], res)
-	usage := collectFontUsageAt(ops, site)
+	usage := collectFontUsageAt(reading.ops, site)
 	if usage == nil {
 		return nil
 	}
@@ -1348,7 +1322,7 @@ func checkAppearanceStreamFonts(ctx context.Context, doc *document.Document, apO
 	// scanAnnotationAppearanceCS). checkDrawnStreamFonts carries the Do
 	// gating, the depth cap and the visited set, so a shared form is walked
 	// once.
-	results := checkDrawnStreamFonts(ctx, doc, ops, res, site, treeRoot, pageNum, profile, judged, visited, 0)
+	results := checkDrawnStreamFonts(ctx, doc, reading.ops, res, site, treeRoot, pageNum, profile, judged, visited, 0)
 
 	for _, fontName := range sortedNames(fontDict) {
 		fontUsage := usage[string(fontName)]
@@ -1618,12 +1592,23 @@ func checkPUAWithoutActualText(ctx context.Context, doc *document.Document, font
 	// The page's content is read only for a font that maps a code to the
 	// Private Use Area: a composed page's is joined for the read
 	// ([resolvePageContentBytes]), once a font that shows one.
-	contentData := func() []byte {
+	pageContent := func() puaContent {
 		data, _ := resolvePageContentBytes(ctx, doc, page)
-		return data
+		return puaContent{
+			actualText: bytes.Contains(data, []byte("/ActualText")),
+			parse:      func() ([]content.Operation, error) { return parsePageContent(ctx, data) },
+		}
 	}
 	return checkStreamPUAWithoutActualText(ctx, doc, fontDict, fontName, pageNum, profile, treeRoot,
-		contentData, page, &markedContentProps{doc: doc, page: page, resources: res})
+		pageContent, page, &markedContentProps{doc: doc, page: page, resources: res})
+}
+
+// puaContent is the content stream [checkStreamPUAWithoutActualText] walks:
+// whether its bytes hold the key /ActualText, and its operations, parsed when
+// the check needs them.
+type puaContent struct {
+	actualText bool
+	parse      func() ([]content.Operation, error)
 }
 
 // checkFormPUA runs the PUA check over the fonts a Form XObject's own content
@@ -1631,12 +1616,15 @@ func checkPUAWithoutActualText(ctx context.Context, doc *document.Document, font
 // page shows it can still show an uncovered PUA glyph inside the form. res
 // is the form's resources and pageRes those of the page it is drawn on, which
 // name a property list the form's leave out.
-func checkFormPUA(ctx context.Context, doc *document.Document, res, pageRes ast.PdfDict, ops []content.Operation, data []byte, form, treeRoot ast.PdfDict, pageNum int, profile string) []Violation {
+func checkFormPUA(ctx context.Context, doc *document.Document, res, pageRes ast.PdfDict, reading streamReading, form, treeRoot ast.PdfDict, pageNum int, profile string) []Violation {
 	if puaActualTextRule(profile).Specification == "" {
 		return nil
 	}
 	fontDict, _ := document.ResolveDict(ctx, doc, res["Font"])
-	usage := collectFontUsage(ops)
+	usage := collectFontUsage(reading.ops)
+	formContent := func() puaContent {
+		return puaContent{actualText: reading.actualText, parse: func() ([]content.Operation, error) { return reading.ops, nil }}
+	}
 	props := &markedContentProps{doc: doc, page: form, resources: res, pageResources: pageRes}
 	var results []Violation
 	for _, fontName := range sortedNames(fontDict) {
@@ -1648,7 +1636,7 @@ func checkFormPUA(ctx context.Context, doc *document.Document, res, pageRes ast.
 			continue
 		}
 		results = append(results, checkStreamPUAWithoutActualText(ctx, doc, font, string(fontName), pageNum, profile,
-			treeRoot, func() []byte { return data }, form, props)...)
+			treeRoot, formContent, form, props)...)
 	}
 	return results
 }
@@ -1685,7 +1673,7 @@ func checkFormPUA(ctx context.Context, doc *document.Document, res, pageRes ast.
 //   - All corpora: no other file moves at those three profiles. pdfjs
 //     issue5010.pdf, the one other file whose /ToUnicode builds on another
 //     CMap, names Adobe-Korea1-UCS2, which maps no Private Use value.
-func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, fontName string, pageNum int, profile string, treeRoot ast.PdfDict, readContent func() []byte, holder ast.PdfDict, props *markedContentProps) []Violation {
+func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, fontName string, pageNum int, profile string, treeRoot ast.PdfDict, readContent func() puaContent, holder ast.PdfDict, props *markedContentProps) []Violation {
 	rule := puaActualTextRule(profile)
 	if rule.Specification == "" {
 		return nil
@@ -1695,18 +1683,18 @@ func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document
 	// its code, and otherwise, for a simple font, from its encoding's glyph name
 	// (ISO 32000-1, 9.10.2; veraPDF PDSimpleFont.toUnicode), so a PUA value can
 	// come from either.
-	tuData, based := toUnicodeBasedView(ctx, doc, fontDict)
+	reading, based := toUnicodeBasedView(ctx, doc, fontDict)
 	tuHasPUA := false
 	puaCodes := make(map[uint32]bool)
 	switch {
 	case based != nil:
 		puaCodes = mappingPUACodes(based.StrictMapping())
-	case tuData != nil && containsPUAMapping(string(tuData)):
+	case reading != nil && containsPUAMapping(string(reading.data)):
 		tuHasPUA = true
-		puaCodes = puaSourceCodes(string(tuData))
+		puaCodes = puaSourceCodes(string(reading.data))
 	}
 	if fontSubtype(ctx, doc, fontDict) != "Type0" {
-		for code := range glyphNamePUACodes(ctx, doc, fontDict, tuData, based) {
+		for code := range glyphNamePUACodes(ctx, doc, fontDict, reading, based) {
 			puaCodes[code] = true
 		}
 	}
@@ -1714,12 +1702,11 @@ func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document
 		return nil
 	}
 
-	contentData := readContent()
-	hasContentActualText := len(contentData) > 0 && bytes.Contains(contentData, []byte("/ActualText"))
+	stream := readContent()
 
 	// Over-exemption is an under-report, never a false positive.
 	conservative := func() []Violation {
-		if (treeRoot != nil && structTreeHasActualText(ctx, doc, treeRoot, 0)) || hasContentActualText {
+		if (treeRoot != nil && structTreeHasActualText(ctx, doc, treeRoot)) || stream.actualText {
 			return nil
 		}
 		return failf(rule, "font %s on page %d: ToUnicode maps to PUA without ActualText", fontName, pageNum)
@@ -1736,7 +1723,7 @@ func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document
 	if len(puaCodes) == 0 {
 		return conservative()
 	}
-	ops, perr := parsePageContent(ctx, contentData)
+	ops, perr := stream.parse()
 	if perr != nil {
 		return conservative()
 	}
@@ -1821,22 +1808,7 @@ func mcidActualTextCoverage(ctx context.Context, doc *document.Document, treeRoo
 	if treeRoot == nil {
 		return out
 	}
-	spObj, ok := page["StructParents"]
-	if !ok {
-		return out
-	}
-	key, err := document.ResolveInt(ctx, doc, spObj)
-	if err != nil {
-		return out
-	}
-	ptDict, err := document.ResolveDict(ctx, doc, treeRoot["ParentTree"])
-	if err != nil || ptDict == nil {
-		return out
-	}
-	arr, err := document.ResolveArray(ctx, doc, numberTreeLookupObj(ctx, doc, ptDict, intconv.Clamp(key), 0, make(map[int]bool)))
-	if err != nil {
-		return out
-	}
+	arr, _ := parentTreeEntries(ctx, doc, treeRoot["ParentTree"], page)
 	for mcid, elemRef := range arr {
 		elem, derr := document.ResolveDict(ctx, doc, elemRef)
 		if derr != nil || elem == nil {
@@ -1905,19 +1877,18 @@ func showPaintsPUACode(op content.Operation, puaCodes map[uint32]bool, splitCode
 // (veraPDF PDSimpleFont.toUnicode). A /ToUnicode that cannot be parsed leaves no
 // code to judge by name, so the font keeps the CMap route alone rather than
 // risk reporting a glyph the CMap in fact covers. based, when not nil, is the
-// CMap tuData holds merged with the CMaps it builds on ([toUnicodeBasedView]),
+// CMap reading holds merged with the CMaps it builds on ([toUnicodeBasedView]),
 // whose codes take precedence as well.
-func glyphNamePUACodes(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, tuData []byte, based *cmap.CMap) map[uint32]bool {
+func glyphNamePUACodes(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, reading *toUnicodeReading, based *cmap.CMap) map[uint32]bool {
 	var mapped map[int]bool
 	switch {
 	case based != nil:
 		mapped = cmapSourceCodeValues(based)
-	case tuData != nil:
-		parsed, err := cmap.Parse(ctx, tuData)
-		if err != nil || parsed == nil {
+	case reading != nil:
+		if reading.cmap == nil {
 			return nil
 		}
-		mapped = cmapSourceCodeValues(parsed)
+		mapped = cmapSourceCodeValues(reading.cmap)
 	}
 	// A subset CFF declaring a predefined encoding names only the codes whose
 	// glyph it embeds, so cffPredefinedEncodingFilled restores the rest: the
@@ -1934,14 +1905,14 @@ func glyphNamePUACodes(ctx context.Context, doc *document.Document, fontDict ast
 	return out
 }
 
-// toUnicodeBasedView returns the decoded bytes of fontDict's /ToUnicode CMap,
-// nil when the font has none or it cannot be read, and, when that CMap builds
+// toUnicodeBasedView returns the reading of fontDict's /ToUnicode CMap, nil
+// when the font has none or it cannot be read, and, when that CMap builds
 // on another through the usecmap operator or a /UseCMap entry (ISO 32000-1,
 // 9.7.5), the CMap merged with its bases as [resolveUsedCMaps] merges them.
 // based is nil for a CMap that builds on nothing, or that does not parse or
 // carries a token its syntax cannot produce ([cmap.CMap.Malformed]), which
 // the other /ToUnicode rules read as mapping nothing.
-func toUnicodeBasedView(ctx context.Context, doc *document.Document, fontDict ast.PdfDict) (tuData []byte, based *cmap.CMap) {
+func toUnicodeBasedView(ctx context.Context, doc *document.Document, fontDict ast.PdfDict) (reading *toUnicodeReading, based *cmap.CMap) {
 	tuObj, ok := fontDict["ToUnicode"]
 	if !ok {
 		return nil, nil
@@ -1951,22 +1922,22 @@ func toUnicodeBasedView(ctx context.Context, doc *document.Document, fontDict as
 		doc.Logger.Debug("compliance: cannot resolve ToUnicode stream", "error", err)
 		return nil, nil
 	}
-	tuData, err = doc.DecodeStream(ctx, stream)
+	reading, err = readToUnicode(ctx, doc, tuObj, stream)
 	if err != nil {
 		doc.Logger.Debug("compliance: cannot decode ToUnicode stream", "error", err)
 		return nil, nil
 	}
-	if _, entry := stream.Dict["UseCMap"]; !entry && !bytes.Contains(tuData, []byte("usecmap")) {
-		return tuData, nil
-	}
-	parsed, err := cmap.Parse(ctx, tuData)
-	if err != nil || parsed == nil || parsed.Malformed() {
-		return tuData, nil
+	parsed := reading.cmap
+	if parsed == nil || parsed.Malformed() {
+		return reading, nil
 	}
 	if _, entry := stream.Dict["UseCMap"]; !entry && parsed.UseCMap() == "" {
-		return tuData, nil
+		return reading, nil
 	}
-	return tuData, resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed)
+	if based = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed); based == nil {
+		return nil, nil
+	}
+	return reading, based
 }
 
 // mappingPUACodes returns the value of every source code of a /ToUnicode
@@ -2040,70 +2011,43 @@ func sliceAnyTrue(b []bool) bool {
 	return false
 }
 
-// structTreeHasActualText recursively checks if any structure element has /ActualText.
-func structTreeHasActualText(ctx context.Context, doc *document.Document, node ast.PdfDict, depth int) bool {
-	return structTreeHasActualTextAt(ctx, doc, node, make(map[int]bool), depth)
-}
-
-// structTreeHasActualTextAt is [structTreeHasActualText] carrying the elements
-// already examined.
+// structTreeHasActualText reports whether node, the structure tree root, or a
+// dictionary its /K tree holds has an /ActualText. seen bounds a crafted /K
+// graph, whose elements can each name the same child twice, or their own /K
+// array again.
 //
-// visited bounds a crafted /K graph, holding each element and each /K array
-// written as an object of its own the search has read: direct elements can
-// each name their own /K array again. This walk fans out over every kid, so
-// [maxStructAttrSearchDepth] caps the work at branch^depth rather than at
-// depth: an element whose /K names the same child twice costs 2^30 visits while
-// sitting entirely inside the bound. The answer cannot change, since the
-// question is only whether some element carries /ActualText, so this is a limit
-// rather than a repair.
-//
-// Reaching this search at all takes some doing, which is why no fan-out
-// fixture covered it before. The call sits inside the conservative() closure
-// of [checkStreamPUAWithoutActualText], and that closure runs on only three
-// branches. A font whose /ToUnicode maps into a private use area is necessary
-// but NOT sufficient: an Identity-H encoding splits its codes successfully and
-// takes the precise per-MCID path instead, never calling the closure. An
-// encoding naming a CMap litho cannot load leaves [type0CodeSplitter] nil, and
-// that is what routes a document here.
-func structTreeHasActualTextAt(ctx context.Context, doc *document.Document, node ast.PdfDict, visited map[int]bool, depth int) bool {
-	if depth > maxStructAttrSearchDepth || ctx.Err() != nil {
-		return false
-	}
-	if _, ok := node["ActualText"]; ok {
-		return true
-	}
-	kObj := node["K"]
-	if kObj == nil {
-		return false
-	}
-	if arr, _ := document.ResolveArray(ctx, doc, kObj); len(arr) > 0 {
-		if document.VisitedBefore(kObj, visited) {
-			return false
+// Reaching this search at all takes some doing. The call sits inside the
+// conservative() closure of [checkStreamPUAWithoutActualText], and that closure
+// runs on only three branches. A font whose /ToUnicode maps into a private use
+// area is necessary but NOT sufficient: an Identity-H encoding splits its codes
+// successfully and takes the precise per-MCID path instead, never calling the
+// closure. An encoding naming a CMap litho cannot load leaves [type0CodeSplitter]
+// nil, and that is what routes a document here.
+func structTreeHasActualText(ctx context.Context, doc *document.Document, node ast.PdfDict) bool {
+	seen := make(map[int]bool)
+	found := false
+	treewalk.Walk(ctx, func(s *treewalk.Stack[structStep], step structStep) bool {
+		if document.VisitedBefore(step.obj, seen) {
+			return true
 		}
-		for _, kid := range arr {
-			if ref, isRef := kid.(ast.PdfIndirectRef); isRef {
-				if visited[ref.ObjectNum] {
-					continue
+		if !step.inArray {
+			if arr, _ := document.ResolveArray(ctx, doc, step.obj); len(arr) > 0 {
+				for _, kid := range arr {
+					s.Push(structStep{obj: kid, inArray: true})
 				}
-				visited[ref.ObjectNum] = true
-			}
-			kidDict, _ := document.ResolveDict(ctx, doc, kid)
-			if kidDict != nil && structTreeHasActualTextAt(ctx, doc, kidDict, visited, depth+1) {
 				return true
 			}
 		}
-		return false
-	}
-	if ref, isRef := kObj.(ast.PdfIndirectRef); isRef {
-		if visited[ref.ObjectNum] {
+		d, _ := document.ResolveDict(ctx, doc, step.obj)
+		if _, found = d["ActualText"]; found {
 			return false
 		}
-		visited[ref.ObjectNum] = true
-	}
-	if kidDict, _ := document.ResolveDict(ctx, doc, kObj); kidDict != nil {
-		return structTreeHasActualTextAt(ctx, doc, kidDict, visited, depth+1)
-	}
-	return false
+		if kids := d["K"]; kids != nil {
+			s.Push(structStep{obj: kids})
+		}
+		return true
+	}, structStep{obj: node})
+	return found
 }
 
 // checkType0Font validates composite font properties including CIDSystemInfo
@@ -2198,17 +2142,17 @@ func checkType0UsageRules(ctx context.Context, doc *document.Document, fontDict,
 	// CID-indexed, so a GID-keyed map reads the wrong charstrings.
 	cidFd := document.ResolveFontDescriptor(ctx, doc, cidFontDict)
 	if cidFd != nil {
-		fontData := extractFontProgramData(ctx, doc, cidFd, fontSubtype(ctx, doc, cidFontDict))
-		if fontData != nil {
-			binaryWidths := typography.ExtractCIDBinaryWidths(ctx, fontData)
+		program := embeddedFontProgram(ctx, doc, cidFd, fontSubtype(ctx, doc, cidFontDict))
+		if program != nil {
+			binaryWidths := program.cidGlyphWidths(ctx)
 			// A CFF whose CharStrings INDEX is empty states no width, but each
 			// CID it lacks still has one the width rule weighs
 			// ([checkCFFMissingGlyphWidths]).
-			if _, _, empty := cff.EmptyCharStrings(fontData); binaryWidths == nil && empty {
+			if _, _, empty := program.emptyCharStrings(ctx); binaryWidths == nil && empty {
 				binaryWidths = map[uint16]float64{}
 			}
 			if binaryWidths != nil {
-				unitsPerEm := FontProgramUnitsPerEm(fontData)
+				unitsPerEm := program.unitsPerEm(ctx)
 				rule := glyphWidthRule(profile)
 				// A parsed stream that painted zero bytes shows no glyph
 				// (ISO 19005-2, 6.2.11.5); skip CID width checks instead of
@@ -2217,8 +2161,8 @@ func checkType0UsageRules(ctx context.Context, doc *document.Document, fontDict,
 					usedCIDs := type0UsedCIDs(ctx, doc, fontDict, usage)
 					results = append(results, checkCIDFontWidths(ctx, doc, cidFontDict, binaryWidths, unitsPerEm, fontName, pageNum, rule, usedCIDs)...)
 					results = append(results, checkType0NotdefWidth(ctx, doc, fontDict, cidFontDict, binaryWidths, unitsPerEm, fontName, pageNum, rule, usage)...)
-					results = append(results, checkType2MissingGlyphWidths(ctx, doc, cidFontDict, fontData, binaryWidths, unitsPerEm, fontName, pageNum, rule, usedCIDs)...)
-					results = append(results, checkCFFMissingGlyphWidths(ctx, doc, cidFontDict, fontData, unitsPerEm, fontName, pageNum, rule, usedCIDs)...)
+					results = append(results, checkType2MissingGlyphWidths(ctx, doc, cidFontDict, program, binaryWidths, unitsPerEm, fontName, pageNum, rule, usedCIDs)...)
+					results = append(results, checkCFFMissingGlyphWidths(ctx, doc, cidFontDict, program, unitsPerEm, fontName, pageNum, rule, usedCIDs)...)
 				}
 			}
 		}
@@ -2275,7 +2219,7 @@ func checkNotdefGlyph(ctx context.Context, doc *document.Document, fontDict ast.
 	// 0x41, fails ISO 19005-2, 6.2.11.8 t1 once, for code 0.
 	embedsProgram := false
 	if fd := document.ResolveFontDescriptor(ctx, doc, fontDict); fd != nil {
-		embedsProgram = extractFontProgramData(ctx, doc, fd, programFontSubtype(ctx, doc, fontDict)) != nil
+		embedsProgram = embeddedFontProgram(ctx, doc, fd, programFontSubtype(ctx, doc, fontDict)) != nil
 	}
 	if (subtype == "Type1" || subtype == "MMType1" || subtype == "TrueType") && !embedsProgram {
 		checkUnembeddedNotdef(ctx, doc, fontDict, subtype, fontName, pageNum, faults, usage)
@@ -2346,8 +2290,8 @@ func checkNotdefGlyph(ctx context.Context, doc *document.Document, fontDict ast.
 	if subtype == "TrueType" {
 		fd := document.ResolveFontDescriptor(ctx, doc, fontDict)
 		if fd != nil {
-			fontData := extractFontProgramData(ctx, doc, fd, subtype)
-			if fontData != nil {
+			program := embeddedFontProgram(ctx, doc, fd, subtype)
+			if program != nil {
 				// A symbolic TrueType font (no /Encoding) resolves codes through
 				// its built-in (3,0)/(1,0) cmap, not glyph names (ISO 32000-1
 				// §9.6.6.4), so the glyph-name path below (which would read the
@@ -2368,7 +2312,7 @@ func checkNotdefGlyph(ctx context.Context, doc *document.Document, fontDict ast.
 				if len(enc) > 0 && usage.charCodes[0] && enc[0] == "" {
 					faults.add(0, "font %s on page %d: charCode 0 maps to .notdef", fontName, pageNum)
 				}
-				if glyphNames := typography.ExtractGlyphNames(ctx, fontData); glyphNames != nil {
+				if glyphNames := program.glyphNames(ctx); glyphNames != nil {
 					// veraPDF names a simple font's glyph from its /Encoding
 					// (GFGlyph: the encoding's name for the code, the program only
 					// when the encoding gives none) and tests name != ".notdef"
@@ -2399,7 +2343,7 @@ func checkNotdefGlyph(ctx context.Context, doc *document.Document, fontDict ast.
 					}
 				} else {
 					// No post table glyph names, so use cmap + loca + /Widths.
-					charToGID := typography.ExtractCharCodeToGID(ctx, fontData)
+					charToGID := program.charCodeToGID(ctx)
 					if charToGID != nil {
 						// GID 0 is always .notdef.
 						if usage.charCodes[0] && charToGID[0] == 0 {
@@ -2712,8 +2656,8 @@ func checkType0NotdefGlyph(ctx context.Context, doc *document.Document, fontDict
 	if fd == nil {
 		return judged()
 	}
-	fontData := extractFontProgramData(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
+	if program == nil {
 		return judged()
 	}
 
@@ -2725,7 +2669,7 @@ func checkType0NotdefGlyph(ctx context.Context, doc *document.Document, fontDict
 		// its charset or, for a name-keyed program, among its charstrings
 		// ([cidFontType0Glyphs]). Sort for a deterministic context when
 		// several CIDs are absent.
-		holds, _, _, ok := cidFontType0Glyphs(fontData)
+		holds, _, _, ok := cidFontType0Glyphs(ctx, program)
 		if !ok {
 			return judged()
 		}
@@ -2767,7 +2711,7 @@ func checkType0NotdefGlyph(ctx context.Context, doc *document.Document, fontDict
 		// map or none, and CID 1 fails both when a map stream sends it to GID
 		// 100 or ends before it; shown only in rendering mode 3, CID 256 fails
 		// 6.2.11.8 t1 alone.
-		for _, cid := range missingType2CIDs(ctx, doc, cidFontDict, fontData, usedCIDs) {
+		for _, cid := range missingType2CIDs(ctx, doc, cidFontDict, program, usedCIDs) {
 			notdefs.add(uint32(cid), "font %s on page %d: CID %d names no glyph in the embedded font program (.notdef)",
 				fontName, pageNum, cid)
 			if checksPresence {
@@ -2802,8 +2746,8 @@ func checkType0NotdefGlyph(ctx context.Context, doc *document.Document, fontDict
 //     Brotli-compressed, so it gives no count to compare; the counts are
 //     those it gives a fixture of the same shape, CID 256 of a 38-glyph
 //     program with no /CIDToGIDMap.
-func missingType2CIDs(ctx context.Context, doc *document.Document, cidFontDict ast.PdfDict, fontData []byte, usedCIDs map[uint16]bool) []uint16 {
-	numGlyphs := typography.ExtractNumGlyphs(fontData)
+func missingType2CIDs(ctx context.Context, doc *document.Document, cidFontDict ast.PdfDict, program *fontProgram, usedCIDs map[uint16]bool) []uint16 {
+	numGlyphs := program.numGlyphs(ctx)
 	if numGlyphs <= 0 {
 		return nil
 	}
@@ -2850,7 +2794,7 @@ func type0HasEmbeddedProgram(ctx context.Context, doc *document.Document, fontDi
 	if fd == nil {
 		return false
 	}
-	return extractFontProgramData(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict)) != nil
+	return embeddedFontProgram(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict)) != nil
 }
 
 // absentType0CIDs returns the set of used CIDs whose glyph is absent from the
@@ -2910,14 +2854,14 @@ func absentType0CIDs(ctx context.Context, doc *document.Document, fontDict ast.P
 	if fd == nil {
 		return absent, subtype, notdef, true
 	}
-	fontData := extractFontProgramData(ctx, doc, fd, subtype)
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, subtype)
+	if program == nil {
 		return absent, subtype, notdef, true
 	}
 
 	switch subtype {
 	case "CIDFontType0":
-		if holds, _, _, ok := cidFontType0Glyphs(fontData); ok {
+		if holds, _, _, ok := cidFontType0Glyphs(ctx, program); ok {
 			for cid := range usedCIDs {
 				if !holds(cid) {
 					absent[cid] = true
@@ -2937,7 +2881,7 @@ func absentType0CIDs(ctx context.Context, doc *document.Document, fontDict ast.P
 		// renderingMode == 3 exempts a glyph outright, and usage.visible is
 		// false only when every use of this font was in that mode.
 		if usage.visible {
-			for _, cid := range missingType2CIDs(ctx, doc, cidFontDict, fontData, usedCIDs) {
+			for _, cid := range missingType2CIDs(ctx, doc, cidFontDict, program, usedCIDs) {
 				absent[cid] = true
 			}
 		}

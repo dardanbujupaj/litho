@@ -1,6 +1,7 @@
 package sheet
 
 import (
+	"context"
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
@@ -13,19 +14,20 @@ import (
 // an absent cell as an empty point. A range that runs to the sheet's last
 // row ends at the last row the sheet lists.
 //
-// mem is charged [ChartValueCost] a value before it is read, for as long as
-// the workbook is converted; a range the budget cannot hold reads none, and
-// the refusal stops the conversion.
-func ChartValues(mem *limits.Budget, sh *Sheet, rg Range) []chart.Value {
-	return chartValues(mem, sh, rg, false)
+// The memory budget of ctx is charged [ChartValueCost] a value before it is
+// read, for as long as the workbook is converted; a range the budget cannot
+// hold reads none, and the refusal stops the conversion. Once ctx is done it
+// returns nil.
+func ChartValues(ctx context.Context, sh *Sheet, rg Range) []chart.Value {
+	return chartValues(ctx, sh, rg, false)
 }
 
 // ChartVisibleValues returns the values of the cells of sh in the range
 // rg as [ChartValues] does, leaving out the cells of hidden rows and
 // columns: the points of a chart that plots visible cells alone
 // (ECMA-376 Part 1, 21.2.2.143 plotVisOnly).
-func ChartVisibleValues(mem *limits.Budget, sh *Sheet, rg Range) []chart.Value {
-	return chartValues(mem, sh, rg, true)
+func ChartVisibleValues(ctx context.Context, sh *Sheet, rg Range) []chart.Value {
+	return chartValues(ctx, sh, rg, true)
 }
 
 // ChartValueCost is what one value a chart reads from the cells costs the
@@ -41,18 +43,20 @@ func ReleaseChartValues(mem *limits.Budget, v []chart.Value) []chart.Value {
 	return v
 }
 
-// chartValueChunk is how many values are charged at a time.
+// chartValueChunk is how many values are charged, and how many rows walked,
+// between two checks of the context.
 const chartValueChunk = 4096
 
 // chartValues returns the values of the cells of sh in rg, row by row,
 // without those of hidden rows and columns when visible is set.
 //
-// Its work is bounded by the values it returns and the rows and columns
-// sh lists, never by the size of rg: a range can name every row and
-// column of a sheet, so a stretch of unlisted hidden rows, or a hidden
-// column range, is passed over in one step, the row's cells are walked
-// once as the columns rise, and the first row is found by search.
-func chartValues(mem *limits.Budget, sh *Sheet, rg Range, visible bool) []chart.Value {
+// A range can name every row and column of a sheet, so a stretch of
+// unlisted hidden rows, or a hidden column range, is passed over in one
+// step, the row's cells are walked once as the columns rise, and the first
+// row is found by search. A range of hidden columns alone is left before
+// its rows, so the work is bounded by the values returned and the rows and
+// columns sh lists.
+func chartValues(ctx context.Context, sh *Sheet, rg Range, visible bool) []chart.Value {
 	if rg.LastRow >= maxRows-1 {
 		last := -1
 		if n := len(sh.Rows); n > 0 {
@@ -60,13 +64,21 @@ func chartValues(mem *limits.Budget, sh *Sheet, rg Range, visible bool) []chart.
 		}
 		rg.LastRow = min(rg.LastRow, max(last, rg.FirstRow))
 	}
+	if visible && !columnShown(sh.Columns, rg.FirstColumn, rg.LastColumn) {
+		return nil
+	}
+	mem := limits.BudgetFrom(ctx)
 	var out []chart.Value
 	paid, chunk := 0, chartValueChunk
 	if n := int64(rg.LastRow-rg.FirstRow+1) * int64(rg.LastColumn-rg.FirstColumn+1); n < int64(chunk) {
 		chunk = max(int(n), 1) // fits int: under chartValueChunk
 	}
 	next := sort.Search(len(sh.Rows), func(i int) bool { return sh.Rows[i].Index >= rg.FirstRow })
+	walked := 0
 	for ri := rg.FirstRow; ri <= rg.LastRow; ri++ {
+		if walked++; walked%chartValueChunk == 0 && ctx.Err() != nil {
+			return nil
+		}
 		for next < len(sh.Rows) && sh.Rows[next].Index < ri {
 			next++
 		}
@@ -93,7 +105,7 @@ func chartValues(mem *limits.Budget, sh *Sheet, rg Range, visible bool) []chart.
 				continue
 			}
 			if len(out) == paid {
-				if !mem.Take(int64(chunk), ChartValueCost, "chart data") {
+				if ctx.Err() != nil || !mem.Take(int64(chunk), ChartValueCost, "chart data") {
 					return nil
 				}
 				paid += chunk
@@ -129,6 +141,18 @@ func columnHidden(cols []Column, c int, at *int) bool {
 		*at++
 	}
 	return *at < len(cols) && cols[*at].First <= c && cols[*at].Hidden
+}
+
+// columnShown reports whether one of the columns first to last is not hidden.
+func columnShown(cols []Column, first, last int) bool {
+	at := 0
+	for c := first; c <= last; c++ {
+		if !columnHidden(cols, c, &at) {
+			return true
+		}
+		c = max(c, cols[at].Last)
+	}
+	return false
 }
 
 // ChartFormat returns the number format of the first cell of rg in sh,

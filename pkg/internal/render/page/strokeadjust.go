@@ -8,16 +8,16 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/render/stroke"
 )
 
-// Stroke adjustment (ISO 32000-1, 10.6.5) snaps a thin line or a thin
-// rectangle to whole device pixels, so a line one pixel wide that falls
-// between two rows paints one row solid rather than two at half strength,
-// and no line thinner than a pixel fades.
+// Stroke adjustment (ISO 32000-1, 10.6.5) snaps a line or a rectangle to whole
+// device pixels, so a line one pixel wide that falls between two rows paints
+// one row solid rather than two at half strength, and no line thinner than a
+// pixel fades.
 //
 // Deliberate leniency: 10.6.5 lets /SA false turn the adjustment off, and
 // litho adjusts whatever /SA says, as poppler's Splash does: its
 // SplashOutputDev ignores the parameter because Acrobat hardwires it on.
 
-// adjusts reports whether the renderer adjusts strokes and thin rectangles.
+// adjusts reports whether the renderer adjusts strokes and rectangular fills.
 // The cells of a tiling pattern do not: a cell runs from the initial
 // graphics state ([renderer.drawCells]), whose /SA is false (Table 53,
 // 10.6.5), and the leniency above stops at the page's state. poppler
@@ -33,7 +33,7 @@ import (
 // adjustment is off, and adjusts only a d0 glyph, which it paints on the page
 // as any other content. A d0 glyph is adjusted here too.
 func (r *renderer) adjusts() bool {
-	return !r.unadjusted && (r.type3Depth == 0 || r.m.Glyph == nil || r.m.Glyph.Colored)
+	return !r.unadjusted && (len(r.type3Chain) == 0 || r.m.Glyph == nil || r.m.Glyph.Colored)
 }
 
 // alignEpsilon is how far, in device pixels, the two ends of a segment may
@@ -107,6 +107,10 @@ func axisThickness(m geom.Matrix, w float64) (thickX, thickY float64, ok bool) {
 type edgeMap []struct{ from, to float64 }
 
 func (e *edgeMap) add(from, to float64) {
+	if *e == nil {
+		// Edges come in pairs, a side's two or a line's two ends.
+		*e = make(edgeMap, 0, 2)
+	}
 	*e = append(*e, struct{ from, to float64 }{from, to})
 }
 
@@ -238,7 +242,7 @@ func adjustedRect(p geom.Path) (geom.Path, bool) {
 	}
 	x0, x1 := snapEdges(minMax(corners, func(q geom.Point) float64 { return q.X }))
 	y0, y1 := snapEdges(minMax(corners, func(q geom.Point) float64 { return q.Y }))
-	var out geom.Path
+	out := geom.Path{Pts: make([]geom.Point, 0, 4)}
 	out.MoveTo(geom.Point{X: x0, Y: y0})
 	out.LineTo(geom.Point{X: x1, Y: y0})
 	out.LineTo(geom.Point{X: x1, Y: y1})

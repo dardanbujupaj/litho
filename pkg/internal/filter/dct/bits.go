@@ -88,27 +88,41 @@ func (r *bitReader) exhausted() bool {
 }
 
 // restart discards the bits of a partial byte and moves past the restart
-// marker that ends the interval (T.81, F.1.2.3 and E.1.4). Bytes before the
-// marker that the interval did not use are skipped, which resynchronises a
-// damaged interval on the next one.
-func (r *bitReader) restart() {
+// marker that ends interval ended of the scan, counted from 0 (T.81, F.1.2.3
+// and E.1.4). Bytes before the marker that the interval did not use are
+// skipped, which resynchronises a damaged interval on the next one.
+//
+// The markers count modulo 8, so one that is not the marker due says what the
+// data lost, read as libjpeg reads it: a marker one or two ahead ends a later
+// interval, and missing is how many intervals are not in the data; one or two
+// behind repeats an earlier interval, and is passed over; any other is the
+// marker due with its number damaged. ok is false when the scan ends without
+// the marker.
+func (r *bitReader) restart(ended int) (missing int, ok bool) {
 	r.acc, r.n, r.overrun = 0, 0, 0
 	r.stopped = false
 	for p := r.pos; p+1 < len(r.data); p++ {
 		if r.data[p] != 0xFF {
 			continue
 		}
-		n := r.data[p+1]
+		m := r.data[p+1]
 		switch {
-		case n >= 0xD0 && n <= 0xD7:
+		case m >= 0xD0 && m <= 0xD7:
 			r.pos = p + 2
-			return
-		case n != 0x00 && n != 0xFF:
-			// Another marker: the scan ends without the restart.
+			switch ahead := (int(m-0xD0) - ended%8 + 8) % 8; ahead {
+			case 1, 2:
+				return ahead, true
+			case 6, 7:
+			default:
+				return 0, true
+			}
+		case m != 0x00 && m != 0xFF:
 			r.pos = p
-			return
+			return 0, false
 		}
 	}
+	r.pos = len(r.data)
+	return 0, false
 }
 
 // nextMarker returns the position of the marker that ends the scan: the

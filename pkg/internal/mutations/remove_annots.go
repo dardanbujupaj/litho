@@ -107,9 +107,13 @@ func removeRegionAnnotations(
 			// Not an annotation this can read, so not one it can place.
 			return regionAnnotations{}, fmt.Errorf("%w: an entry of /Annots", ErrAnnotationNotPlaceable)
 		}
-		drop.dicts[i] = annot
+		subtype := nameAllocFirst(ctx, alloc, doc, annot["Subtype"])
+		drop.dicts[i], drop.subtypes[i] = annot, subtype
 
-		place, ok := annotZones(ctx, doc, annot, page.Rotate)
+		place, ok, err := annotZones(ctx, doc, annot, page.Rotate)
+		if err != nil {
+			return regionAnnotations{}, fmt.Errorf("%s: %w", annotLabel(entry), err)
+		}
 		if !ok {
 			return regionAnnotations{}, fmt.Errorf("%w: %s", ErrAnnotationNotPlaceable, annotLabel(entry))
 		}
@@ -117,7 +121,6 @@ func removeRegionAnnotations(
 		if !selected {
 			continue
 		}
-		subtype, _ := annot["Subtype"].(ast.PdfName)
 		if !contained {
 			switch {
 			case subtype == "Popup":
@@ -191,6 +194,7 @@ func RemoveAnnotations(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 		if drop.dicts[i], err = resolveDictAllocFirst(ctx, alloc, doc, entry); err != nil {
 			return nil, fmt.Errorf("resolving annotation %d: %w", i, err)
 		}
+		drop.subtypes[i] = nameAllocFirst(ctx, alloc, doc, drop.dicts[i]["Subtype"])
 	}
 	for _, i := range indices {
 		if i < 0 || i >= len(annots) || drop.dicts[i] == nil {
@@ -209,6 +213,8 @@ type annotDrop struct {
 	annots ast.PdfArray
 	// dicts holds each annotation's dictionary, read alloc-first, by index.
 	dicts []ast.PdfDict
+	// subtypes holds each annotation's /Subtype, by index.
+	subtypes []ast.PdfName
 	// gone marks, by index, the annotations removed.
 	gone []bool
 	// replaced holds, by index, the dictionary an annotation written directly
@@ -223,6 +229,7 @@ func newAnnotDrop(annots ast.PdfArray) *annotDrop {
 	return &annotDrop{
 		annots:   annots,
 		dicts:    make([]ast.PdfDict, len(annots)),
+		subtypes: make([]ast.PdfName, len(annots)),
 		gone:     make([]bool, len(annots)),
 		replaced: make(map[int]ast.PdfDict),
 	}
@@ -232,7 +239,7 @@ func newAnnotDrop(annots ast.PdfArray) *annotDrop {
 // leaves.
 func (d *annotDrop) mark(i int) error {
 	entry, annot := d.annots[i], d.dicts[i]
-	if subtype, _ := annot["Subtype"].(ast.PdfName); subtype == "Widget" {
+	if d.subtypes[i] == "Widget" {
 		// A widget carrying /Parent is a kid of a field that lives on above
 		// it. Detaching one means pruning that parent's /Kids and deciding
 		// what becomes of a field whose kids all went, so it still refuses.
@@ -265,7 +272,7 @@ func (d *annotDrop) mark(i int) error {
 // cascadePopups removes the pop-up of each annotation removed.
 func (d *annotDrop) cascadePopups() {
 	for i := range d.annots {
-		if !d.gone[i] && d.dicts[i] != nil && popupOfRemoved(d.annots, d.dicts, d.gone, i) {
+		if !d.gone[i] && d.subtypes[i] == "Popup" && popupOfRemoved(d.annots, d.dicts, d.gone, i) {
 			d.gone[i] = true
 		}
 	}
@@ -331,14 +338,11 @@ func (d *annotDrop) write(ctx context.Context, alloc *writer.ObjAllocator, doc *
 	return removed, nil
 }
 
-// popupOfRemoved reports whether the annotation at index i of annots is the
-// pop-up of one the redaction removes (gone): it names that annotation as its
+// popupOfRemoved reports whether the pop-up annotation at index i of annots is
+// that of one the redaction removes (gone): it names that annotation as its
 // /Parent, or that annotation names it as its /Popup (ISO 32000-1, 12.5.6.14,
 // Table 183, and 12.5.6.2, Table 170).
 func popupOfRemoved(annots ast.PdfArray, dicts []ast.PdfDict, gone []bool, i int) bool {
-	if subtype, _ := dicts[i]["Subtype"].(ast.PdfName); subtype != "Popup" {
-		return false
-	}
 	if parent, ok := dicts[i]["Parent"].(ast.PdfIndirectRef); ok && removedRef(annots, gone, parent) {
 		return true
 	}
@@ -638,19 +642,23 @@ func untagRegionAnnotations(ctx context.Context, alloc *writer.ObjAllocator, doc
 // and stays upright on a turned page (12.5.6.4), so rotate, the page's
 // /Rotate, places it.
 //
+// It returns false for an annotation whose /Rect does not read, which no viewer
+// places, and an error where the place is not known: that of an appearance too
+// long to synthesise ([limits.ErrPageContentTooLarge]) or of ctx.
+//
 // # Corpus evidence
 //
 //   - pdfjs annotation-line-without-appearance-empty-Rect: a Line with
 //     /Rect [0 0 0 0] and /L across the page, drawn by poppler 26.09.0 and
 //     litho's renderer through a centred-quarter region the redaction left.
-func annotZones(ctx context.Context, doc *document.Document, annotDict ast.PdfDict, rotate int) (annotPlace, bool) {
+func annotZones(ctx context.Context, doc *document.Document, annotDict ast.PdfDict, rotate int) (annotPlace, bool, error) {
 	obj, ok := annotDict["Rect"]
 	if !ok {
-		return annotPlace{}, false
+		return annotPlace{}, false, nil
 	}
 	arr, err := document.ResolveArray(ctx, doc, obj)
 	if err != nil || len(arr) != 4 {
-		return annotPlace{}, false
+		return annotPlace{}, false, ctx.Err()
 	}
 	var r [4]float64
 	for i := range r {
@@ -660,21 +668,25 @@ func annotZones(ctx context.Context, doc *document.Document, annotDict ast.PdfDi
 		// annotation unplaceable that every other reader places without trouble.
 		elem, err := document.ResolveObject(ctx, doc, arr[i])
 		if err != nil {
-			return annotPlace{}, false
+			return annotPlace{}, false, ctx.Err()
 		}
 		v, isNum := document.Number(elem)
 		if !isNum {
-			return annotPlace{}, false
+			return annotPlace{}, false, nil
 		}
 		r[i] = v
 	}
 	rect := heuristics.ZoneFromRect(r)
 	place := annotPlace{reaches: []heuristics.Zone{rect}, sits: []heuristics.Zone{rect}}
-	if ink, path, drawn := annot.SynthesizedBox(ctx, doc, annotDict, rotate); drawn {
+	ink, path, drawn, err := annot.SynthesizedBox(ctx, doc, annotDict, rotate)
+	if err != nil {
+		return annotPlace{}, false, fmt.Errorf("placing an annotation: %w", err)
+	}
+	if drawn {
 		place.reaches = append(place.reaches, heuristics.ZoneFromRect([4]float64{ink.Min.X, ink.Min.Y, ink.Max.X, ink.Max.Y}))
 		place.sits = append(place.sits, heuristics.ZoneFromRect([4]float64{path.Min.X, path.Min.Y, path.Max.X, path.Max.Y}))
 	}
-	return place, true
+	return place, true, nil
 }
 
 // annotPlace is where an annotation sits and draws, as [annotZones] reads it.
@@ -719,14 +731,15 @@ func (p annotPlace) selection(zones []heuristics.Zone) (selected, contained bool
 // ury] in page space, selects the annotation dict on a page turned by rotate
 // without containing it: what [RedactPageRegions] refuses with
 // [ErrAnnotationStraddlesRegion] unless the annotation paints nothing. An
-// annotation whose /Rect does not read is not placed, and reports false.
-func AnnotationStraddles(ctx context.Context, doc *document.Document, dict ast.PdfDict, rotate int, regions [][4]float64) bool {
-	place, ok := annotZones(ctx, doc, dict, rotate)
-	if !ok {
-		return false
+// annotation whose /Rect does not read is not placed, and reports false. It
+// fails on one whose place is not known ([annotZones]).
+func AnnotationStraddles(ctx context.Context, doc *document.Document, dict ast.PdfDict, rotate int, regions [][4]float64) (bool, error) {
+	place, ok, err := annotZones(ctx, doc, dict, rotate)
+	if err != nil || !ok {
+		return false, err
 	}
 	selected, contained := place.selection(regionZones(regions))
-	return selected && !contained
+	return selected && !contained, nil
 }
 
 // annotLabel names an annotation for a refusal, so the same file always names

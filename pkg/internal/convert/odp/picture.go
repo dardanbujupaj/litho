@@ -1,25 +1,15 @@
 package odp
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	imgcolor "image/color"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
-	"github.com/gotenberg/litho/pkg/internal/convert/office"
-	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/layout"
-	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/metafile"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
-	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/svg"
-	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -66,144 +56,30 @@ func (r *reader) pdfFailure(el *odf.Element) error {
 // decodePicture reads and decodes one picture: PNG, JPEG, GIF, BMP, TIFF,
 // SVG, EMF or WMF; the StarView metafile is not drawn.
 func (r *reader) decodePicture(el *odf.Element) *layout.Picture {
-	data, err := r.pkg.PictureBytes(r.ctx, el)
-	switch {
-	case errors.Is(err, odf.ErrExternalPicture):
-		r.warn("external-picture", warn.PictureMissing, warn.Omitted, "a linked picture outside the package is not fetched")
-		return nil
-	case r.stop(err):
-		return nil
-	case err != nil:
-		r.warn("missing-picture", warn.PictureMissing, warn.Omitted, fmt.Sprintf("a picture is not read: %v", err))
-		return nil
-	}
-	if odf.IsPDF(data) {
-		// LibreOffice prints an embedded PDF's first page as the page
-		// itself, its text text, ahead of the frame's bitmap replacement.
-		src, err := typeset.PDFPageImage(r.ctx, data, 0)
-		if err != nil {
-			if r.stop(err) {
-				return nil
-			}
-			// The frame warns, drawing its replacement picture if it has
-			// one (see [reader.frame]).
-			r.pdfErr = err
-			return nil
-		}
-		return &layout.Picture{Width: float64(src.Width), Height: float64(src.Height), Source: src}
-	}
-	if name := metafile.Format(data); name != "" {
-		mf, err := metafile.Parse(r.ctx, data, metafile.Options{Fonts: r.fonts, Fallback: text.FallbackLibreOffice})
-		if err != nil {
-			if r.stop(err) {
-				return nil
-			}
-			r.warn("picture-"+strings.ToLower(name), warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture is not drawn: %v", name, err))
-			return nil
-		}
-		svg.Collect(r.ctx, mf, metafile.Label(data, el.A(odf.NSXLink, "href")))
-		return &layout.Picture{Width: max(mf.Width, minMetafileSide), Height: max(mf.Height, minMetafileSide), Vector: mf.Draw, Held: &mf.Held}
-	}
-	if name := vectorFormat(data); name != "" {
-		r.warn("picture-"+strings.ToLower(name), warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("%s pictures are not drawn", name))
-		return nil
-	}
-	if imagefile.Sniff(data) == imagefile.SVG {
-		doc, err := svg.Parse(r.ctx, data, svg.Options{Fonts: r.fonts})
-		if err != nil {
-			if r.stop(err) {
-				return nil
-			}
-			r.warn("svg", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("an SVG picture is not drawn: %v", err))
-			return nil
-		}
-		svg.Collect(r.ctx, doc, svg.PictureLabel(el.A(odf.NSXLink, "href")))
-		s := doc.Size()
-		w, h := s.Width, s.Height
-		if !s.HasWidth || !s.HasHeight || w <= 0 || h <= 0 {
-			w, h = 300*css.Pt, 150*css.Pt
-			if !numeric.Positive(s.Ratio) {
-				// A drawing of neither size nor viewBox Impress fits by
-				// its content's bounds, which the drawing does not give:
-				// it fills the frame as the SVG viewport rules place it.
-				return &layout.Picture{Width: w, Height: h, Vector: doc.Draw}
-			}
-			h = w / s.Ratio
-		}
-		return stretchedSVG(doc, w, h)
-	}
-	if name := odf.UndrawnFormat(data); name != "" {
-		r.warn("picture-"+strings.ToLower(name), warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("%s pictures are not drawn", name))
-		return nil
-	}
-	cfg, format, err := imagefile.DecodeConfig(data)
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		r.warn("picture-format", warn.PictureFormatUnsupported, warn.Omitted, "a picture in an unknown format is not drawn")
-		return nil
-	}
-	tooLarge := limits.BudgetFrom(r.ctx).CheckPicture(cfg.Width, cfg.Height)
-	pic := &layout.Picture{Width: float64(cfg.Width) * css.Pt, Height: float64(cfg.Height) * css.Pt}
-	if dx, dy, ok := office.Density(data); ok {
-		pic.Width, pic.Height = float64(cfg.Width)*72/dx, float64(cfg.Height)*72/dy
-	}
-	if limits.Stops(tooLarge) {
-		// Strict limits: the picture is not read reduced.
-		r.stop(fmt.Errorf("%s: %w", odf.PictureLabel(el.A(odf.NSXLink, "href")), tooLarge))
-		return nil
-	}
-	if tooLarge != nil {
-		pic, _ = r.reducedPicture(pic, data, tooLarge)
-		return pic
-	}
-	if format == "jpeg" && (cfg.ColorModel == imgcolor.GrayModel || cfg.ColorModel == imgcolor.YCbCrModel || cfg.ColorModel == imgcolor.CMYKModel) {
-		src, err := typeset.JPEGImage(r.ctx, data)
-		if err != nil {
-			if r.stop(err) {
-				return nil
-			}
-			r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, "a jpeg picture does not decode")
-			return nil
-		}
-		pic.Source = src
-		return pic
-	}
-	if format == "png" {
-		src, ok, err := typeset.PNGImage(r.ctx, data, nil)
-		if err != nil {
-			if r.stop(err) {
-				return nil
-			}
-			r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a png picture does not encode: %v", err))
-			return nil
-		}
-		if ok {
-			pic.Source = src
-			return pic
-		}
-	}
-	if !imagefile.DecodeFits(r.ctx, data, cfg) {
-		if pic, done := r.reducedPicture(pic, data, nil); done {
-			return pic
-		}
-	}
-	im, err := imagefile.Decode(r.ctx, data)
-	if err != nil {
-		if r.stop(err) {
-			return nil
-		}
-		r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture does not decode", format))
-		return nil
-	}
-	src, err := imagefile.EncodeDecoded(r.ctx, im)
-	if err != nil {
-		if r.stop(err) {
-			return nil
-		}
-		r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture does not encode: %v", format, err))
-		return nil
-	}
-	pic.Source = src
+	d := odf.PictureDecoder{Fonts: r.fonts, SVG: naturalSVG, Warn: r.warn, Stop: r.stop}
+	// The frame warns of a PDF that does not draw, drawing its replacement
+	// picture if it has one (see [reader.frame]).
+	pic, err := d.Picture(r.ctx, r.pkg, el.A(odf.NSXLink, "href"), el.Child(odf.NSOffice, "binary-data"))
+	r.pdfErr = err
 	return pic
+}
+
+// naturalSVG returns the SVG drawing doc at the size it gives, else as
+// wide as a drawing without one and of the proportions of its viewBox.
+func naturalSVG(doc *svg.Document) *layout.Picture {
+	s := doc.Size()
+	w, h := s.Width, s.Height
+	if !s.HasWidth || !s.HasHeight || w <= 0 || h <= 0 {
+		w, h = odf.SVGWidth, odf.SVGHeight
+		if !numeric.Positive(s.Ratio) {
+			// A drawing of neither size nor viewBox Impress fits by
+			// its content's bounds, which the drawing does not give:
+			// it fills the frame as the SVG viewport rules place it.
+			return &layout.Picture{Width: w, Height: h, Vector: doc.Draw}
+		}
+		h = w / s.Ratio
+	}
+	return stretchedSVG(doc, w, h)
 }
 
 // stretchedSVG returns the SVG drawing doc of natural size w by h as a
@@ -222,61 +98,6 @@ func stretchedSVG(doc *svg.Document, w, h float64) *layout.Picture {
 		}
 		m := typeset.Matrix{A: area.Width / w, D: area.Height / h, E: area.X, F: area.Y}
 		return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: doc.Draw(ctx, typeset.Rect{Width: w, Height: h})}}
-	}}
-}
-
-// minMetafileSide is the smallest side a metafile picture takes, in
-// points: the layout refuses a picture without a positive size.
-const minMetafileSide = 1e-3
-
-// vectorFormat names the StarView metafile, which is not drawn: "SVM", ""
-// for anything else. The Windows metafiles, EMF and WMF, are drawn by
-// package metafile.
-func vectorFormat(d []byte) string {
-	if bytes.HasPrefix(d, []byte("VCLMTF")) {
-		return "SVM"
-	}
-	return ""
-}
-
-// cropped returns pic cut to fo:clip, "rect(top, right, bottom, left)"
-// (ODF 1.3, Part 3, 20.186; XSL 1.0, 7.21.1): the insets in the
-// picture's natural size; the picture keeps its frame's box and shows
-// the rest. pic itself for no clip or one that does not parse.
-func (r *reader) cropped(pic *layout.Picture, clip string) *layout.Picture {
-	inner, ok := strings.CutPrefix(strings.TrimSpace(clip), "rect(")
-	if !ok {
-		return pic
-	}
-	inner = strings.TrimSuffix(inner, ")")
-	parts := strings.FieldsFunc(inner, func(r rune) bool { return r == ',' || r == ' ' })
-	if len(parts) != 4 {
-		return pic
-	}
-	var in [4]float64
-	for i, p := range parts {
-		v, ok := odf.Length(p)
-		if !ok && p != "auto" {
-			return pic
-		}
-		in[i] = max(v, 0)
-	}
-	w := pic.Width - in[css.Left] - in[css.Right]
-	h := pic.Height - in[css.Top] - in[css.Bottom]
-	if w <= 0 || h <= 0 || in == [4]float64{} {
-		return pic
-	}
-	src := pic
-	return &layout.Picture{Width: w, Height: h, Vector: func(ctx context.Context, rect typeset.Rect) []typeset.Fragment {
-		sx, sy := rect.Width/w, rect.Height/h
-		full := typeset.Rect{X: rect.X - float64(in[css.Left]*sx), Y: rect.Y - float64(in[css.Top]*sy), Width: src.Width * sx, Height: src.Height * sy}
-		var content []typeset.Fragment
-		if src.Vector != nil {
-			content = src.Vector(ctx, full)
-		} else {
-			content = []typeset.Fragment{&typeset.Image{Rect: full, Source: src.Source}}
-		}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: shape.RectOps(rect)}, Content: content}}
 	}}
 }
 
@@ -329,36 +150,7 @@ func translucent(pic *layout.Picture, op float64) *layout.Picture {
 	}
 	src := pic
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, Vector: func(ctx context.Context, rect typeset.Rect) []typeset.Fragment {
-		var content []typeset.Fragment
-		if src.Vector != nil {
-			content = src.Vector(ctx, rect)
-		} else {
-			content = []typeset.Fragment{&typeset.Image{Rect: rect, Source: src.Source}}
-		}
+		content := src.Paint(ctx, rect)
 		return []typeset.Fragment{&typeset.Group{Opacity: op, Content: content}}
 	}}
-}
-
-// reducedPicture reads the picture data reduced into pic
-// (imagefile.ReducedPicture): one past the pixel cap, which tooLarge
-// reports, or else one the memory budget cannot hold decoded. It returns
-// pic with a warning, or nil when the picture does not decode, with a
-// warning, or stops the conversion, as one past the pixel cap that cannot be
-// read reduced does; done is false only for a picture the budget
-// cannot hold that cannot be read reduced, which the caller decodes as
-// before, so that the budget refuses it.
-func (r *reader) reducedPicture(pic *layout.Picture, data []byte, tooLarge error) (_ *layout.Picture, done bool) {
-	src, note, err := imagefile.ReducedPicture(r.ctx, data, tooLarge != nil)
-	switch {
-	case err == nil:
-		pic.Source = src
-		r.warn("picture-reduced", warn.LimitReached, warn.Approximated, note)
-		return pic, true
-	case r.stop(err):
-	case tooLarge == nil && errors.Is(err, imagefile.ErrUnreducible):
-		return nil, false
-	default:
-		r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture does not decode: %v", err))
-	}
-	return nil, true
 }

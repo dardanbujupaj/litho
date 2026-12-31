@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -827,6 +830,160 @@ func TestFramePictures_IconAndJPEG2000(t *testing.T) {
 		})
 		if len(b.warnings) != 1 || b.warnings[0].Code != warn.PictureFormatUnsupported || b.warnings[0].Message != name+" pictures are not drawn" {
 			t.Errorf("%s: warnings %+v, want one naming the format", name, b.warnings)
+		}
+	}
+}
+
+// TestGroup_LinkedMember draws the shape a draw:a of a group holds where it
+// says, its text and its link kept, and gives the group its bounds.
+func TestGroup_LinkedMember(t *testing.T) {
+	t.Parallel()
+	rect := func(name, x string) string {
+		return `<draw:rect svg:x="` + x + `" svg:y="1cm" svg:width="2cm" svg:height="2cm"><text:p>` + name + `</text:p></draw:rect>`
+	}
+	group := func(first string) string {
+		return `<text:p><draw:g text:anchor-type="as-char">` + first + rect("BBB", "4cm") + `<draw:glue-point svg:x="0cm" svg:y="0cm"/></draw:g>y</text:p>`
+	}
+	at := func(body string) (map[string]run, *typeset.Document) {
+		d := convertDoc(t, doc{body: body}.pack(t), office.Options{})
+		pos := map[string]run{}
+		for _, r := range runs(d.Pages[0]) {
+			pos[strings.TrimSpace(r.text)] = r
+		}
+		return pos, d
+	}
+	want, _ := at(group(rect("AAA", "1cm")))
+	got, d := at(group(`<draw:a xlink:href="https://example.com/">` + rect("AAA", "1cm") + `</draw:a>`))
+	for _, name := range []string{"AAA", "BBB", "y"} {
+		w, ok := want[name]
+		if g, drawn := got[name]; !ok || !drawn || g != w {
+			t.Errorf("%s at %+v, want %+v", name, g, w)
+		}
+	}
+	if y := got["y"].x; !near(y, 5*72/2.54+2*72/2.54, 0.1) {
+		t.Errorf("the text after a group 5 cm wide starts at %.2f", y)
+	}
+	if l := d.Pages[0].Links; len(l) != 1 || l[0].URI != "https://example.com/" {
+		t.Errorf("links %+v, want the one of the first shape", l)
+	}
+	if len(d.Warnings) != 0 {
+		t.Errorf("warnings %+v, want none", d.Warnings)
+	}
+}
+
+// TestGroupBounds_NestedOnce reads the place of each group once, whatever
+// the groups it is nested in.
+func TestGroupBounds_NestedOnce(t *testing.T) {
+	t.Parallel()
+	const depth = 40
+	b := newTestBuilder(t, doc{body: `<text:p>` + strings.Repeat(`<draw:g>`, depth) + `<draw:rect svg:x="1cm" svg:y="1cm" svg:width="2cm" svg:height="2cm"/>` + strings.Repeat(`</draw:g>`, depth) + `</text:p>`})
+	g := odfBody(b).Children[0].Children[0]
+	b.geometry(g)
+	if len(b.groupBoxes) != depth {
+		t.Fatalf("%d groups measured, want %d", len(b.groupBoxes), depth)
+	}
+	inner := g
+	for range depth - 1 {
+		inner = inner.Children[0]
+	}
+	inner.Children = nil
+	delete(b.groupBoxes, g)
+	if got := b.geometry(g); !near(got.w, 2*72/2.54, 0.01) {
+		t.Errorf("the outer group is %.2f points wide: the groups in it were read again", got.w)
+	}
+}
+
+// TestFrame_WithoutReplacement says that an object is left out when its
+// frame holds no picture that stands for it, and that it is drawn as the
+// picture when it does; a 3-D scene is always left out.
+func TestFrame_WithoutReplacement(t *testing.T) {
+	t.Parallel()
+	const none, pic = "", `<draw:image xlink:href="Pictures/a.png"/>`
+	frame := func(content string) string {
+		return `<draw:frame text:anchor-type="as-char" svg:width="2cm" svg:height="2cm">` + content + `</draw:frame>`
+	}
+	for _, tc := range []struct {
+		body, want string
+		effect     warn.Effect
+	}{
+		{frame(`<draw:object-ole xlink:href="./x"/>` + none), "embedded objects without a replacement picture that draws are left out", warn.Omitted},
+		{frame(`<draw:object xlink:href="./x"/>` + none), "embedded objects without a replacement picture that draws are left out", warn.Omitted},
+		{frame(`<draw:object-ole xlink:href="./x"/>` + pic), "embedded objects are drawn as their replacement picture", warn.Approximated},
+		{frame(`<draw:plugin xlink:href="./x"/>` + none), "audio and video without a replacement picture that draws are left out", warn.Omitted},
+		{frame(`<draw:plugin xlink:href="./x"/>` + pic), "audio and video are drawn as their replacement picture", warn.Approximated},
+		{frame(`<draw:applet draw:code="x"/>`), "Java applets without a replacement picture that draws are left out", warn.Omitted},
+		{frame(`<draw:floating-frame xlink:href="./x"/>`), "floating frames without a replacement picture that draws are left out", warn.Omitted},
+		{`<dr3d:scene xmlns:dr3d="urn:oasis:names:tc:opendocument:xmlns:dr3d:1.0" svg:width="2cm" svg:height="2cm"><svg:title>t</svg:title></dr3d:scene>`, "3D scenes are not drawn", warn.Omitted},
+		{`<draw:g text:anchor-type="as-char"><dr3d:scene xmlns:dr3d="urn:oasis:names:tc:opendocument:xmlns:dr3d:1.0"/></draw:g>`, "3D scenes are not drawn", warn.Omitted},
+	} {
+		d := convertDoc(t, doc{body: `<text:p>a` + tc.body + `b</text:p>`, pictures: map[string][]byte{"Pictures/a.png": tinyPNG(t)}}.pack(t), office.Options{})
+		if len(d.Warnings) != 1 || d.Warnings[0].Message != tc.want || d.Warnings[0].Effect != tc.effect {
+			t.Errorf("%s: warnings %+v, want %q", tc.body, d.Warnings, tc.want)
+		}
+		if got := docText(d); got != "ab" {
+			t.Errorf("%s: text %q, want ab", tc.body, got)
+		}
+	}
+}
+
+// TestShape_Refused ends the conversion at a shape the memory budget or
+// the caller's context refuses, where the shape would be missing.
+func TestShape_Refused(t *testing.T) {
+	t.Parallel()
+	b := newTestBuilder(t, doc{body: `<text:p><draw:polygon svg:width="2cm" svg:height="2cm" svg:viewBox="0 0 2 2" draw:points="0,0 2,0 2,2"/></text:p>`})
+	c := odfBody(b).Children[0].Children[0]
+	ctx, cancel := context.WithCancel(b.ctx)
+	cancel()
+	b.ctx = ctx
+	if n := b.shapeBody(c, b.geometry(c)); n != nil || !errors.Is(b.err, context.Canceled) {
+		t.Errorf("node %v, error %v: want the context's", n, b.err)
+	}
+}
+
+// TestGeometry_StackLevel orders the drawings by the whole of their
+// draw:z-index, up to the most a signed 32-bit integer holds.
+func TestGeometry_StackLevel(t *testing.T) {
+	t.Parallel()
+	level := func(z string) int {
+		b := newTestBuilder(t, doc{body: `<text:p><draw:rect draw:z-index="` + z + `"/></text:p>`})
+		return stackLevel(b.geometry(odfBody(b).Children[0].Children[0]))
+	}
+	if low, high := level("251658240"), level("251658241"); low >= high {
+		t.Errorf("levels %d and %d, want the second higher", low, high)
+	}
+	if got := level("2147483648"); got != math.MaxInt32 {
+		t.Errorf("level %d past the bound, want %d", got, math.MaxInt32)
+	}
+}
+
+// TestShape_PaintReported warns of what a shape's picture leaves out of its
+// graphic properties.
+func TestShape_PaintReported(t *testing.T) {
+	t.Parallel()
+	const (
+		fill   = "a shape's gradient, hatch or picture is drawn as a plain colour"
+		opaque = "a transparent shape is drawn opaque"
+	)
+	for _, c := range []struct {
+		shape, props string
+		want         []string
+	}{
+		{"rect", `draw:fill="solid" draw:stroke="solid" draw:opacity="100%" draw:shadow="hidden"`, nil},
+		{"rect", `draw:fill="gradient"`, []string{fill}},
+		{"rect", `draw:fill="hatch"`, []string{fill}},
+		{"rect", `draw:fill="bitmap" draw:opacity="40%"`, []string{fill, opaque}},
+		{"rect", `draw:fill="none" draw:opacity="40%"`, nil},
+		{"rect", `draw:stroke="dash" draw:shadow="visible"`, []string{"a dashed line is drawn solid", "the shadow of a shape is not drawn"}},
+		{"line", `draw:stroke="dash" draw:fill="gradient" draw:opacity="40%"`, []string{"a dashed line is drawn solid"}},
+	} {
+		b := newTestBuilder(t, doc{
+			contentAuto: `<style:style style:name="s" style:family="graphic"><style:graphic-properties ` + c.props + `/></style:style>`,
+			body:        `<text:p><draw:` + c.shape + ` draw:style-name="s" text:anchor-type="as-char" svg:x1="0cm" svg:y1="0cm" svg:x2="3cm" svg:y2="0cm" svg:width="2cm" svg:height="2cm"/></text:p>`,
+		})
+		el := odfBody(b).Children[0].Children[0]
+		b.shapeBody(el, b.geometry(el))
+		if got := warnedMessages(b); !slices.Equal(got, c.want) {
+			t.Errorf("%s %s: warnings %q, want %q", c.shape, c.props, got, c.want)
 		}
 	}
 }

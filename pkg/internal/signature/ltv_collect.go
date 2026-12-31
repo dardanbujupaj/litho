@@ -21,7 +21,9 @@ const maxIssuerCertBytes = 1 << 20
 
 // maxChainLength bounds the certificates walked from a signer up to its root.
 // Anti-DoS guard, not spec-mandated: public hierarchies are three or four
-// certificates deep, and the walk also stops at a certificate it met already.
+// certificates deep, and each step can fetch the next from the network. A longer
+// chain fails the collection with [ErrValidationData]: what it left out would
+// not be vouched for.
 const maxChainLength = 16
 
 // ValidationData is the validation material a document security store holds
@@ -62,7 +64,8 @@ func add(list *[][]byte, values ...[]byte) {
 //
 // It returns [ErrCertificateRevoked] when a response or a CRL reports a
 // certificate revoked, and [ErrValidationData] when a certificate's issuer
-// cannot be found or nothing vouches for it.
+// cannot be found or nothing vouches for it, or its chain is longer than
+// [maxChainLength].
 func CollectValidationData(ctx context.Context, der []byte, supplied *ValidationData) (*ValidationData, error) {
 	certs, err := parsePKCS7Certificates(der)
 	if err != nil {
@@ -98,12 +101,15 @@ func CollectValidationData(ctx context.Context, der []byte, supplied *Validation
 	seen := make(map[string]bool)
 	for _, leaf := range leaves {
 		cur := leaf
-		for range maxChainLength {
+		for length := 1; ; length++ {
 			if err := ctx.Err(); err != nil {
 				return nil, fmt.Errorf("collecting validation data: %w", err)
 			}
 			if seen[string(cur.Raw)] {
 				break
+			}
+			if length > maxChainLength {
+				return nil, fmt.Errorf("%w: a certificate chain is longer than %d", ErrValidationData, maxChainLength)
 			}
 			seen[string(cur.Raw)] = true
 			add(&out.Certs, cur.Raw)

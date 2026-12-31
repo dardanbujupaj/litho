@@ -588,7 +588,7 @@ func TestShapes_Scene3D(t *testing.T) {
 			if s.Scene == nil || s.Scene.Camera != tc.camera || s.Scene.Rig != "harsh" {
 				t.Fatalf("scene %+v, want camera %s under harsh", s.Scene, tc.camera)
 			}
-			if side := s.Scene.Side; !sameColor(css.Color{R: side.R, G: side.G, B: side.B, A: side.A}, rgb(tc.side)) {
+			if side := s.Scene.Side; !sameColor(css.Color(side), rgb(tc.side)) {
 				t.Errorf("side colour %+v, want %06X", side, tc.side)
 			}
 			if tc.camera == "perspectiveFront" && (!s.Scene.HasFOV || s.Scene.FOV != 120) {
@@ -598,10 +598,13 @@ func TestShapes_Scene3D(t *testing.T) {
 	}
 }
 
+// TestShapes_GradientTurn checks the turn a gradient does not follow in a
+// shape flipped and turned by 90 degrees: its own under rotWithShape false,
+// never its camera's, and that the gradient is read as scaled.
 func TestShapes_GradientTurn(t *testing.T) {
 	t.Parallel()
 	grad := func(attrs string) string {
-		return `<a:gradFill ` + attrs + `><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>`
+		return `<a:gradFill ` + attrs + `><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="1"/></a:gradFill>`
 	}
 	camera := `<a:scene3d><a:camera prst="orthographicFront"><a:rot lat="0" lon="0" rev="5400000"/></a:camera><a:lightRig rig="threePt" dir="t"/></a:scene3d>`
 	for _, tc := range []struct {
@@ -609,15 +612,15 @@ func TestShapes_GradientTurn(t *testing.T) {
 		want       float64
 	}{
 		{"a gradient turns with its shape", grad(""), 0},
-		{"a gradient that does not rotate with the shape keeps the page's direction", grad(`rotWithShape="0"`), 270},
+		{"a gradient that does not rotate with the shape keeps the page's direction", grad(`rotWithShape="0"`), -90},
 		{"a camera's turn turns the gradient with the shape", grad("") + camera, 0},
-		{"one that does not rotate with the shape too", grad(`rotWithShape="0"`) + camera, 270},
+		{"one that does not rotate with the shape too", grad(`rotWithShape="0"`) + camera, -90},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := oneSlide(t, sp("S", tc.spPr, "")).Shapes[0]
-			if s.Fill.Gradient == nil || s.Fill.Gradient.Angle != tc.want {
-				t.Errorf("gradient %+v, want an angle of %v", s.Fill.Gradient, tc.want)
+			if s.Fill.Gradient == nil || s.Fill.Gradient.Angle != 0 || s.Fill.Gradient.Upright != tc.want || !s.Fill.Gradient.Scaled {
+				t.Errorf("gradient %+v, want an angle of 0, scaled, upright by %v", s.Fill.Gradient, tc.want)
 			}
 		})
 	}

@@ -3,6 +3,8 @@ package cmap
 import (
 	"context"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 const (
@@ -103,7 +105,7 @@ func TestParseEmbeddedCIDMapOverDictBase(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			m := ParseEmbeddedCIDMapOver(ctx, []byte(unmappedTestHead+tt.body+unmappedTestTail), tt.base)
+			m := ParseEmbeddedCIDMapOver(ctx, []byte(unmappedTestHead+tt.body+unmappedTestTail), tt.base, models.Limits{})
 			if m == nil {
 				t.Fatal("map is nil")
 			}

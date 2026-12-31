@@ -2,14 +2,18 @@ package ods
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/text"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // The text of a shape whose styles set no font: Liberation Serif at 12
@@ -45,6 +49,8 @@ type shapeText struct {
 	// centred centres the block of lines in the area, its lines aligned
 	// within it (draw:textarea-horizontal-align center).
 	centred bool
+	// late takes the error of a paragraph that does not lay out.
+	late *lateText
 }
 
 // shapeTextOf reads the paragraphs of container, a drawing shape or the
@@ -67,8 +73,12 @@ type shapeText struct {
 //     textarea-vertical-align bottom and middle put it at the bottom and
 //     in the middle.
 func (r *reader) shapeTextOf(container *odf.Element, styleName string, p odf.Props, custom bool) *shapeText {
-	if r.fonts == nil || !hasText(container) {
+	paras := paragraphsOf(r.ctx, container)
+	if r.fonts == nil || len(paras) == 0 {
 		return nil
+	}
+	if container.Child(odf.NSText, "list") != nil {
+		r.warn("shape-list", warn.ContentUnsupported, warn.Approximated, "the bullets and numbers of a drawing's lists are not drawn")
 	}
 	base := newFont()
 	base = r.foldFont(base, r.styles.Layers(odf.ScopeContent, odf.FamilyGraphic, styleName, odf.TextProps))
@@ -78,7 +88,7 @@ func (r *reader) shapeTextOf(container *odf.Element, styleName string, p odf.Pro
 	if !hasSize(r.styles.Layers(odf.ScopeContent, odf.FamilyGraphic, styleName, odf.TextProps)) {
 		base.Size = shapeTextSize
 	}
-	st := &shapeText{vertical: p.Get("draw:textarea-vertical-align"), centred: custom}
+	st := &shapeText{vertical: p.Get("draw:textarea-vertical-align"), centred: custom, late: r.late}
 	switch p.Get("draw:textarea-horizontal-align") {
 	case "center":
 		st.centred = true
@@ -92,10 +102,7 @@ func (r *reader) shapeTextOf(container *odf.Element, styleName string, p odf.Pro
 			st.pad[i] = max(v, 0)
 		}
 	}
-	for _, c := range container.Children {
-		if !c.Is(odf.NSText, "p") && !c.Is(odf.NSText, "h") {
-			continue
-		}
+	for _, c := range paras {
 		name := c.A(odf.NSText, "style-name")
 		f := r.foldFont(base, r.styles.Layers(odf.ScopeContent, odf.FamilyParagraph, name, odf.TextProps))
 		para := shapePara{size: f.Size}
@@ -127,6 +134,9 @@ func hasSize(layers []odf.Props) bool {
 func (r *reader) shapeRuns(el *odf.Element, f sheet.Font, out *[]text.Run, depth int) {
 	if depth > odf.MaxDepth {
 		return
+	}
+	if f.Underline != sheet.NoUnderline || f.Strike || f.Script != sheet.Baseline {
+		r.warn("shape-text-lines", warn.ContentUnsupported, warn.Approximated, "the underlines, the struck text and the raised or lowered text of drawings are drawn plain")
 	}
 	style := runStyle(f)
 	add := func(s string) {
@@ -167,11 +177,14 @@ func runStyle(f sheet.Font) text.Style {
 }
 
 // draw lays the text out in box, the shape's own box, and returns its
-// glyph runs. Text that does not lay out draws nothing.
+// glyph runs. A paragraph that does not lay out draws nothing and is reported
+// to st.late.
 func (st *shapeText) draw(ctx context.Context, fonts *text.Fonts, box typeset.Rect) []typeset.Fragment {
 	avail := box.Width - st.pad[1] - st.pad[3]
 	w := avail
 	if w <= 0 {
+		// Padding that leaves no room wraps nothing: the lines lay out in
+		// a width far past a line's.
 		w = 1 << 16
 	}
 	type placed struct {
@@ -187,6 +200,7 @@ func (st *shapeText) draw(ctx context.Context, fonts *text.Fonts, box typeset.Re
 		}
 		ls, _, err := fonts.Layout(ctx, runs, w, text.Options{Whitespace: text.Preserve})
 		if err != nil {
+			st.late.add(err)
 			continue
 		}
 		for _, l := range ls {
@@ -208,20 +222,13 @@ func (st *shapeText) draw(ctx context.Context, fonts *text.Fonts, box typeset.Re
 		left += float64((avail - widest) / 2)
 		span = widest
 	}
-	var out []typeset.Fragment
+	out := make([]typeset.Fragment, 0, len(lines))
 	y := top
 	for _, pl := range lines {
 		l := pl.line
 		y += l.Ascent
 		x := left + float64((span-l.Width)*pl.shift)
-		for _, run := range l.Runs {
-			if run.Color.A <= 0 {
-				continue
-			}
-			t := *run
-			t.Origin = typeset.Point{X: x + run.Origin.X, Y: y}
-			out = append(out, &t)
-		}
+		out = append(out, l.At(x, y)...)
 		y += l.Descent + l.LineGap
 	}
 	return out
@@ -293,4 +300,66 @@ func (r *reader) textBox(ts *tableState, el, tb *odf.Element, at *sheet.Anchor) 
 		return
 	}
 	r.place(ts, el, at, r.withText(art, st))
+}
+
+// paragraphsOf returns the paragraphs of the text of el ([allParagraphs]),
+// none when all are empty.
+func paragraphsOf(ctx context.Context, el *odf.Element) []*odf.Element {
+	out := allParagraphs(ctx, el)
+	if !slices.ContainsFunc(out, func(p *odf.Element) bool { return strings.TrimSpace(p.TextContent()) != "" }) {
+		return nil
+	}
+	return out
+}
+
+// allParagraphs returns the paragraphs of the text of el (ODF 1.3, Part 3,
+// 5.1), those of its lists and sections included, in order; those walked so
+// far once ctx ends.
+func allParagraphs(ctx context.Context, el *odf.Element) []*odf.Element {
+	var out []*odf.Element
+	treewalk.Walk(ctx, func(s *treewalk.Stack[*odf.Element], e *odf.Element) bool {
+		switch {
+		case e.Is(odf.NSText, "p") || e.Is(odf.NSText, "h"):
+			out = append(out, e)
+		case e == el || e.Name.Space == odf.NSText && textHolders[e.Name.Local]:
+			s.Push(e.Children...)
+		}
+		return true
+	}, el)
+	return out
+}
+
+// textHolders are the elements of a shape's text that hold paragraphs of it:
+// a list with its items and headers, a numbered paragraph, a section (ODF
+// 1.3, Part 3, 5.3 and 5.4).
+var textHolders = map[string]bool{"list": true, "list-item": true, "list-header": true, "numbered-paragraph": true, "section": true}
+
+// lateText holds the error of a text that did not lay out as the pages were
+// drawn, once the reader's warnings are given.
+type lateText struct {
+	mu  sync.Mutex
+	err error
+}
+
+// add keeps err when it is the first; a nil l drops it.
+func (l *lateText) add(err error) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.err == nil {
+		l.err = err
+	}
+}
+
+// warnings returns the warning for the text that did not lay out, none when
+// every one did.
+func (l *lateText) warnings() []typeset.Warning {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.err == nil {
+		return nil
+	}
+	return []typeset.Warning{{Code: warn.TextNotLaidOut, Effect: warn.Omitted, Message: "a drawing's text could not be laid out: " + l.err.Error()}}
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // lex returns the tokens of src, one a word: a brace, \word=value, \symbol,
@@ -82,6 +83,23 @@ func TestLexer_TextLongerThanItsBuffer(t *testing.T) {
 	}
 	if got.String() != want {
 		t.Errorf("%d bytes of text, want %d", got.Len(), len(want))
+	}
+}
+
+// TestLexer_FailsOnAReadErrorThatWrapsTheEnd checks that a read that fails
+// with an error wrapping io.EOF fails, in text, in a control word and in
+// binary data, and does not pass for the end of the source.
+func TestLexer_FailsOnAReadErrorThatWrapsTheEnd(t *testing.T) {
+	cut := fmt.Errorf("the disk was removed: %w", io.EOF)
+	for _, src := range []string{"{text", `\par`, `\bin9 abc`} {
+		l := NewLexer(io.MultiReader(strings.NewReader(src), iotest.ErrReader(cut)))
+		var err error
+		for ok := true; ok && err == nil; {
+			_, ok, err = l.Next()
+		}
+		if err != cut {
+			t.Errorf("%s: error %v, want %v", src, err, cut)
+		}
 	}
 }
 

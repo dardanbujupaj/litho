@@ -334,7 +334,7 @@ func (b *builder) foldText(t textState, layer odf.Props, pct percentRule) textSt
 	}
 	if v, ok := layer.Lookup("fo:color"); ok {
 		if c, ok := odf.ParseColor(v); ok {
-			cc := cssColor(c)
+			cc := c.CSS()
 			t.color = &cc
 		}
 	}
@@ -344,7 +344,7 @@ func (b *builder) foldText(t textState, layer odf.Props, pct percentRule) textSt
 	if v, ok := layer.Lookup("fo:background-color"); ok {
 		t.background = css.Transparent
 		if c, ok := odf.ParseColor(v); ok {
-			t.background = cssColor(c)
+			t.background = c.CSS()
 		}
 	}
 	t.under = foldDeco(t.under, layer, "underline")
@@ -488,7 +488,7 @@ func foldDeco(d decoLine, layer odf.Props, kind string) decoLine {
 	if v, ok := layer.Lookup(key + "color"); ok {
 		d.color = nil
 		if c, ok := odf.ParseColor(v); ok {
-			cc := cssColor(c)
+			cc := c.CSS()
 			d.color = &cc
 		}
 	}
@@ -555,7 +555,7 @@ func textShadow(v string) *css.Shadow {
 		if pt, ok := odf.Length(f); ok {
 			lens = append(lens, pt)
 		} else if c, ok := odf.ParseColor(f); ok {
-			sh.Color = cssColor(c)
+			sh.Color = c.CSS()
 		}
 	}
 	if len(lens) < 2 {
@@ -566,11 +566,6 @@ func textShadow(v string) *css.Shadow {
 		sh.Blur = max(lens[2], 0)
 	}
 	return sh
-}
-
-// cssColor converts an ODF colour to an opaque css.Color.
-func cssColor(c odf.Color) css.Color {
-	return css.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}
 }
 
 // lineMode is how a paragraph's line height is given (ODF 1.3, Part 3,
@@ -717,7 +712,7 @@ func foldPara(p paraState, layer odf.Props) paraState {
 	if v, ok := layer.Lookup("fo:background-color"); ok {
 		p.background = css.Transparent
 		if c, ok := odf.ParseColor(v); ok {
-			p.background = cssColor(c)
+			p.background = c.CSS()
 		}
 	}
 	if bi := layer.Child("style:background-image"); bi != nil {
@@ -839,7 +834,7 @@ func parseBorder(v string) css.Border {
 		} else if s, ok := borderStyles[f]; ok {
 			bd.Style, bd.Dash = s, writerDashes[f]
 		} else if c, ok := odf.ParseColor(f); ok {
-			bd.Color = cssColor(c)
+			bd.Color = c.CSS()
 		}
 	}
 	if !widthSet && bd.Style != css.BorderNone {

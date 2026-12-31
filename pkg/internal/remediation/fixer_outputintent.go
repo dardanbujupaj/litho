@@ -18,6 +18,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // sRGBICCProfile is litho's built-in sRGB profile, shared with the writers
@@ -984,8 +985,8 @@ func intentProfiles(ctx context.Context, alloc *writer.ObjAllocator, doc *docume
 // blendsInProfile reports whether a transparency group of the document blends
 // in an ICC profile identical to profile, as [compliance.ICCProfilesEqual]
 // compares them: the group of a page, of a Form XObject or tiling pattern its
-// resources reach, nested to [maxTransparencyResourceDepth], or of an
-// annotation's normal appearance. An unreadable object counts as no group.
+// resources reach, or of an annotation's normal appearance. An unreadable
+// object counts as no group.
 func blendsInProfile(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, catalog ast.PdfDict, profile []byte) bool {
 	if len(profile) == 0 {
 		return false
@@ -1001,7 +1002,7 @@ func blendsInProfile(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 			return true
 		}
 		if holder, ok := resourcesHolder(ctx, alloc, doc, pe); ok &&
-			resourcesBlendIn(ctx, alloc, doc, holder.dict["Resources"], profile, seen, 0) {
+			formsBlendIn(ctx, alloc, doc, profile, seen, blendSource{obj: holder.dict["Resources"], resources: true}) {
 			return true
 		}
 		for _, annot := range liveArray(ctx, alloc, doc, pe.dict["Annots"]) {
@@ -1019,21 +1020,21 @@ func blendsInProfile(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 
 // appearanceBlendsIn reports whether a normal appearance, one form or a
 // subdictionary of appearance states each naming one (ISO 32000-1, 12.5.5),
-// blends in profile ([formBlendsIn]).
+// blends in profile ([formsBlendIn]).
 func appearanceBlendsIn(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, normal ast.PdfObject, profile []byte, seen map[int]bool) bool {
 	if normal == nil {
 		return false
 	}
 	ref, _ := normal.(ast.PdfIndirectRef)
 	if _, isStream := resolveStreamFromAllocOrDoc(ctx, alloc, doc, ref, normal); isStream {
-		return formBlendsIn(ctx, alloc, doc, normal, profile, seen, 0)
+		return formsBlendIn(ctx, alloc, doc, profile, seen, blendSource{obj: normal})
 	}
 	if document.VisitedBefore(normal, seen) {
 		return false
 	}
 	states := liveDictValue(ctx, alloc, doc, normal)
 	for _, name := range slices.Sorted(maps.Keys(states)) {
-		if formBlendsIn(ctx, alloc, doc, states[name], profile, seen, 0) {
+		if formsBlendIn(ctx, alloc, doc, profile, seen, blendSource{obj: states[name]}) {
 			return true
 		}
 	}
@@ -1047,42 +1048,48 @@ func groupBlendsIn(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 	return len(blending) > 0 && compliance.ICCProfilesEqual(blending, profile)
 }
 
-// resourcesBlendIn reports whether a Form XObject or tiling pattern the
-// resource dictionary res names, or one nested in theirs, declares a group
-// blending in profile. The depth cap is [maxTransparencyResourceDepth], the
-// cap of the transparency fixer's walk over the same nesting.
-func resourcesBlendIn(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, res ast.PdfObject, profile []byte, seen map[int]bool, depth int) bool {
-	if res == nil || ctx.Err() != nil || depth > maxTransparencyResourceDepth || document.VisitedBefore(res, seen) {
-		return false
-	}
-	resDict := liveDictValue(ctx, alloc, doc, res)
-	for _, category := range []ast.PdfName{"XObject", "Pattern"} {
-		sub := liveDictValue(ctx, alloc, doc, resDict[category])
-		for _, name := range slices.Sorted(maps.Keys(sub)) {
-			if formBlendsIn(ctx, alloc, doc, sub[name], profile, seen, depth+1) {
-				return true
-			}
-		}
-	}
-	return false
+// blendSource is an object [formsBlendIn] reads: a /Resources dictionary when
+// resources is set, a Form XObject or a tiling pattern otherwise.
+type blendSource struct {
+	obj       ast.PdfObject
+	resources bool
 }
 
-// formBlendsIn reports whether the stream obj names, a Form XObject or a
-// tiling pattern, declares a group blending in profile, or reaches one through
-// its own /Resources.
-func formBlendsIn(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject, profile []byte, seen map[int]bool, depth int) bool {
-	if obj == nil || document.VisitedBefore(obj, seen) {
-		return false
-	}
-	ref, _ := obj.(ast.PdfIndirectRef)
-	stream, ok := resolveStreamFromAllocOrDoc(ctx, alloc, doc, ref, obj)
-	if !ok {
-		return false
-	}
-	if groupBlendsIn(ctx, alloc, doc, stream.Dict, profile) {
+// formsBlendIn reports whether root is a form or a pattern that declares a
+// group blending in profile, or reaches one through resource dictionaries. seen
+// marks the objects read, each once.
+func formsBlendIn(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, profile []byte, seen map[int]bool, root blendSource) bool {
+	found := false
+	treewalk.Walk(ctx, func(s *treewalk.Stack[blendSource], at blendSource) bool {
+		if at.obj == nil || document.VisitedBefore(at.obj, seen) {
+			return true
+		}
+		if at.resources {
+			resDict := liveDictValue(ctx, alloc, doc, at.obj)
+			for _, category := range []ast.PdfName{"XObject", "Pattern"} {
+				if document.VisitedBefore(resDict[category], seen) {
+					continue
+				}
+				sub := liveDictValue(ctx, alloc, doc, resDict[category])
+				for _, name := range slices.Sorted(maps.Keys(sub)) {
+					s.Push(blendSource{obj: sub[name]})
+				}
+			}
+			return true
+		}
+		ref, _ := at.obj.(ast.PdfIndirectRef)
+		stream, ok := resolveStreamFromAllocOrDoc(ctx, alloc, doc, ref, at.obj)
+		if !ok {
+			return true
+		}
+		if groupBlendsIn(ctx, alloc, doc, stream.Dict, profile) {
+			found = true
+			return false
+		}
+		s.Push(blendSource{obj: stream.Dict["Resources"], resources: true})
 		return true
-	}
-	return resourcesBlendIn(ctx, alloc, doc, stream.Dict["Resources"], profile, seen, depth)
+	}, root)
+	return found
 }
 
 // injectDefaultColorSpace walks the page tree plus every reachable Form

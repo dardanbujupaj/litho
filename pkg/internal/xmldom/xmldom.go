@@ -1,5 +1,3 @@
-// Package xmldom builds the nodes of an HTML tree from the tokens of an XML
-// decoder, for the documents an HTML parser would misread or refuse.
 package xmldom
 
 import (
@@ -12,7 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 )
 
-// The namespaces of the elements a document draws.
+// The XML namespaces of the elements and attributes [Element] reads.
 const (
 	NSSVG    = "http://www.w3.org/2000/svg"
 	NSMathML = "http://www.w3.org/1998/Math/MathML"
@@ -25,14 +23,25 @@ const (
 
 // Element returns the node of the start tag t inside parent, its name and
 // namespace those an HTML parser gives an XHTML, SVG or MathML element; any
-// other element keeps its local name and its namespace.
+// other element keeps its local name and its namespace. parent must not be
+// nil, and the node is not appended to it.
+//
+// The node keeps the attributes in no namespace, their keys in lower case on
+// an XHTML element, those of XLink under the namespace "xlink" and those of
+// OPS under [css.OPSAttributeNamespace]. An xml:lang becomes lang and replaces the
+// lang attribute, an empty one, which states no language, too. Namespace declarations and every other
+// attribute are left out.
 func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 	n := &dom.Node{Type: dom.ElementNode, Data: t.Name.Local, Namespace: namespaceOf(t.Name, parent)}
 	if n.Namespace == "" {
 		n.Data = strings.ToLower(n.Data)
 		n.DataAtom = atom.Lookup([]byte(n.Data))
 	}
-	lang := ""
+	lang, stated := "", false
+	// The attributes gather on the stack, so that the node takes one slice of
+	// their number. Few elements have more than the array holds.
+	var buf [8]dom.Attribute
+	attrs := buf[:0]
 	for _, a := range t.Attr {
 		if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
 			continue
@@ -41,32 +50,37 @@ func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 		switch a.Name.Space {
 		case nsXML, "xml":
 			if a.Name.Local == "lang" {
-				lang = v
+				lang, stated = v, true
 			}
 		case nsXLink, "xlink":
-			n.Attr = append(n.Attr, dom.Attribute{Namespace: "xlink", Key: a.Name.Local, Val: v})
+			attrs = append(attrs, dom.Attribute{Namespace: "xlink", Key: a.Name.Local, Val: v})
 		case NSOPS, "epub":
-			n.Attr = append(n.Attr, dom.Attribute{Namespace: css.OPSAttributeNamespace, Key: a.Name.Local, Val: v})
+			attrs = append(attrs, dom.Attribute{Namespace: css.OPSAttributeNamespace, Key: a.Name.Local, Val: v})
 		case "":
 			key := a.Name.Local
 			if n.Namespace == "" {
 				key = strings.ToLower(key)
 			}
-			if key == "lang" && lang != "" {
+			if key == "lang" && stated {
 				continue
 			}
-			n.Attr = append(n.Attr, dom.Attribute{Key: key, Val: v})
+			attrs = append(attrs, dom.Attribute{Key: key, Val: v})
 		}
 	}
-	if lang != "" {
+	if stated {
 		// xml:lang is the language of an XML document's element, whatever
 		// its lang attribute says (HTML Standard, 3.2.6.2).
-		n.Attr = append(removeAttr(n.Attr, "lang"), dom.Attribute{Key: "lang", Val: lang})
+		attrs = append(removeAttr(attrs, "lang"), dom.Attribute{Key: "lang", Val: lang})
+	}
+	if len(attrs) > 0 {
+		n.Attr = make([]dom.Attribute, len(attrs))
+		copy(n.Attr, attrs)
 	}
 	return n
 }
 
-// removeAttr returns attrs without the attribute key.
+// removeAttr returns attrs without the attribute key of no namespace. It
+// filters attrs in place.
 func removeAttr(attrs []dom.Attribute, key string) []dom.Attribute {
 	out := attrs[:0]
 	for _, a := range attrs {

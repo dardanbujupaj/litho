@@ -77,7 +77,12 @@
 //     a element inside a text element links its own characters; those of
 //     markers, patterns and masks link nothing. A link under a clip path
 //     or a mask keeps its whole box.
-//   - Transforms: the transform attribute grammar (7.6).
+//   - Transforms: the transform attribute grammar (7.6), and the
+//     transform, translate, rotate, scale, transform-origin and
+//     transform-box properties (CSS Transforms 1 and 2) on every element
+//     drawn, clip paths, gradients and patterns included. A 3D transform is
+//     projected; a plane it tilts under a perspective is drawn by the closest
+//     2D transform, with a warning.
 //   - Text: text and tspan with x, y, dx, dy lists, text-anchor and the
 //     font properties, shaped with the text package (10); a stroke unlike
 //     the fill strokes the glyphs' outlines. textPath sets its glyphs
@@ -85,13 +90,21 @@
 //     scaled by pathLength, anchored by text-anchor, each glyph's middle
 //     on the path and turned with it, those past its end left out (SVG
 //     2, 11.8); a textPath naming anything else draws nothing.
-//   - Styling: presentation attributes (6.4), the style attribute and
-//     style elements, matched by the css package's selector engine, with
-//     specificity, !important and inheritance (6); units px, pt, pc, mm,
-//     cm, in, Q, em, ex, rem and percentages (7.10). The geometry
-//     properties cx, cy, r, rx, ry, x, y, width, height and d are read
-//     from the style sheets over their attributes (SVG 2, 6.7), calc()
-//     aside.
+//   - Styling: presentation attributes (SVG 2, 6.6), the style attribute and
+//     style elements, through the cascade of package css, that of HTML
+//     elements ([css.SVGStyles]): its selectors, @media, @supports, @layer,
+//     nesting, custom properties with var(), CSS-wide keywords and
+//     inheritance, its lengths and math functions. An inline drawing
+//     ([Options.Page]) takes the style sheets of its document, and inherits
+//     from the elements around it; a standalone one takes its own style
+//     elements alone, on a screen of its natural size. The geometry
+//     properties cx, cy, r, rx, ry, x, y, width, height and d apply over the
+//     attributes of the same name (SVG 2, 6.7).
+//   - References: an inline drawing reaches the elements of the other
+//     drawings of its document. What a use element draws matches the rules
+//     where it is declared and inherits from the use element (SVG 2, 5.6). A
+//     gradient, a pattern, a clip path, a mask and a marker of a drawing that
+//     display: none hides give nothing, as in Chromium.
 //
 // # Not supported
 //
@@ -103,10 +116,14 @@
 // read as transparent black. A mask that names no mask element is not applied.
 // A gradient spreadMethod of reflect or repeat is drawn as pad, and a
 // gradient text fill in the gradient's middle colour, each with a
-// warning. textLength, rotate, the method, spacing, side and path of
-// textPath, animation, scripting and external style sheets are not
-// supported, nor foreignObject when the caller gives no
-// [Options.Foreign]. Elements written with a namespace prefix are SVG
+// warning, as a text with a textLength or a rotate is drawn without it. The
+// method, spacing, side and path of textPath, animation, scripting and
+// external style sheets are not supported, nor are the font shorthand, a
+// clip-path of a basic shape, letter-spacing, word-spacing, text-decoration,
+// writing-mode and the baseline properties, each with a warning. A width or
+// height media feature of a standalone drawing sees its natural size, whatever
+// size it is drawn at. Neither is foreignObject supported when the caller gives
+// no [Options.Foreign]. Elements written with a namespace prefix are SVG
 // elements only when the prefix is bound to the SVG namespace. Of a
 // standalone document's DTD, only the entities of its internal subset
 // are read ([Parse]): external entities are never fetched, and the

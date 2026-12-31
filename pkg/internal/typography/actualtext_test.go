@@ -84,8 +84,8 @@ func TestReconstructText_MarkBeforeItsBaseInActualText(t *testing.T) {
 		el("أ", 391.25, 367.05, 6.09, 3),
 	}
 	reorderActualText(elems[1:3], "رً")
-	f := runFont{size: 22, name: "F1"}
-	fonts := []runFont{f, f, f, f, f, f, f}
+	f := &runFont{size: 22, name: "F1"}
+	fonts := []*runFont{f, f, f, f, f, f, f}
 	for i := 1; i < len(fonts); i++ {
 		fonts[i].marked = min(i, 2)
 	}

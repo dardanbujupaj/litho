@@ -67,7 +67,7 @@ func TestUnits_LeavesOutWhatDrawsNothing(t *testing.T) {
 				if visited[[2]int{r, c}] || g.rowHidden(r) || g.colHidden(c) {
 					continue
 				}
-				if tl, covered := g.covered[[2]int{r, c}]; covered {
+				if tl, covered := g.covers.covering(r, c); covered {
 					inside := tl[0] >= rg.rows.first && tl[1] >= rg.cols.first
 					if !visited[tl] && !(inside && (g.rowHidden(tl[0]) || g.colHidden(tl[1]))) {
 						t.Fatalf("the merge at %v is left out", tl)

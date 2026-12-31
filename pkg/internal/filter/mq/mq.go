@@ -94,6 +94,8 @@ type Decoder struct {
 	c  uint32
 	a  uint32
 	ct int
+	// fed counts the bytes of 1-bits read past the end of the data.
+	fed int
 }
 
 // NewDecoder starts decoding data, following INITDEC in ITU-T T.88, Figure
@@ -141,6 +143,15 @@ func (d *Decoder) Decode(cx *Context) int {
 	d.renormalize()
 	return bit
 }
+
+// trailing is how many bytes past the end of its data a decoder may read for the
+// decisions the data codes: the C register an encoder flushes holds four bytes,
+// and an encoder drops trailing bytes that read back as 1-bits (E.2.9).
+const trailing = 8
+
+// Exhausted reports whether the decisions run on past the data: a segment cut
+// short, or one that declares more than its data codes.
+func (d *Decoder) Exhausted() bool { return d.fed > trailing }
 
 // mpsExchange is MPS_EXCHANGE, ITU-T T.88 Figure E.16. When A < Qe the MPS
 // sub-interval fell below the LPS one, and the MPS path decodes an LPS.
@@ -201,6 +212,7 @@ func (d *Decoder) byteIn() {
 		if d.byteAt(d.bp+1) > 0x8F {
 			d.c += 0xFF00
 			d.ct = 8
+			d.fed++
 			return
 		}
 		d.bp++

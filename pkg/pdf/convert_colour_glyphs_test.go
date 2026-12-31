@@ -19,7 +19,7 @@ import (
 // colourGlyphsWant pins the SHA-256 of the conversion
 // [TestConvert_SameBytesWithColourGlyphs] writes, as
 // [TestConvert_SameBytesOnEveryMachine] pins its cases.
-const colourGlyphsWant = "ddaa9bb1e52f99c7614152f5b4ced09561ef20671fa15ff57f640bd5c79bef0a"
+const colourGlyphsWant = "bafcdb5a53b33877dc208ddfa42110a22d52abedb619dcbe635546456f0c43af"
 
 // colourGlyphFonts writes into a new directory the sans face of
 // testdata/fonts and two colour faces built for the test: "Pin Emoji", a

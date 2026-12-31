@@ -8,14 +8,18 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/docx"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/text"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/typography/fontbuild"
 )
 
@@ -122,5 +126,49 @@ func TestConvert_HeaderLinks(t *testing.T) {
 		if len(pg.Links) != 1 || !strings.HasPrefix(pg.Links[0].URI, "http://a.example") {
 			t.Errorf("page %d: links %+v, want the header's", i+1, pg.Links)
 		}
+	}
+}
+
+// TestConvert_BitmapWithoutPixels warns of a bitmap that ends in its
+// header, as of any other picture that does not decode.
+func TestConvert_BitmapWithoutPixels(t *testing.T) {
+	d, err := docx.ConvertRTF(t.Context(), strings.NewReader(`{\rtf1 a{\pict\dibitmap0\picw10\pich10\picwgoal150\pichgoal150 28000000}b}`), testFonts(t), office.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Warnings) != 1 || !strings.Contains(d.Warnings[0].Message, "picture") {
+		t.Errorf("warnings %+v, want one of the picture left out", d.Warnings)
+	}
+}
+
+// TestConvert_DateWords prints the date words as the specification shows them
+// (RTF 1.9.1, Special Characters): short, long and abbreviated.
+func TestConvert_DateWords(t *testing.T) {
+	opts := office.Options{PrintDate: time.Date(2015, 7, 22, 13, 5, 0, 0, time.UTC)}
+	doc, err := docx.ConvertRTF(t.Context(), strings.NewReader(`{\rtf1{\fonttbl{\f0 Test Sans;}}\chdate\par\chdpl\par\chdpa\par}`), testFonts(t), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	last := math.Inf(-1)
+	var walk func([]typeset.Fragment)
+	walk = func(frags []typeset.Fragment) {
+		for _, f := range frags {
+			switch v := f.(type) {
+			case *typeset.Text:
+				if v.Origin.Y > last {
+					got, last = append(got, ""), v.Origin.Y
+				}
+				for i := range v.Glyphs {
+					got[len(got)-1] += v.GlyphText(i)
+				}
+			case *typeset.Group:
+				walk(v.Content)
+			}
+		}
+	}
+	walk(doc.Pages[0].Content)
+	if want := []string{"7/22/2015", "Wednesday, July 22, 2015", "Wed, Jul 22, 2015"}; !slices.Equal(got, want) {
+		t.Errorf("the date words print %q, want %q", got, want)
 	}
 }

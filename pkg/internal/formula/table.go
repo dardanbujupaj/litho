@@ -15,11 +15,15 @@ const (
 	maxRowSpan = 65534
 )
 
-// tableSlotCost is what one slot of a table, a row times a column its spans
-// reach, costs the conversion's memory budget while the table is laid out: the
-// mark that it is taken, and the time to set it, a span being up to 1,000
-// columns and 65,534 rows.
-const tableSlotCost = 8
+// tableColumnCost is what one column of a table costs the conversion's memory
+// budget while the table is laid out, a cell spanning up to 1,000 of them: the
+// rows it is taken for ([columns]), its width and its offset.
+const tableColumnCost = 24
+
+// tableSpanCost is what each row a cell spans costs the budget while the table
+// is laid out: the time to share its height among them, a cell spanning up to
+// 65,534 rows.
+const tableSpanCost = 8
 
 // tableCell is one cell of an mtable laid out.
 type tableCell struct {
@@ -42,42 +46,28 @@ type tableCell struct {
 // border-spacing being 0 in MathML (the user agent stylesheet sets none).
 func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 	var cells []tableCell
-	occupied := [][]bool{}
-	rows := 0
-	slot := func(r, c int) bool {
-		return r < len(occupied) && c < len(occupied[r]) && occupied[r][c]
-	}
+	var taken columns
+	rows, cols := 0, 0
 	var held int64
 	defer func() { l.mem.Release(held) }()
-	// take marks the slots of row r from column c to end, false once the
-	// budget refuses them.
-	take := func(r, c, end int) bool {
-		for len(occupied) <= r {
-			occupied = append(occupied, nil)
+	charge := func(n int64) bool {
+		if err := l.mem.Charge(n, "a formula's table"); err != nil {
+			l.fail(err)
+			return false
 		}
-		if n := int64(end-len(occupied[r])) * tableSlotCost; n > 0 {
-			if err := l.mem.Charge(n, "a formula's table"); err != nil {
-				l.fail(err)
-				return false
-			}
-			held += n
-			occupied[r] = append(occupied[r], make([]bool, end-len(occupied[r]))...)
-		}
-		for ; c < end; c++ {
-			occupied[r][c] = true
-		}
+		held += n
 		return true
 	}
-	kids, index := inFlow(e)
+	kids := inFlow(e)
 	for ri, r := range kids {
 		if !l.admit(depth + 1) {
 			break
 		}
-		rst := l.childStyle(r, e, index[ri], st)
-		rowKids, rowIndex := []*Element{r}, []int{index[ri]}
+		rst := l.childStyle(r, e, ri, st)
+		rowKids, first := []*Element{r}, ri
 		parent, pst := e, st
 		if r.Name == "mtr" {
-			rowKids, rowIndex = inFlow(r)
+			rowKids, first = inFlow(r), 0
 			parent, pst = r, rst
 		}
 		col := 0
@@ -85,10 +75,8 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 			if !l.admit(depth + 2) {
 				break
 			}
-			for slot(ri, col) {
-				col++
-			}
-			cst := l.childStyle(ce, parent, rowIndex[ci], pst)
+			col = taken.free(int32(ri), col) //nolint:gosec // fits int32: the elements in memory are far fewer
+			cst := l.childStyle(ce, parent, first+ci, pst)
 			cell := tableCell{st: cst, row: ri, col: col, rowSpan: 1, colSpan: 1, mtd: ce.Name == "mtd"}
 			if cell.mtd {
 				cell.colSpan = spanAttr(ce, "columnspan", 1, maxColSpan)
@@ -103,23 +91,29 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 				cell.rowSpan = len(kids) - ri
 			}
 			cell.rowSpan = max(1, min(cell.rowSpan, len(kids)-ri))
-			for dr := range cell.rowSpan {
-				if !take(ri+dr, col, col+cell.colSpan) {
+			end := col + cell.colSpan
+			if room := taken.grown(end); room > taken.room() {
+				if !charge(int64(room-taken.room()) * tableColumnCost) {
 					return &box{}
 				}
+				taken.grow(room)
 			}
-			col += cell.colSpan
+			if cell.rowSpan > 1 && !charge(int64(cell.rowSpan)*tableSpanCost) {
+				return &box{}
+			}
+			taken.take(col, end, int32(ri+cell.rowSpan)) //nolint:gosec // fits int32: at most the rows of the table
+			col, cols = end, max(cols, end)
 			cells = append(cells, cell)
 		}
 		rows = ri + 1
 	}
+	// A layout cut short has not made every row a span reaches.
+	if l.err != nil {
+		return &box{}
+	}
 	b := &box{}
 	if len(cells) == 0 {
 		return b
-	}
-	cols := 0
-	for _, c := range cells {
-		cols = max(cols, c.col+c.colSpan)
 	}
 	widths := make([]float64, cols)
 	asc := make([]float64, rows)
@@ -144,7 +138,10 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 			desc[c.row] = max(desc[c.row], d)
 		}
 	}
-	for _, c := range cells {
+	for i, c := range cells {
+		if i%256 == 0 && l.stopped() {
+			return &box{}
+		}
 		w, a, d := outer(c)
 		if c.colSpan > 1 {
 			have := 0.0
@@ -215,8 +212,8 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 }
 
 // spanAttr reads the span attribute name of e as the HTML Standard reads
-// colspan and rowspan: a non-negative integer, def when absent or not
-// one, at most limit.
+// colspan and rowspan: a non-negative integer at most limit, def for 0,
+// 1 when absent or not one.
 func spanAttr(e *Element, name string, def, limit int) int {
 	v, ok := e.Attr(name)
 	if !ok {

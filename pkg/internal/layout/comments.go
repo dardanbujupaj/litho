@@ -49,7 +49,7 @@ func (p *painter) commentLines(l *lineBox) {
 		// box.
 		for j := len(p.links) - 1; j >= 0; j-- {
 			if p.links[j].lk == order[i] {
-				p.links[j].rect = union(p.links[j].rect, r)
+				p.links[j].rect = p.links[j].rect.Union(r)
 				break
 			}
 		}

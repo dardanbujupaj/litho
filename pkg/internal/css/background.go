@@ -63,7 +63,7 @@ type bgImages []imageSpec
 // parseBgImage parses background-image (CSS Backgrounds 3, 2.2): a list
 // of <bg-image>, each layer valid or the declaration is.
 func parseBgImage(v []token, c *declCtx) (any, bool) {
-	l, ok := bgList(v, func(p []token) (imageSpec, bool) {
+	l, ok := layerList(v, func(p []token) (imageSpec, bool) {
 		t, ok := single(p)
 		if !ok {
 			return imageSpec{}, false
@@ -139,7 +139,7 @@ func repeatValue(v []token) ([2]Repeat, int) {
 
 // parseBgRepeat parses background-repeat, a <repeat-style> a layer.
 func parseBgRepeat(v []token, _ *declCtx) (any, bool) {
-	return bgList(v, func(p []token) ([2]Repeat, bool) {
+	return layerList(v, func(p []token) ([2]Repeat, bool) {
 		r, n := repeatValue(p)
 		return r, n > 0 && n == len(p)
 	})
@@ -286,7 +286,7 @@ func bgPositionShorthand() shorthandDef {
 	return shorthandDef{
 		longhands: []propID{pBgPosition, pBgPositionY},
 		expand: func(v []token, _ *declCtx) ([]entry, bool) {
-			l, ok := bgList(v, parseBgPos)
+			l, ok := layerList(v, parseBgPos)
 			if !ok {
 				return nil, false
 			}
@@ -339,7 +339,7 @@ func bgPositionAxis(axis int) propDef {
 		}
 		return off, true
 	}
-	return bgListProp(name, func(v []token, _ *declCtx) (any, bool) { return bgList(v, item) },
+	return bgListProp(name, func(v []token, _ *declCtx) (any, bool) { return layerList(v, item) },
 		func(s *Style) *Dimension { return &s.BackgroundPosition[axis] }, list,
 		func(s *styler, l length) Dimension { return l.dim(s.lc, false) })
 }
@@ -380,7 +380,7 @@ func sizeValue(v []token) (bgSizeSpec, bool) {
 }
 
 // parseBgSize parses background-size, a <bg-size> a layer.
-func parseBgSize(v []token, _ *declCtx) (any, bool) { return bgList(v, sizeValue) }
+func parseBgSize(v []token, _ *declCtx) (any, bool) { return layerList(v, sizeValue) }
 
 // expandBackground expands the background shorthand (CSS Backgrounds 3,
 // 3.10): per layer, an image, a position with an optional size after a

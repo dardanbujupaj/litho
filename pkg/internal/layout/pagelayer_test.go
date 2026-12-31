@@ -20,7 +20,7 @@ func TestPageBackground_VectorPicture(t *testing.T) {
 	pb := PageBox{Width: px(8), Height: px(6), Margin: [4]float64{px(2), px(2), px(2), px(2)}, Background: bgSt, BackgroundInset: &inset}
 	pic := &Picture{Width: 1, Height: 1, NoNaturalWidth: true, NoNaturalHeight: true, NoRatio: true,
 		Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
-			return []typeset.Fragment{&typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}}
+			return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}}
 		}}
 	res, err := Layout(context.Background(), doc(el(sty(height(1)))), ahem(t), Options{Page: pb, Image: func(context.Context, string) (*Picture, error) {
 		return pic, nil

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/fieldname"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -58,6 +59,27 @@ func TestUncheckedLedger_NamesWhatALimitStopped(t *testing.T) {
 		deep = append(deep, fmt.Sprintf("<< /Type /Pages /Kids [%d 0 R] /Count 1 >>", 3+i))
 	}
 	deep = append(deep, fmt.Sprintf("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 200 100] >>", 1+depth))
+	fields := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [4 0 R] >>",
+		"<< /Type /Annot /Subtype /Widget /F 4 /Rect [0 0 9 9] /Parent 6 0 R /AP << /N << /On 5 0 R >> >> >>",
+		"<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length 0 >>\nstream\n\nendstream",
+	}
+	for i := range fieldname.MaxTreeDepth + 1 {
+		fields = append(fields, fmt.Sprintf("<< /T (a) /Parent %d 0 R >>", 7+i))
+	}
+	fields = append(fields, "<< /T (a) /FT /Btn >>")
+	space := "/DeviceGray"
+	for range maxColorSpaceNesting + 2 {
+		space = "[/Indexed " + space + " 0 <00>]"
+	}
+	spaces := cyclePDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /ColorSpace << /C "+space+" >> >> /Contents 4 0 R >>",
+		"<< /Length 24 >>\nstream\n/C cs 0 sc 0 0 5 5 re f\n\nendstream",
+	)
 	for _, tc := range []struct {
 		name  string
 		data  []byte
@@ -66,6 +88,8 @@ func TestUncheckedLedger_NamesWhatALimitStopped(t *testing.T) {
 	}{
 		{"a form past MaxFormDepth", nested, models.Limits{MaxFormDepth: 1}, "forms nested deeper than MaxFormDepth (1) not checked"},
 		{"a page past the page tree depth", cyclePDF(deep...), models.Limits{}, "pages deeper than 256 levels in the page tree not checked"},
+		{"a widget past the form's depth", cyclePDF(fields...), models.Limits{}, "appearances of widgets more than 64 fields deep not checked"},
+		{"a color space past the nesting read", spaces, models.Limits{}, "color spaces nested more than 8 levels deep not checked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

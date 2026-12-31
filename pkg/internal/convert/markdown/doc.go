@@ -5,26 +5,30 @@
 //
 // # Rendering
 //
-// The Markdown is rendered by github.com/gomarkdown/markdown at its
-// defaults, markdown.ToHTML(src, nil, nil). The parser's common extensions
-// are on: tables, fenced code blocks, autolinks, strikethrough (~~text~~),
-// definition lists, heading identifiers written {#id} after a heading,
-// backslash line breaks, math between dollar signs (printed as its TeX
-// source: no MathJax runs), no emphasis inside a word, and a space
-// required after a heading's #. The renderer's common flags turn on smart
+// The Markdown is rendered by github.com/gomarkdown/markdown. The parser's
+// common extensions are on: tables, fenced code blocks, autolinks,
+// strikethrough (~~text~~), definition lists, heading identifiers written
+// {#id} after a heading, backslash line breaks, no emphasis inside a word,
+// and a space required after a heading's #. An ordered list counts from the
+// number its first item has, but from 1 when that is 0, which the parser does
+// not tell from no number. A block of math between $$ prints its TeX source
+// between \[ and \], since no MathJax runs; a single dollar sign is a dollar
+// sign, so "$5 and $6" prints as written. The renderer's common flags, those
+// of markdown.ToHTML without a renderer, turn on smart
 // punctuation: curly quotes, -- as an en dash and --- as an em dash, 1/2
 // as a fraction. Footnotes, task lists (the parser has none: "- [ ] x"
 // prints its brackets), automatic heading identifiers, block attributes,
 // superscripts and subscripts are off. The tables are GitHub's: a header
 // row, a delimiter row whose colons align the columns (align="left",
 // "center" or "right" on every cell, a presentational hint of the HTML
-// table layout), body rows padded or cut to the header's cells, "\|" for
-// a pipe inside a cell; a header cell is a th, so the table is tagged
-// Table, TR, TH and TD.
+// table layout), body rows padded or cut to the header's cells, the rows cut
+// counted in a warning, "\|" for a pipe inside a cell; a header cell is a th,
+// so the table is tagged Table, TR, TH and TD.
 //
-// This is the call Gotenberg's Chromium Markdown route makes, on its
-// files, before it sanitises the HTML (see Raw HTML below): the same
-// Markdown is the same HTML tree.
+// Gotenberg's Chromium Markdown route renders its files by the same library
+// before it sanitises the HTML (see Raw HTML below): the same Markdown is the
+// same HTML tree but for a formula between two dollar signs, which that route
+// marks for the page's MathJax and this package leaves as written.
 //
 // # Template
 //

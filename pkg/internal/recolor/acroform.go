@@ -2,6 +2,7 @@ package recolor
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -12,15 +13,8 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
-
-// maxFieldKidsDepth bounds the descent down a form field's /Kids. Anti-DoS
-// guard, not spec-mandated: ISO 32000-1, 12.7.3.1 describes a field hierarchy
-// a few levels deep, so 100 sits far above any real form, and the walk marks
-// the nodes and arrays it descends through ([document.VisitedBefore]), so a
-// /Kids naming an ancestor ends there. It matches the /Kids descent bound of
-// package compliance (maxFieldTreeDepth in compliance/forms.go).
-const maxFieldKidsDepth = 100
 
 // rewriteAcroForm converts the text colour of the document's interactive form:
 // the form's /DA and that of each field of its /Fields tree (ISO 32000-1,
@@ -68,7 +62,7 @@ func (s *session) rewriteAcroForm(ctx context.Context) error {
 		if changed {
 			set("DA", v)
 		}
-		fields, changed, err := s.rewriteFields(ctx, dict["Fields"], 0)
+		fields, changed, err := s.rewriteFields(ctx, dict["Fields"])
 		if err != nil {
 			return nil, false, err
 		}
@@ -88,75 +82,90 @@ func (s *session) rewriteAcroForm(ctx context.Context) error {
 	return nil
 }
 
-// rewriteFields converts the /DA of each field of kids, a /Fields or /Kids
-// array depth levels down the field tree, and of the fields below them. It
-// returns the array rewritten, and true, when kids is direct and a field
-// written in it changed; an array of its own, or a field of its own, is
-// rewritten in place.
-func (s *session) rewriteFields(ctx context.Context, kids ast.PdfObject, depth int) (ast.PdfObject, bool, error) {
-	if kids == nil || depth > maxFieldKidsDepth || document.VisitedBefore(kids, s.seen) {
-		return nil, false, nil
-	}
-	resolved, err := s.resolve(ctx, kids)
-	if err != nil {
-		return nil, false, nil //nolint:nilerr // an unreadable /Kids holds no field to convert.
-	}
-	list, _ := resolved.(ast.PdfArray)
+// rewriteFields converts the /DA of each field of fields, the form's /Fields
+// array, and of the fields below them. It returns the array rewritten, and
+// true, when fields is direct and a field written in it changed; an array of
+// its own, or a field of its own, is rewritten in place. Each is read once
+// ([document.VisitedBefore]), so a /Kids naming an ancestor ends there.
+func (s *session) rewriteFields(ctx context.Context, fields ast.PdfObject) (ast.PdfObject, bool, error) {
 	var rewritten ast.PdfArray
-	for i, kid := range list {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
+	var failed error
+	treewalk.Walk(ctx, func(w *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		if document.VisitedBefore(obj, s.seen) {
+			return true
 		}
-		if document.VisitedBefore(kid, s.seen) {
-			continue
-		}
-		r, err := s.resolve(ctx, kid)
+		resolved, err := s.resolve(ctx, obj)
 		if err != nil {
-			continue
+			return true // An unreadable /Kids, or kid, holds no field to convert.
 		}
-		field, _ := r.(ast.PdfDict)
-		if field == nil {
-			continue
-		}
-		var out ast.PdfDict
-		v, changed, err := s.defaultAppearance(ctx, field["DA"])
+		out, changed, err := s.fieldNode(ctx, w, resolved)
 		if err != nil {
-			return nil, false, err
+			failed = err
+			return false
 		}
-		if changed {
-			out = maps.Clone(field)
-			out["DA"] = v
+		if !changed {
+			return true
 		}
-		sub, changed, err := s.rewriteFields(ctx, field["Kids"], depth+1)
-		if err != nil {
-			return nil, false, err
+		if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
+			s.replace(ref.ObjectNum, resolved, out)
+			return true
 		}
-		if changed {
-			if out == nil {
-				out = maps.Clone(field)
-			}
-			out["Kids"] = sub
-		}
-		if out == nil {
-			continue
-		}
-		if ref, isRef := kid.(ast.PdfIndirectRef); isRef {
-			s.replace(ref.ObjectNum, field, out)
-			continue
-		}
-		if rewritten == nil {
-			rewritten = slices.Clone(list)
-		}
-		rewritten[i] = out
-	}
-	if rewritten == nil {
-		return nil, false, nil
-	}
-	if ref, isRef := kids.(ast.PdfIndirectRef); isRef {
-		s.replace(ref.ObjectNum, list, rewritten)
-		return nil, false, nil
+		rewritten, _ = out.(ast.PdfArray)
+		return true
+	}, fields)
+	if err := cmp.Or(failed, ctx.Err()); err != nil || rewritten == nil {
+		return nil, false, err
 	}
 	return rewritten, true, nil
+}
+
+// fieldNode returns obj, a field or a /Fields or /Kids array, with the /DA of
+// each field written directly in it converted, and whether it changed. It
+// pushes the objects obj names, which are rewritten in place.
+func (s *session) fieldNode(ctx context.Context, w *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) (ast.PdfObject, bool, error) {
+	switch v := obj.(type) {
+	case ast.PdfIndirectRef:
+		w.Push(v)
+	case ast.PdfArray:
+		var out ast.PdfArray
+		for i, kid := range v {
+			sub, changed, err := s.fieldNode(ctx, w, kid)
+			if err != nil {
+				return nil, false, err
+			}
+			if changed {
+				if out == nil {
+					out = slices.Clone(v)
+				}
+				out[i] = sub
+			}
+		}
+		return out, out != nil, nil
+	case ast.PdfDict:
+		var out ast.PdfDict
+		set := func(key ast.PdfName, value ast.PdfObject) {
+			if out == nil {
+				out = maps.Clone(v)
+			}
+			out[key] = value
+		}
+		da, changed, err := s.defaultAppearance(ctx, v["DA"])
+		if err != nil {
+			return nil, false, err
+		}
+		if changed {
+			set("DA", da)
+		}
+		kids, changed, err := s.fieldNode(ctx, w, v["Kids"])
+		if err != nil {
+			return nil, false, err
+		}
+		if changed {
+			set("Kids", kids)
+		}
+		return out, out != nil, nil
+	}
+	return nil, false, nil
 }
 
 // defaultAppearance returns the default appearance string obj, a /DA (ISO

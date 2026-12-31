@@ -181,18 +181,19 @@ func TestWTPDFDeclarations_OnlyDeclarationFieldsCount(t *testing.T) {
 	}
 }
 
-func TestWTPDFDeclarations_BoundedByCap(t *testing.T) {
+// TestWTPDFDeclarations_ReadsAll pins that a declaration counts wherever it
+// stands among the others: one left unread is a conformance claim missed.
+func TestWTPDFDeclarations_ReadsAll(t *testing.T) {
 	t.Parallel()
-	// Anti-DoS guard: a crafted packet repeating the declaration must not be
-	// read without bound.
+	const n = 200
 	var b strings.Builder
 	b.WriteString(`<pdfd:declarations><rdf:Bag>`)
-	for range maxWTPDFDeclarations * 3 {
+	for range n {
 		b.WriteString(wtpdfDeclarationItem(wtpdfReuseURI))
 	}
 	b.WriteString(`</rdf:Bag></pdfd:declarations>`)
-	if got := wtpdfDeclarations(wtpdfPacket(b.String())); len(got) != maxWTPDFDeclarations {
-		t.Errorf("read %d declarations, want the cap %d", len(got), maxWTPDFDeclarations)
+	if got := wtpdfDeclarations(wtpdfPacket(b.String())); len(got) != n {
+		t.Errorf("read %d declarations, want %d", len(got), n)
 	}
 }
 

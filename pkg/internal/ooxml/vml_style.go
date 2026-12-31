@@ -254,7 +254,7 @@ func (in VMLInherit) attr(name string) string {
 	return attrOr(in.holder(name), name)
 }
 
-// child returns the VML child local of the shape, else of its type.
+// Child returns the VML child local of the shape, else of its type.
 func (in VMLInherit) Child(local string) *Element {
 	if c := in.Shape.Child(NSV, local); c != nil {
 		return c
@@ -265,16 +265,19 @@ func (in VMLInherit) Child(local string) *Element {
 // vmlGradient returns the gradient of a v:fill of type gradient, linear, or
 // gradientRadial, along rectangles from the point focusposition gives, the
 // top left corner by default (Part 4, 14.1.2.5 type, color2, colors, angle,
-// focus, focusposition; 19.2.2.12 opacity2), whose first colour
-// is c: from color2 to c along the direction angle plus 90 degrees,
-// clockwise from the positive x axis; white for a missing color2. A focus
-// f between 0 and 100% puts color2 at f along that direction and c at
-// the ends on either side of it, so that 100% reverses the gradient and
-// 50% reflects it; a negative focus is read as none. A gradient along
-// rectangles reads so from its point, 0, to the edges, 1. A colors list
-// replaces both ends: each of its stops at its position from c's end, 0,
-// to color2's, 1. The opacity runs from c's to o:opacity2, opaque when
-// absent. nil for another type.
+// focus, focusposition; 19.2.2.12 opacity2), whose first colour is c.
+//
+// A linear gradient runs from the top of the shape to its bottom, turned
+// counter-clockwise by the angle and scaled to the shape's box ([shape.Paint]
+// Scaled). A focus f between 0 and 100% puts color2, white when missing, at f
+// along that direction and c at the ends on either side of it; a negative
+// angle trades their places. A negative focus is read as none. A gradient
+// along rectangles reads its focus so from its point, 0, to the edges, 1,
+// whatever its angle.
+//
+// A colors list replaces both ends: its stops run from c's place, 0, to
+// color2's, 1. The opacity runs from c's to o:opacity2, opaque when absent.
+// nil for another type.
 //
 // # Corpus evidence
 //
@@ -300,16 +303,28 @@ func (in VMLInherit) Child(local string) *Element {
 //     its top left corner. Under an opacity of 0 alone the corner shows the
 //     page and the edges are opaque; an o:opacity2 of 50463f shows the page
 //     through the edges.
+//   - litho/docx shapes-vml: Word fills an ellipse of 90 by 50 points,
+//     angle -45 and focus 100%, from the fill colour at its bottom left
+//     to color2 at its top right, along an axis 60.9 degrees off the
+//     horizontal: a colour runs along the other diagonal of its box.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/CD_DVDFaceLabel_TP10169558.dotx:
+//     Word fills the circles of angle -135 and focus 50% with the fill
+//     colour from the bottom left to the top right, and color2 at the top
+//     left and bottom right.
+//   - libreoffice/docx ooxmlexport/fdo65295.docx: Word writes its gradients
+//     from red to blue in DrawingML and in VML of fillcolor red, color2
+//     blue and focus 100%: the direction 45 degrees clockwise from the
+//     right is angle 45, 315 is 135, 225 is 225 and 135 is 315.
+//   - libreoffice/docx ooxmlexport/fdo73247.docx: Word writes a gradient of
+//     three stops from top to bottom, #936545 first, as a colors list
+//     from 0 #936545 with no angle and a focus of 100%.
 func vmlGradient(fill *Element, c css.Color) *Gradient {
 	kind := attrOr(fill, "type")
 	if kind != "gradient" && kind != "gradientRadial" {
 		return nil
 	}
-	angle, _ := Measure(strings.TrimSuffix(attrOr(fill, "angle"), "fd"), 1)
-	if strings.HasSuffix(attrOr(fill, "angle"), "fd") {
-		angle /= 65536
-	}
-	g := &Gradient{Angle: angle + 90}
+	angle := vmlAngle(attrOr(fill, "angle"))
+	g := &Gradient{Angle: 90 - angle, Scaled: true}
 	if kind == "gradientRadial" {
 		x, y, _ := strings.Cut(attrOr(fill, "focusposition"), ",")
 		fx, _ := VMLFraction(x)
@@ -322,34 +337,60 @@ func vmlGradient(fill *Element, c css.Color) *Gradient {
 			alpha2 = v
 		}
 	}
-	tc := func(c css.Color) typeset.Color { return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A} }
-	if g.Stops = vmlStops(attrOr(fill, "colors"), c.A, alpha2); len(g.Stops) >= 2 {
-		return g
+	ramp := vmlStops(attrOr(fill, "colors"), c.A, alpha2)
+	if ramp == nil {
+		c2 := css.Color{R: 1, G: 1, B: 1}
+		if v, ok := VMLColor(attrOr(fill, "color2")); ok {
+			c2 = v
+		}
+		c2.A = alpha2
+		ramp = []typeset.ColorStop{{Offset: 0, Color: typeset.Color(c)}, {Offset: 1, Color: typeset.Color(c2)}}
 	}
-	c2 := css.Color{R: 1, G: 1, B: 1}
-	if v, ok := VMLColor(attrOr(fill, "color2")); ok {
-		c2 = v
+	if angle < 0 && !g.Rect {
+		ramp = reversed(ramp)
 	}
-	c2.A = alpha2
 	// VMLFraction reads a negative focus as 0.
 	f, _ := VMLFraction(attrOr(fill, "focus"))
-	stops := []typeset.ColorStop{{Offset: f, Color: tc(c2)}}
-	if f > 0 {
-		stops = append([]typeset.ColorStop{{Offset: 0, Color: tc(c)}}, stops...)
-	}
-	if f < 1 {
-		stops = append(stops, typeset.ColorStop{Offset: 1, Color: tc(c)})
-	}
-	g.Stops = stops
+	g.Stops, g.Sampled = shadingStops(focused(ramp, f))
 	return g
+}
+
+// reversed returns the stops of a gradient read from its end.
+func reversed(ramp []typeset.ColorStop) []typeset.ColorStop {
+	out := make([]typeset.ColorStop, len(ramp))
+	for i, st := range ramp {
+		out[len(ramp)-1-i] = typeset.ColorStop{Offset: 1 - st.Offset, Color: st.Color}
+	}
+	return out
+}
+
+// focused returns ramp, whose stops are in order, run from the start of a
+// gradient to its focus f, a fraction of its length, and back to its end.
+func focused(ramp []typeset.ColorStop, f float64) []typeset.ColorStop {
+	switch {
+	case f <= 0:
+		return reversed(ramp)
+	case f >= 1:
+		return ramp
+	}
+	out := make([]typeset.ColorStop, 0, 2*len(ramp))
+	for _, st := range ramp {
+		out = append(out, typeset.ColorStop{Offset: st.Offset * f, Color: st.Color})
+	}
+	for _, st := range reversed(ramp) {
+		if st.Offset == 0 {
+			continue // Its last stop stands at the focus already.
+		}
+		out = append(out, typeset.ColorStop{Offset: f + float64(st.Offset*(1-f)), Color: st.Color})
+	}
+	return out
 }
 
 // vmlStops reads the colors list of a v:fill (Part 4, 14.1.2.5 colors:
 // stops separated by semicolons, each a position, a fraction or a count
-// of 65536ths, then a colour) as the stops of [vmlGradient]: each at one
-// less its position, in the order of their offsets, in an opacity between
-// alpha at position 0 and alpha2 at 1. An entry that does not read is left
-// out; nil when fewer than two read.
+// of 65536ths, then a colour) as stops at their positions, in order, in an
+// opacity between alpha at position 0 and alpha2 at 1. An entry that does
+// not read is left out; nil when fewer than two read.
 func vmlStops(list string, alpha, alpha2 float64) []typeset.ColorStop {
 	if strings.TrimSpace(list) == "" {
 		return nil
@@ -365,14 +406,11 @@ func vmlStops(list string, alpha, alpha2 float64) []typeset.ColorStop {
 		if !okP || !okC {
 			continue
 		}
-		stops = append(stops, typeset.ColorStop{Offset: 1 - at, Color: typeset.Color{R: c.R, G: c.G, B: c.B, A: alpha + float64(at*(alpha2-alpha))}})
+		stops = append(stops, typeset.ColorStop{Offset: at, Color: typeset.Color{R: c.R, G: c.G, B: c.B, A: alpha + float64(at*(alpha2-alpha))}})
 	}
 	if len(stops) < 2 {
 		return nil
 	}
-	// The list runs from c's end; reversed, stops that share a position
-	// keep their order along the gradient.
-	slices.Reverse(stops)
 	slices.SortStableFunc(stops, func(a, b typeset.ColorStop) int { return cmp.Compare(a.Offset, b.Offset) })
 	return stops
 }

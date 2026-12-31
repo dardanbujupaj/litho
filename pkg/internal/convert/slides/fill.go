@@ -1,11 +1,9 @@
 package slides
 
 import (
-	"fmt"
 	"math"
 	"unsafe"
 
-	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -14,11 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// colorOf returns c as a composition colour.
-func colorOf(c css.Color) typeset.Color {
-	return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
-}
 
 // fill returns what paints the area ops encloses, box being the shape's
 // box the fill is fitted to (ECMA-376 Part 1, 20.1.8: solidFill, gradFill,
@@ -35,39 +28,28 @@ func (b *builder) fill(f *Fill, box typeset.Rect, ops []typeset.PathOp, mode sha
 		if f.Color.A <= 0 {
 			return nil
 		}
-		return shape.Fill(ops, box, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(colorOf(f.Color), mode)})
+		return shape.Fill(ops, box, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(typeset.Color(f.Color), mode)})
 	case FillGradient:
 		if f.Gradient == nil || len(f.Gradient.Stops) < 2 {
 			return nil
 		}
 		g := f.Gradient
-		p := shape.Paint{Kind: shape.PaintGradient, Angle: g.Angle, Radial: g.Radial}
-		// The border is a band of the first stop's colour the stops start
-		// after (ODF 1.3 Part 3, 20.150 draw:border).
-		border := 0.0
-		if g.Border > 0 && g.Border < 1 {
-			border = g.Border
-			p.Stops = append(p.Stops, typeset.ColorStop{Offset: 0, Color: colorOf(g.Stops[0].Color)})
+		p := shape.Paint{
+			Kind: shape.PaintGradient, Angle: g.Angle, Scaled: g.Scaled, Upright: g.Upright, Radial: g.Radial, Circle: g.Circle, Tile: g.Tile,
+			Rect: g.Rect, Off: [2]float64{2*g.CenterX - 1, 2*g.CenterY - 1},
 		}
 		stops := g.Stops
 		if g.Blend != nil {
 			stops = g.Blend
 		}
 		for _, st := range stops {
-			p.Stops = append(p.Stops, typeset.ColorStop{Offset: border + float64(st.Position*(1-border)), Color: colorOf(st.Color)})
+			p.Stops = append(p.Stops, typeset.ColorStop{Offset: st.Position, Color: typeset.Color(st.Color)})
 		}
-		if len(p.Stops) > typeset.MaxShadingStops {
-			b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops))
+		var sampled bool
+		if p.Stops, sampled = typeset.FitStops(p.Stops); sampled {
+			b.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
 		}
-		p.Rect, p.Off = g.Rect, [2]float64{2*g.CenterX - 1, 2*g.CenterY - 1}
-		out := shape.Fill(ops, box, p)
-		switch {
-		case g.Circle:
-			circleRadial(out, box, g.Tile)
-		case g.Radial && !g.Rect:
-			centreRadial(out, box, g.CenterX, g.CenterY)
-		}
-		return out
+		return shape.Fill(ops, box, p)
 	case FillPicture:
 		content := b.pictureFill(f.Picture, f, box)
 		if len(content) == 0 {
@@ -81,53 +63,13 @@ func (b *builder) fill(f *Fill, box typeset.Rect, ops []typeset.PathOp, mode sha
 	return nil
 }
 
-// centreRadial moves the radial shadings of frags, which the engine
-// centres on box, to the centre (cx, cy), fractions of the box, keeping
-// their size, as Impress draws a radial gradient whose centre is off the
-// middle (ODF 1.3 Part 3, 20.150 draw:cx and draw:cy; ECMA-376 Part 1,
-// 20.1.8.31 fillToRect). A zero centre is the middle.
-func centreRadial(frags []typeset.Fragment, box typeset.Rect, cx, cy float64) {
-	if cx == 0 && cy == 0 || math.IsNaN(cx) || math.IsNaN(cy) {
-		return
-	}
-	cx, cy = min(max(cx, -1), 2), min(max(cy, -1), 2)
-	for _, f := range frags {
-		if p, ok := f.(*typeset.Path); ok && p.Fill != nil && p.Fill.Shading != nil && p.Fill.Shading.Kind == typeset.Radial {
-			p.Fill.Shading.Transform.E = box.X + float64(cx*box.Width)
-			p.Fill.Shading.Transform.F = box.Y + float64(cy*box.Height)
-		}
-	}
-}
-
-// circleRadial makes the radial shadings of frags, which the engine draws
-// as the ellipse through box's corners, the circle centred on the tile
-// rectangle through its corners ([Gradient.Circle]), tile being its
-// insets from box's left, top, right and bottom edges as fractions of
-// box's size. A tile of no area leaves the shadings as they are.
-func circleRadial(frags []typeset.Fragment, box typeset.Rect, tile [4]float64) {
-	x0 := box.X + float64(tile[0]*box.Width)
-	y0 := box.Y + float64(tile[1]*box.Height)
-	x1 := box.X + box.Width - float64(tile[2]*box.Width)
-	y1 := box.Y + box.Height - float64(tile[3]*box.Height)
-	w, h := x1-x0, y1-y0
-	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
-		return
-	}
-	r := detmath.Hypot(w, h) / 2
-	for _, f := range frags {
-		if p, ok := f.(*typeset.Path); ok && p.Fill != nil && p.Fill.Shading != nil && p.Fill.Shading.Kind == typeset.Radial {
-			p.Fill.Shading.Transform = typeset.Matrix{A: r, D: r, E: x0 + float64(w/2), F: y0 + float64(h/2)}
-		}
-	}
-}
-
 // pictureFill returns the fragments of the picture pic over box:
 // stretched to it, or, for a tiled fill, a tiling pattern of one cell
 // (ISO 32000-1, 8.7.3.1) the reader repeats over the box: the picture at
 // its natural size times the rule's scales, the first tile aligned in
 // the box and moved by the rule's offsets (ECMA-376 Part 1, 20.1.8.58
-// tile). A fill whose cells over the box pass [shape.MaxTileCells] is
-// stretched, with a warning.
+// tile). A fill whose cells over the box pass [shape.MaxTileCells] repeats a
+// larger tile ([shape.TileSize]), with a warning.
 //
 // # Corpus evidence
 //
@@ -139,10 +81,14 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 		b.warn(warn.PictureMissing, warn.Omitted, "a picture fill has no picture and paints nothing")
 		return nil
 	}
-	if f.Stretched != nil && f.Stretched(box) {
-		b.warn(warn.LimitReached, warn.Approximated, stretchedMessage)
+	if f.Stretched != nil {
+		if stretched, larger := f.Stretched(box); stretched {
+			b.warn(warn.ContentUnsupported, warn.Approximated, stretchedTileMessage)
+		} else if larger {
+			b.warn(warn.LimitReached, warn.Approximated, shape.LargerTiles)
+		}
 	}
-	if !f.Tile || !numeric.Positive(pic.Width) || !numeric.Positive(pic.Height) {
+	if !f.Tile {
 		return b.picture(pic, box)
 	}
 	rule := TileRule{ScaleX: 1, ScaleY: 1}
@@ -150,9 +96,13 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 		rule = *f.TileRule
 	}
 	w, h := float64(pic.Width*rule.ScaleX), float64(pic.Height*rule.ScaleY)
-	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) || math.Ceil(box.Width/w)*math.Ceil(box.Height/h) > shape.MaxTileCells {
-		b.warn(warn.LimitReached, warn.Approximated, stretchedMessage)
+	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
+		b.warn(warn.ContentUnsupported, warn.Approximated, stretchedTileMessage)
 		return b.picture(pic, box)
+	}
+	w, h, grown := shape.TileSize(box, w, h)
+	if grown {
+		b.warn(warn.LimitReached, warn.Approximated, shape.LargerTiles)
 	}
 	content := b.picture(pic, typeset.Rect{Width: w, Height: h})
 	if f := b.tiling(box, rule, w, h, content); f != nil {
@@ -161,8 +111,8 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 	return b.picture(pic, box)
 }
 
-// stretchedMessage warns of a tiled picture fill drawn as one picture.
-const stretchedMessage = "a tiled picture fill needs too many copies and is stretched instead"
+// stretchedTileMessage warns of a tiled picture fill drawn as one picture.
+const stretchedTileMessage = "a tiled picture fill whose tile has no size is stretched instead"
 
 // tiling returns the path filling box with a tiling pattern of one cell
 // of w by h drawn by content, its first tile placed by rule's alignment
@@ -181,13 +131,7 @@ func (b *builder) picture(pic *layout.Picture, r typeset.Rect) []typeset.Fragmen
 	if pic == nil || r.Width <= 0 || r.Height <= 0 {
 		return nil
 	}
-	if pic.Vector != nil {
-		return pic.Vector(b.ctx, r)
-	}
-	if pic.Source == nil {
-		return nil
-	}
-	return []typeset.Fragment{&typeset.Image{Rect: r, Source: pic.Source}}
+	return pic.Paint(b.ctx, r)
 }
 
 // patternFill returns the pattern fill f of the area ops encloses within
@@ -214,11 +158,11 @@ func (b *builder) patternFill(f *Fill, box typeset.Rect, ops []typeset.PathOp) [
 		if f.Color.A > 0 && shape.PatternBlended(f.Pattern, box) {
 			b.warn(warn.LimitReached, warn.Approximated, "the pattern "+quote(f.Pattern)+" takes too many lines and is drawn as a blend of its colors")
 		}
-		return shape.Fill(ops, box, shape.Paint{Kind: shape.PaintPattern, Pattern: f.Pattern, Color: colorOf(f.Color), Background: colorOf(f.Background)})
+		return shape.Fill(ops, box, shape.Paint{Kind: shape.PaintPattern, Pattern: f.Pattern, Color: typeset.Color(f.Color), Background: typeset.Color(f.Background)})
 	}
 	var out []typeset.Fragment
 	if f.Background.A > 0 {
-		out = append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: colorOf(f.Background)}})
+		out = append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: typeset.Color(f.Background)}})
 	}
 	if f.Color.A <= 0 {
 		return out
@@ -230,14 +174,14 @@ func (b *builder) patternFill(f *Fill, box typeset.Rect, ops []typeset.PathOp) [
 	lines := hatchOps(b.mem, h, box)
 	if !ok || lines == nil {
 		b.warn(warn.ContentUnsupported, warn.Approximated, "the pattern "+quote(f.Pattern)+" is drawn as its foreground at half opacity")
-		c := colorOf(f.Color)
+		c := typeset.Color(f.Color)
 		c.A /= 2
 		return append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: c}})
 	}
 	return append(out, &typeset.Group{
 		Transform: typeset.Identity, Opacity: 1,
 		Clip:    &typeset.Path{Ops: ops, Fill: &typeset.Fill{}},
-		Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &typeset.Stroke{Color: colorOf(f.Color), Width: hatchLineWidth}}},
+		Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &typeset.Stroke{Color: typeset.Color(f.Color), Width: hatchLineWidth}}},
 	})
 }
 

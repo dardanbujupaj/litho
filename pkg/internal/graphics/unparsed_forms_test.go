@@ -15,7 +15,7 @@ func TestNoteUnparsedForm(t *testing.T) {
 	t.Run("not recorded without image boxes", func(t *testing.T) {
 		t.Parallel()
 		m := NewMachine([4]float64{0, 0, 612, 792})
-		m.NoteUnparsedForm(9, res, box, nil)
+		m.NoteUnparsedForm(9, res, box, nil, false)
 		if got := m.UnparsedForms(); len(got) != 0 {
 			t.Errorf("UnparsedForms = %v, want none", got)
 		}
@@ -28,7 +28,7 @@ func TestNoteUnparsedForm(t *testing.T) {
 		m.Current().CTM = [6]float64{1, 0, 0, 1, 300, 500}
 		// A quarter turn: the form's x runs up the page.
 		matrix := ast.PdfArray{ast.PdfInt(0), ast.PdfInt(1), ast.PdfInt(-1), ast.PdfInt(0), ast.PdfInt(10), ast.PdfInt(0)}
-		m.NoteUnparsedForm(9, res, box, matrix)
+		m.NoteUnparsedForm(9, res, box, matrix, false)
 		got := m.UnparsedForms()
 		if len(got) != 1 {
 			t.Fatalf("UnparsedForms = %v, want one", got)
@@ -43,7 +43,7 @@ func TestNoteUnparsedForm(t *testing.T) {
 		t.Parallel()
 		m := NewMachine([4]float64{0, 0, 612, 792})
 		m.RecordImageBoxes = true
-		m.NoteUnparsedForm(9, res, ast.PdfArray{ast.PdfInt(0), ast.PdfName("X")}, nil)
+		m.NoteUnparsedForm(9, res, ast.PdfArray{ast.PdfInt(0), ast.PdfName("X")}, nil, false)
 		if got := m.UnparsedForms(); len(got) != 1 || !got[0].Unbounded {
 			t.Errorf("UnparsedForms = %v, want one unbounded form", got)
 		}

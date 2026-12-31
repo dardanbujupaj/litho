@@ -82,7 +82,7 @@ func TestOffice_CroppedPicture(t *testing.T) {
 	crop := &Picture{Width: px(2), Height: px(2), Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 		// The picture's right half fills r: the whole is twice as wide.
 		whole := typeset.Rect{X: r.X - r.Width, Y: r.Y, Width: 2 * r.Width, Height: r.Height}
-		return []typeset.Fragment{&typeset.Group{Opacity: 1, Transform: typeset.Identity, Clip: &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{
+		return []typeset.Fragment{&typeset.Group{Opacity: 1, Transform: typeset.Identity, Clip: &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{
 			&typeset.Image{Rect: whole, Source: src},
 		}}}
 	}}

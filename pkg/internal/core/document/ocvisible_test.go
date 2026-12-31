@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
 // ocVisibleDoc returns a document whose default configuration turns group 5
@@ -99,17 +101,42 @@ func TestOCVisible(t *testing.T) {
 	}
 }
 
-// TestOCVisibleDeepExpression pins that an expression nested past
-// [maxVisibilityExpressionDepth] is read as malformed, not walked.
+// TestOCVisibleDeepExpression pins that an expression is evaluated however deep
+// it nests, that the depth takes no goroutine stack, which ends the process
+// when it runs out, and that an operand written as an object of its own is
+// evaluated once however many name it.
 func TestOCVisibleDeepExpression(t *testing.T) {
-	t.Parallel()
-	doc := ocVisibleDoc(t)
-	var ve ast.PdfObject = ocRef(6)
-	for range maxVisibilityExpressionDepth + 1 {
-		ve = ast.PdfArray{ast.PdfName("Not"), ast.PdfArray{ast.PdfName("Not"), ve}}
-	}
-	if !OCVisible(context.Background(), doc, ocmd("OCGs", ocRef(6), "VE", ve)) {
-		t.Error("a too deep expression did not fall back to /OCGs")
+	const depth = 100_000
+	for _, tc := range []struct {
+		name, format string
+		want         bool
+	}{
+		{"chain", "[/Not %[1]d 0 R]", true},
+		{"doubling", "[/And %[1]d 0 R %[1]d 0 R]", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objs := []string{
+				"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] /D << /OFF [5 0 R] >> >> >>",
+				"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+				"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+				"<< /Type /OCG /Name (On) >>",
+				"<< /Type /OCG /Name (Off) >>",
+			}
+			for i := range depth {
+				next := 7 + i
+				if i == depth-1 {
+					next = 4
+				}
+				objs = append(objs, fmt.Sprintf(tc.format, next))
+			}
+			doc := objsDoc(t, objs...)
+			testlimit.Stack(t, 8<<20, func() {
+				// The /OCGs a malformed expression falls back to are hidden.
+				if got := OCVisible(context.Background(), doc, ocmd("OCGs", ocRef(5), "VE", ocRef(6))); got != tc.want {
+					t.Errorf("OCVisible = %v, want %v", got, tc.want)
+				}
+			})
+		})
 	}
 }
 
@@ -131,5 +158,43 @@ func TestPropertiesOCs(t *testing.T) {
 	}
 	if s := strings.Join(parts, " "); s != "G=false/true M=false/true MC=false/false" {
 		t.Errorf("PropertiesOCs = %s", s)
+	}
+}
+
+// TestOCVisible_SharedExpression pins that as many membership dictionaries as
+// a visibility expression has levels, valid or not, cost its length once: their
+// product takes hours, in a file of a few megabytes.
+func TestOCVisible_SharedExpression(t *testing.T) {
+	t.Parallel()
+	const size = 50_000
+	for _, last := range []string{"[/Not 3 0 R]", "[/Not 1 0 R]"} {
+		objs := []string{
+			"<< /Type /Catalog /Pages 2 0 R /OCProperties << /D << /OFF [3 0 R] >> >> >>",
+			"<< /Type /Pages /Kids [] /Count 0 >>",
+			"<< /Type /OCG >>",
+		}
+		for i := range size {
+			objs = append(objs, fmt.Sprintf("[/Not %d 0 R]", i+5))
+		}
+		doc := objsDoc(t, append(objs, last)...)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		// An odd number of /Not turns the group's off into on, and the malformed
+		// expression leaves /OCGs to answer, which is off.
+		membership := ast.PdfDict{
+			"Type": ast.PdfName("OCMD"),
+			"VE":   ast.PdfIndirectRef{ObjectNum: 4},
+			"OCGs": ast.PdfIndirectRef{ObjectNum: 3},
+		}
+		want := last == "[/Not 3 0 R]"
+		for i := range size {
+			visible := OCVisible(ctx, doc, membership)
+			if ctx.Err() != nil {
+				t.Fatalf("%s: %d of %d answers before the deadline", last, i, size)
+			}
+			if visible != want {
+				t.Fatalf("%s: answer %d is %v, want %v", last, i, visible, want)
+			}
+		}
 	}
 }

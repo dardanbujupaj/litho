@@ -7,6 +7,9 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
+	"github.com/gotenberg/litho/pkg/internal/text"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // w is the WordprocessingML namespace, which every element and attribute
@@ -230,11 +233,11 @@ func (d *document) parseRunProps(e *ooxml.Element) *runProps {
 		case "sz":
 			// ST_HpsMeasure, half-points (17.3.2.38).
 			if v, ok := ooxml.Measure(val, 0.5); ok && v > 0 {
-				r.size = new(min(v, maxFontSize))
+				r.size = new(v)
 			}
 		case "szCs":
 			if v, ok := ooxml.Measure(val, 0.5); ok && v > 0 {
-				r.sizeCs = new(min(v, maxFontSize))
+				r.sizeCs = new(v)
 			}
 		case "color":
 			r.color = d.parseColor(c, "val")
@@ -307,7 +310,10 @@ func (d *document) parseRunProps(e *ooxml.Element) *runProps {
 	}
 	fx := ooxml.ParseTextEffects(e, d.theme).Effects
 	r.glow, r.textShadow, r.reflection = fx.Glow, fx.Shadow, fx.Reflection
-	r.textPaint, r.textSolid = ooxml.ParseTextPaint(e, d.theme)
+	var sampled bool
+	if r.textPaint, r.textSolid, sampled = ooxml.ParseTextPaint(e, d.theme); sampled {
+		d.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
+	}
 	return r
 }
 
@@ -558,10 +564,10 @@ func highlightColor(name string, compat int) (css.Color, bool) {
 	return ooxml.HexColor(hex)
 }
 
-// maxFontSize bounds font sizes and letter spacing, in points: ECMA-376
-// Part 1, 17.3.2.38 allows sizes to 1638 points; the text stack takes at
-// most 1000.
-const maxFontSize = 1000
+// maxFontSize bounds, in points, font sizes ([document.applyRun]), letter
+// spacing, raised and lowered text and the kern size, at the bound of the
+// text stack.
+const maxFontSize = text.MaxFontSize
 
 // borderSpec is one border of a paragraph, a table or a cell (ECMA-376
 // Part 1, 17.3.4).
@@ -873,7 +879,7 @@ func (d *document) parseParaProps(e *ooxml.Element) *paraProps {
 				p.numID = new(v)
 			}
 			if v, ok := ooxml.Int(attrOr(c.Child(w, "ilvl"), "val")); ok {
-				p.ilvl = new(max(0, min(8, v)))
+				p.ilvl = new(max(0, min(maxLevels-1, v)))
 			}
 		case "framePr":
 			p.framePr = c
@@ -997,6 +1003,11 @@ func (d *document) parseInd(c *ooxml.Element, p *paraProps) {
 }
 
 // parseTab reads a w:tab stop (ECMA-376 Part 1, 17.3.1.37).
+//
+// # Corpus evidence
+//
+//   - litho/docx para-tabs: Word prints "after bar" at the left stop past
+//     a bar stop.
 func parseTab(t *ooxml.Element) (tabSpec, bool) {
 	pos, ok := ooxml.Twips(attrOr(t, "pos"))
 	if !ok {
@@ -1014,8 +1025,7 @@ func parseTab(t *ooxml.Element) (tabSpec, bool) {
 		ts.stop.Align = css.TabDecimal
 	case "bar":
 		// Word draws a rule at a bar stop and sets no tab at it: a tab
-		// goes on to the next stop (17.18.84 ST_TabJc bar). litho/docx
-		// para-tabs prints "after bar" at the left stop past the bar.
+		// goes on to the next stop (17.18.84 ST_TabJc bar).
 		ts.stop.Align = css.TabBar
 	}
 	ts.stop.Leader = tabLeader(attrOr(t, "leader"))

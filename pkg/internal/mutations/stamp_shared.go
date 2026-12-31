@@ -52,8 +52,8 @@ const stampDispatchPrefix = "StampShared"
 //     page by its own call, as the corpus gate's mutate-stamp cell does, gave
 //     each page an array of its own, and veraPDF added 7.20 test 2.
 type stampSharing struct {
-	// members lists, for each object number an indirect /Contents names, the
-	// indexes of the pages naming it, read alloc-first.
+	// members lists the pages naming each object as the call starts (see
+	// [pagesOfContents]).
 	members map[int][]int
 	// shared and dispatch mark the objects stamped in the shape they name.
 	shared   map[int]bool
@@ -63,22 +63,105 @@ type stampSharing struct {
 	drawsStream bool
 }
 
-// planStampSharing reads which shape each stamped page sharing its /Contents
-// object takes (see [stampSharing]). It allocates nothing, so a call stamping
-// no page that shares its /Contents writes the objects it wrote before.
-func planStampSharing(ctx context.Context, alloc *writer.ObjAllocator, pages []*document.Page, pageNums []int, contentOps string, place *stampPlacement) stampSharing {
-	plan := stampSharing{
-		members:  make(map[int][]int),
-		shared:   make(map[int]bool),
-		dispatch: make(map[int]bool),
+// pagesOfContents lists the pages naming each indirect /Contents object, for
+// the stamps of one run, which read every page once and then only those a stamp
+// rewrote.
+type pagesOfContents struct {
+	// pages is the page list the indexes below count in.
+	pages []*document.Page
+	// members lists, for each object number an indirect /Contents names, the
+	// indexes of the pages naming it in page order, read alloc-first.
+	members map[int][]int
+	// contents holds the object number each page's /Contents names, 0 when it
+	// names none.
+	contents []int
+	// repeated lists the indexes of each page object the page list holds more
+	// than once, by its number: rewriting one rewrites them all.
+	repeated map[int][]int
+}
+
+// forget drops the list.
+func (c *pagesOfContents) forget() {
+	*c = pagesOfContents{}
+}
+
+// of returns the members of pages, whose list is not to be changed. The next
+// call of [pagesOfContents.rewritten] ends it.
+func (c *pagesOfContents) of(ctx context.Context, alloc *writer.ObjAllocator, pages []*document.Page) map[int][]int {
+	if len(pages) == 0 {
+		return nil
 	}
+	if len(c.pages) == len(pages) && &c.pages[0] == &pages[0] {
+		return c.members
+	}
+	*c = pagesOfContents{pages: pages, members: make(map[int][]int), contents: make([]int, len(pages)), repeated: make(map[int][]int)}
+	first := make(map[int]int, len(pages))
 	for i, page := range pages {
 		if ctx.Err() != nil {
+			// The write ends with ctx, and no later stamp reads the list.
 			break
 		}
-		if ref, ok := latestPageDict(alloc, page)["Contents"].(ast.PdfIndirectRef); ok {
-			plan.members[ref.ObjectNum] = append(plan.members[ref.ObjectNum], i)
+		if num := page.Ref.ObjectNum; num != 0 {
+			if at, seen := first[num]; !seen {
+				first[num] = i
+			} else {
+				if c.repeated[num] == nil {
+					c.repeated[num] = []int{at}
+				}
+				c.repeated[num] = append(c.repeated[num], i)
+			}
 		}
+		if ref, ok := latestPageDict(alloc, page)["Contents"].(ast.PdfIndirectRef); ok {
+			c.contents[i] = ref.ObjectNum
+			c.members[ref.ObjectNum] = append(c.members[ref.ObjectNum], i)
+		}
+	}
+	return c.members
+}
+
+// rewritten reads again the /Contents of the pages at the indexes given, which
+// a stamp rewrote.
+func (c *pagesOfContents) rewritten(alloc *writer.ObjAllocator, indexes []int) {
+	for _, i := range indexes {
+		c.reread(alloc, i)
+		for _, same := range c.repeated[c.pages[i].Ref.ObjectNum] {
+			c.reread(alloc, same)
+		}
+	}
+}
+
+// reread is [pagesOfContents.rewritten] for the page at i.
+func (c *pagesOfContents) reread(alloc *writer.ObjAllocator, i int) {
+	ref, _ := latestPageDict(alloc, c.pages[i])["Contents"].(ast.PdfIndirectRef)
+	was, is := c.contents[i], ref.ObjectNum
+	if was == is {
+		return
+	}
+	if was != 0 {
+		left := c.members[was]
+		if at, found := slices.BinarySearch(left, i); found {
+			left = slices.Delete(left, at, at+1)
+		}
+		if c.members[was] = left; len(left) == 0 {
+			delete(c.members, was)
+		}
+	}
+	if is != 0 {
+		at, _ := slices.BinarySearch(c.members[is], i)
+		c.members[is] = slices.Insert(c.members[is], at, i)
+	}
+	c.contents[i] = is
+}
+
+// planStampSharing reads which shape each stamped page sharing its /Contents
+// object takes (see [stampSharing]), members listing them. It allocates
+// nothing, so a call stamping no page that shares its /Contents writes the
+// objects it wrote before.
+func planStampSharing(ctx context.Context, alloc *writer.ObjAllocator, pages []*document.Page, members map[int][]int, pageNums []int, contentOps string, place *stampPlacement) stampSharing {
+	plan := stampSharing{
+		members:  members,
+		shared:   make(map[int]bool),
+		dispatch: make(map[int]bool),
 	}
 	stamps := make(map[int]string)
 	for _, pageNum := range pageNums {
@@ -196,6 +279,9 @@ type stampDispatcher struct {
 	// built holds the dispatch of each object number this call reached it
 	// from: the shared /Contents object and the array built from it.
 	built map[int]stampDispatch
+	// unstamped holds the indexes of the pages this call rewrote without
+	// stamping them.
+	unstamped []int
 }
 
 func newStampDispatcher(
@@ -253,6 +339,7 @@ func (d *stampDispatcher) forContents(ctx context.Context, base ast.PdfDict, ref
 		}
 		page := d.pages[i]
 		d.rewrite(ctx, i+1, page, latestPageDict(d.alloc, page), got, d.emptyForm())
+		d.unstamped = append(d.unstamped, i)
 	}
 	return got, true
 }

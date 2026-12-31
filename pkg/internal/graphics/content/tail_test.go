@@ -23,6 +23,8 @@ func TestTerminatedEnd(t *testing.T) {
 		{"unterminated literal string", body + "\n(dangling ( string", len(body)},
 		{"unterminated hex string", body + "\n<0A1B", len(body)},
 		{"operands before the string", body + "\n1 2 (dangling", len(body)},
+		{"operators after a stray bracket", "q ] " + body + "\n(dangling", len("q ] " + body)},
+		{"operators after an array veraPDF gives up on", "[ x ] 0 d " + body + "\n(dangling", len("[ x ] 0 d " + body)},
 		{"nothing but the string", "(dangling", 0},
 		{"empty", "", 0},
 	} {

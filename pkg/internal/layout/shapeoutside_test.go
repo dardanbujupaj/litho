@@ -1,10 +1,15 @@
 package layout
 
 import (
+	"context"
+	"image"
+	"image/color"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 func shapeOutside(so css.ShapeOutside) func(*css.Style) {
@@ -259,5 +264,77 @@ func TestSegmentExtent_MarginTouchLeavesBandFree(t *testing.T) {
 	}
 	if _, _, ok := segmentExtent(a, b, 5, 5, 5); !ok {
 		t.Error("the line at the margin's edge is free")
+	}
+}
+
+func TestShapeOutside_PictureAlpha(t *testing.T) {
+	// CSS Shapes 1, 4: the pixels of a picture over the threshold make the
+	// float area, wherever the conversion keeps the picture's bytes and
+	// whatever the depth of its alpha. A picture opaque over its left
+	// quarter alone lets the lines start there.
+	const side = 8
+	img := image.NewNRGBA(image.Rect(0, 0, side, side))
+	for y := range side {
+		for x := range side {
+			img.SetNRGBA(x, y, color.NRGBA{R: 9, A: 255 * uint8(1-min(x/2, 1))}) //nolint:gosec // 0 or 1
+		}
+	}
+	encode := func(ctx context.Context) (*typeset.ImageSource, error) { return typeset.EncodeImage(ctx, img) }
+	deep := func(ctx context.Context) (*typeset.ImageSource, error) {
+		return typeset.EncodeLayout(ctx, side, side, typeset.ImageLayout{BitsPerComponent: 8, Components: 1, AlphaBits: 16},
+			func(_ int, put func([]byte) error) error { return put(make([]byte, side)) },
+			func(_ int, put func([]byte) error) error {
+				return put(append([]byte{255, 255, 255, 255}, make([]byte, 2*side-4)...))
+			})
+	}
+	tests := []struct {
+		name   string
+		encode func(context.Context) (*typeset.ImageSource, error)
+		hold   int64
+	}{
+		{"in memory", encode, -1},
+		{"in the store's file", encode, 1},
+		{"16 bits", deep, -1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, store := typeset.WithPictureStore(t.Context(), t.TempDir(), tt.hold)
+			defer store.Close()
+			src, err := tt.encode(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shape := css.ShapeOutside{Set: true, Box: css.GeoContent, Image: css.MaskImage{URL: "p"}}
+			rb := boxesWith(t, doc(el(sty(width(300), strutless),
+				el(sty(float(css.FloatLeft), width(100), height(100), shapeOutside(shape))),
+				ib(20, 20))), Options{Page: page(400, 300), Image: func(context.Context, string) (*Picture, error) {
+				return &Picture{Source: src, Width: px(side), Height: px(side)}, nil
+			}})
+			if got := lineStarts(kid(t, rb, 0, 0)); len(got) != 1 || math.Abs(got[0][0]-25) > eps {
+				t.Errorf("lines %v, want one 25 in", got)
+			}
+		})
+	}
+}
+
+func TestShapeOutside_VectorPicture(t *testing.T) {
+	// A vector picture's float area is what it draws, as a raster one's
+	// (CSS Shapes 1, 4): here a square over its left quarter and its top
+	// half, past which the lines start at the box's edge.
+	shape := css.ShapeOutside{Set: true, Box: css.GeoContent, Image: css.MaskImage{URL: "v"}}
+	draw := func(_ context.Context, r typeset.Rect) []typeset.Fragment {
+		q := typeset.Rect{X: r.X, Y: r.Y, Width: r.Width / 4, Height: r.Height / 2}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(q), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}}
+	}
+	kids := []*Node{el(sty(float(css.FloatLeft), width(100), height(100), shapeOutside(shape)))}
+	for range 3 {
+		kids = append(kids, ib(290, 25))
+	}
+	rb := boxesWith(t, doc(el(sty(width(320), strutless), kids...)), Options{Page: page(400, 300), Image: func(context.Context, string) (*Picture, error) {
+		return &Picture{Vector: draw, Width: px(8), Height: px(8)}, nil
+	}})
+	got := lineStarts(kid(t, rb, 0, 0))
+	if want := [][2]float64{{25, 0}, {25, 25}, {0, 50}}; !slices.Equal(got, want) {
+		t.Errorf("lines %v, want %v", got, want)
 	}
 }

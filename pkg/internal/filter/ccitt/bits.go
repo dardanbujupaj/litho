@@ -113,8 +113,9 @@ func (r *bitReader) decode(t *tree) (int, error) {
 }
 
 // run reads one run length of the given colour: make-up codes, then the
-// terminating code that ends every run (T.4, 4.1.1).
-func (r *bitReader) run(black bool) (int, error) {
+// terminating code that ends every run (T.4, 4.1.1). A run past limit pixels,
+// those left in the row, is one of limit.
+func (r *bitReader) run(black bool, limit int) (int, error) {
 	t := whiteTree
 	if black {
 		t = blackTree
@@ -125,12 +126,9 @@ func (r *bitReader) run(black bool) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		total += v
+		total += min(v, limit-total)
 		if v < 64 {
 			return total, nil
-		}
-		if total > maxColumns {
-			return 0, fmt.Errorf("%w: run of more than %d pixels", ErrMalformed, maxColumns)
 		}
 	}
 }

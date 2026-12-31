@@ -99,8 +99,11 @@ func officeHyphenParts(p string) []string {
 // stack, which breaks a part wider than maxW on its own.
 func (rd *renderer) officeLines(s string, ts text.Style, maxW float64) string {
 	width := func(line string) float64 {
-		ls, _, err := rd.fonts.Layout(rd.ctx, []text.Run{{Text: line, Style: ts}}, 1e4, text.Options{Whitespace: text.Preserve})
+		ls, _, err := rd.fonts.Layout(rd.ctx, []text.Run{{Text: line, Style: ts}}, unboundedWidth, text.Options{Whitespace: text.Preserve})
 		if err != nil || len(ls) == 0 {
+			// A piece the stack cannot lay out counts as no width:
+			// [renderer.measure] then lays out the whole text, which
+			// fails on it too.
 			return 0
 		}
 		return ls[0].Width

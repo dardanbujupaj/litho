@@ -2,13 +2,16 @@ package typography
 
 import (
 	"context"
+	"fmt"
 	"math"
+	"slices"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -38,6 +41,8 @@ func processText(ctx context.Context, str ast.PdfString, font *Font, machine *gr
 	effectiveFontSize, spaceAdvance := computeTextScale(state, font, fontSize)
 	mcid, mcLang, mcExpansion := currentMCIDFromStack(machine.MarkedContent)
 
+	// paint is how the string's glyphs are painted, read at the first.
+	var paint *graphics.TextPaint
 	charCount := 0
 	for len(data) > 0 {
 		charCount++
@@ -114,6 +119,9 @@ func processText(ctx context.Context, str ast.PdfString, font *Font, machine *gr
 			offPageGlyph = offPage(glyphBaseline(state, font, fontSize, cid), machine.TextPageBox)
 		}
 
+		if err := roomForGlyph(ctx, machine, elements); err != nil {
+			return err
+		}
 		// Unresolved single-byte glyphs (char == "") still get a
 		// models.TextElement so downstream layout code sees the
 		// width they occupy. CoalesceElements drops them before the
@@ -145,25 +153,31 @@ func processText(ctx context.Context, str ast.PdfString, font *Font, machine *gr
 				lift.record(ctx, machine, font, fontSize, cid, len(*elements)-1)
 			}
 		}
-		if machine.RecordTextPaints || machine.RecordWhiteFills {
-			machine.RecordTextPaint(graphics.TextPaint{
-				Mode:        state.Text.Tmode,
-				Fill:        state.Fill,
-				Stroke:      state.Stroke,
-				FillAlpha:   state.FillAlpha,
-				StrokeAlpha: state.StrokeAlpha,
-				BlendMode:   state.BlendMode,
-				SoftMask:    state.SoftMask != nil,
-				Intent:      state.RenderingIntent,
-				Transfer:    state.Transfer,
-				Resources:   machine.Resources,
-				Bold:        font.Bold,
-				Type3:       font.Subtype == "Type3",
-				WhiteFill:   paintsOnlyWhite(state),
-				PaintsBefore: [3]int{
-					len(machine.PathBoxes()), len(machine.ImageBoxes()), len(machine.ShadingBoxes()),
-				},
-			})
+		if machine.RecordWhiteFills {
+			machine.RecordWhiteFill(paintsOnlyWhite(state))
+		}
+		if machine.RecordTextPaints {
+			if paint == nil {
+				paint = &graphics.TextPaint{
+					Mode:        state.Text.Tmode,
+					Fill:        state.Fill,
+					Stroke:      state.Stroke,
+					FillAlpha:   state.FillAlpha,
+					StrokeAlpha: state.StrokeAlpha,
+					BlendMode:   state.BlendMode,
+					SoftMask:    state.SoftMask != nil,
+					Intent:      state.RenderingIntent,
+					Transfer:    state.Transfer,
+					Resources:   machine.Resources,
+					Bold:        font.Bold,
+					Type3:       font.Subtype == "Type3",
+					WhiteFill:   paintsOnlyWhite(state),
+					PaintsBefore: [3]int{
+						len(machine.PathBoxes()), len(machine.ImageBoxes()), len(machine.ShadingBoxes()),
+					},
+				}
+			}
+			machine.RecordTextPaint(paint)
 		}
 		if runs != nil && pageWidth == 0 && font.WMode != 1 {
 			if w, ok := font.programGapWidth(cid); ok {
@@ -179,6 +193,30 @@ func processText(ctx context.Context, str ast.PdfString, font *Font, machine *gr
 		})
 
 		data = data[n:]
+	}
+	return nil
+}
+
+// roomForGlyph returns the refusal of the glyph after elements when the page
+// shows more than [graphics.Machine.MaxGlyphs]. Elements that are full past
+// [maxElementCapacity] get room for every glyph the strings shown so far can
+// place, one for each byte: grown a step at a time, a long page would be copied
+// at each step, and held twice at the last.
+func roomForGlyph(ctx context.Context, machine *graphics.Machine, elements *[]models.TextElement) error {
+	n, most := int64(len(*elements)), machine.MaxGlyphs
+	if most != 0 && n >= most {
+		err := fmt.Errorf("%w: it shows more than %d glyphs", limits.ErrPageContentTooLarge, most)
+		// An annotation's appearance that does not read is passed over, and this
+		// one is sound.
+		limits.Refused(ctx, err)
+		return err
+	}
+	if n >= maxElementCapacity && len(*elements) == cap(*elements) {
+		room := machine.TextCodes - n
+		if most != 0 {
+			room = min(room, most-n)
+		}
+		*elements = slices.Grow(*elements, int(max(room, 1))) // fits int: at most the bytes of the strings shown
 	}
 	return nil
 }

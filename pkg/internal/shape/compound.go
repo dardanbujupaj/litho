@@ -93,7 +93,7 @@ const maxCompoundPoints = 1 << 14
 const compoundSteps = 24
 
 // compoundMiter caps how far a band's corner reaches from its path point,
-// in band widths, past which the corner is cut square: the miter limit
+// in line widths, past which the corner is cut square: the miter limit
 // of a stroke ([typeset.MiterJoin] at PDF's default 10, halved).
 const compoundMiter = 5
 
@@ -213,7 +213,7 @@ func flattenSubpaths(ops []typeset.PathOp) ([]polyline, bool) {
 			}
 			p0 := cur.pts[len(cur.pts)-1]
 			for i := 1; i <= compoundSteps; i++ {
-				if !add(cubicAt(p0, op.P[0], op.P[1], op.P[2], float64(i)/compoundSteps)) {
+				if !add(typeset.CubicAt(p0, op.P[0], op.P[1], op.P[2], float64(i)/compoundSteps)) {
 					return nil, false
 				}
 			}
@@ -269,7 +269,8 @@ func appendPolygon(ops []typeset.PathOp, pts []typeset.Point) []typeset.PathOp {
 
 // offsetPolyline returns s moved d to the left of its direction, each
 // corner the meeting of its two moved sides, cut square where that lies
-// past [compoundMiter] times width; false when a side has no direction.
+// past [compoundMiter] times width; false when neither side of a point has
+// a direction.
 func offsetPolyline(s polyline, d, width float64) ([]typeset.Point, bool) {
 	n := len(s.pts)
 	normal := func(i, j int) (typeset.Point, bool) {

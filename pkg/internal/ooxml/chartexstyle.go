@@ -2,27 +2,26 @@ package ooxml
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // nsChartStyle is the namespace of a chart's style and colour style parts
 // (MS-ODRAWXML, 2.8: cs:chartStyle and cs:colorStyle).
 const nsChartStyle = "http://schemas.microsoft.com/office/drawing/2012/chartStyle"
 
-// maxStyleColors caps the colours a colour style yields, its colours
-// times its variations. Anti-DoS guard, not spec-mandated: Office's colour
-// styles hold 6 colours and up to 10 variations; a chart never has more
-// series or points coloured apart than it can show.
-const maxStyleColors = 1024
-
-// maxStyleEntries caps the entries read from a chart style. Anti-DoS
-// guard, not spec-mandated: CT_ChartStyle names 31 entries.
-const maxStyleEntries = 64
+// styleColorCost is what a colour of a colour style costs the conversion's
+// memory: the colour, and its copy in the chart's palette.
+const styleColorCost = int64(unsafe.Sizeof(css.Color{}) + unsafe.Sizeof(typeset.Color{}))
 
 // chartStyle is the formatting a chart's chart style and colour style
 // parts give the elements the chart part leaves to them (MS-ODRAWXML,
@@ -37,31 +36,54 @@ type chartStyle struct {
 }
 
 // readChartStyles returns the chart style and colour style parts of the
-// chart part, nil when it has no chart style part (MS-ODRAWXML, 2.1.2
-// Chart Style, 2.1.3 Chart Color Style; Office writes their
-// relationship types under the 2011 and 2012 names).
-func readChartStyles(ctx context.Context, pkg *Package, part string) (*Element, *Element) {
+// chart part (MS-ODRAWXML, 2.1.2 Chart Style, 2.1.3 Chart Color Style;
+// Office writes their relationship types under the 2011 and 2012 names).
+// Each is nil when the chart part has none that reads: a part that does
+// not parse, or has another root, styles nothing and is warned of. A refusal
+// of ctx's memory budget sticks to the budget, for the caller to read.
+func readChartStyles(ctx context.Context, pkg *Package, part string) (style, colors *Element, unread []typeset.Warning) {
 	rels, err := pkg.Relationships(ctx, part)
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var style, colors *Element
+	read := func(name, root string) *Element {
+		e, err := parseStylePart(ctx, pkg, name, nsChartStyle, root)
+		if err != nil {
+			unread = append(unread, unreadStylePart(name, err))
+		}
+		return e
+	}
 	for _, r := range rels {
 		if r.External || !pkg.Has(r.Target) {
 			continue
 		}
 		switch {
 		case style == nil && strings.HasSuffix(r.Type, "/relationships/chartStyle"):
-			if root, err := pkg.ParseXML(ctx, r.Target, nil); err == nil && root.Is(nsChartStyle, "chartStyle") {
-				style = root
-			}
+			style = read(r.Target, "chartStyle")
 		case colors == nil && strings.HasSuffix(r.Type, "/relationships/chartColorStyle"):
-			if root, err := pkg.ParseXML(ctx, r.Target, nil); err == nil && root.Is(nsChartStyle, "colorStyle") {
-				colors = root
-			}
+			colors = read(r.Target, "colorStyle")
 		}
 	}
-	return style, colors
+	return style, colors, unread
+}
+
+// parseStylePart parses the part name, whose root is the element local of the
+// namespace space, failing with office.ErrMalformed for another.
+func parseStylePart(ctx context.Context, pkg *Package, name, space, local string) (*Element, error) {
+	root, err := pkg.ParseXML(ctx, name, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !root.Is(space, local) {
+		return nil, fmt.Errorf("%w: the root element is not %s", office.ErrMalformed, local)
+	}
+	return root, nil
+}
+
+// unreadStylePart warns of a part that formats a chart and that err leaves
+// out: the chart is drawn in the formatting it has without the part.
+func unreadStylePart(name string, err error) typeset.Warning {
+	return typeset.Warning{Code: warn.PartMalformed, Effect: warn.Approximated, Message: fmt.Sprintf("the chart style %s does not parse: %v", warn.Shown(name), err)}
 }
 
 // newChartStyle reads a cs:chartStyle and a cs:colorStyle element, nil
@@ -69,13 +91,16 @@ func readChartStyles(ctx context.Context, pkg *Package, part string) (*Element, 
 // each variation's transforms applied to them, the first variation to the
 // first round of colours, as CT_ColorStyle says; its method is read as
 // cycle (MS-ODRAWXML, 2.8.4.1: an unknown method is cycle).
-func newChartStyle(style, colors *Element, theme *Theme) *chartStyle {
+//
+// The colours, as many as the style's times its variations, are charged to
+// mem. Refused, the style is nil and the caller reads the budget's error.
+func newChartStyle(mem *limits.Budget, style, colors *Element, theme *Theme) *chartStyle {
 	if style == nil {
 		return nil
 	}
 	st := &chartStyle{entries: map[string]*Element{}}
 	for _, e := range style.Kids() {
-		if e.Space == nsChartStyle && len(st.entries) < maxStyleEntries {
+		if e.Space == nsChartStyle {
 			if _, dup := st.entries[e.Local]; !dup {
 				st.entries[e.Local] = e
 			}
@@ -85,9 +110,9 @@ func newChartStyle(style, colors *Element, theme *Theme) *chartStyle {
 	var variations []*Element
 	for _, e := range colors.Kids() {
 		switch {
-		case e.Is(nsChartStyle, "variation") && len(variations) < maxStyleColors:
+		case e.Is(nsChartStyle, "variation"):
 			variations = append(variations, e)
-		case e.Space == NSA && len(base) < maxStyleColors:
+		case e.Space == NSA:
 			if c, ok := DrawingColorChoice(e, themeResolver(theme, nil)); ok {
 				base = append(base, c)
 			}
@@ -96,11 +121,11 @@ func newChartStyle(style, colors *Element, theme *Theme) *chartStyle {
 	if len(variations) == 0 {
 		variations = []*Element{{}}
 	}
+	if !mem.Take(int64(len(variations))*int64(len(base)), styleColorCost, "chart style colors") {
+		return nil
+	}
 	for _, v := range variations {
 		for _, c := range base {
-			if len(st.colors) >= maxStyleColors {
-				return st
-			}
 			st.colors = append(st.colors, transformColor(c, v))
 		}
 	}
@@ -192,7 +217,7 @@ func (p *chartExReader) styleFill(name string, auto css.Color) (*chart.Paint, bo
 		return f, true
 	}
 	if refIndex(e, "fillRef") > 0 {
-		return &chart.Paint{Color: toTypeset(ref)}, true
+		return &chart.Paint{Color: typeset.Color(ref)}, true
 	}
 	return &chart.Paint{None: true}, true
 }
@@ -211,14 +236,14 @@ func (p *chartExReader) styleLine(name string, auto css.Color) (*chart.Stroke, b
 	q := *p.chartReader
 	q.theme = placeholder(p.theme, ref)
 	if ln := e.Child(nsChartStyle, "spPr").Child(NSA, "ln"); ln != nil {
-		s := q.stroke(ln, &chart.Stroke{Color: toTypeset(ref), Width: themeLineWidth})
+		s := q.stroke(ln, &chart.Stroke{Color: typeset.Color(ref), Width: themeLineWidth})
 		if s != nil && s.None {
 			return nil, true
 		}
 		return s, true
 	}
 	if refIndex(e, "lnRef") > 0 {
-		return &chart.Stroke{Color: toTypeset(ref), Width: themeLineWidth}, true
+		return &chart.Stroke{Color: typeset.Color(ref), Width: themeLineWidth}, true
 	}
 	return nil, true
 }
@@ -234,7 +259,7 @@ func (p *chartExReader) styleText(name string) textProps {
 	}
 	fr := e.Child(nsChartStyle, "fontRef")
 	if c, ok := p.style.refColor(fr, p.theme, nil); ok {
-		cc := toTypeset(c)
+		cc := typeset.Color(c)
 		t.color = &cc
 	}
 	switch attrOr(fr, "idx") {
@@ -251,7 +276,7 @@ func (p *chartExReader) styleText(name string) textProps {
 	return t
 }
 
-// over lays the text properties own over base.
+// over returns t with the properties own states laid over it.
 func (t textProps) over(own textProps) textProps {
 	out := t
 	if own.family != "" {
@@ -272,10 +297,19 @@ func (t textProps) over(own textProps) textProps {
 	if own.hasRotation {
 		out.rotation, out.hasRotation = own.rotation, true
 	}
+	if own.stacked {
+		out.stacked = true
+	}
+	if own.hasKern {
+		out.kern, out.hasKern = own.kern, true
+	}
+	if own.hasUnderline {
+		out.underline, out.hasUnderline = own.underline, true
+	}
 	return out
 }
 
 // toCSS returns c as a css colour.
 func toCSS(c typeset.Color) css.Color {
-	return css.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+	return css.Color(c)
 }

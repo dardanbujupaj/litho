@@ -16,8 +16,8 @@
 //
 // Both take the Identity-H encoding and a ToUnicode CMap naming the text of
 // each code (ISO 32000-1, 9.10.3), so the drawn text extracts and searches
-// as written. [Font.WriteIdentity] writes the older shape the text stamp
-// takes, whose codes are glyph IDs.
+// as written. A [Font.NewIdentitySubset] writes the shape the text stamp takes,
+// whose codes are glyph IDs.
 //
 // A program that fails to subset is embedded whole: the output is then
 // larger, never wrong. Output depends on the program and the glyphs recorded

@@ -12,6 +12,8 @@ import (
 	"math"
 
 	"golang.org/x/image/webp"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // webpChunk is one chunk of a WebP file's RIFF container (RFC 9649, 2.4).
@@ -64,6 +66,55 @@ func frameSize(c webpChunk) (int, int, error) {
 	return 0, 0, fmt.Errorf("a %q chunk where a bitstream belongs", c.fourCC)
 }
 
+// webpFile is what the chunks of a WebP file hold (RFC 9649, 2.7).
+type webpFile struct {
+	// width and height are the canvas's, 0 for a file without a VP8X chunk,
+	// which no animation goes without.
+	width, height int
+	animated      bool
+	icc, exif     []byte
+	// still is the bitstream of a still picture and frame the first ANMF
+	// chunk of an animation, nil for none.
+	still, frame *webpChunk
+}
+
+// readWebPFile reads the chunks of the WebP file data.
+func readWebPFile(data []byte) (*webpFile, error) {
+	chunks, err := webpChunks(data)
+	if err != nil {
+		return nil, malformed("WebP", err)
+	}
+	if len(chunks) == 0 {
+		return nil, malformed("WebP", errors.New("no chunk"))
+	}
+	f := &webpFile{}
+	for i := range chunks {
+		c := &chunks[i]
+		switch c.fourCC {
+		case "VP8X":
+			if len(c.body) < 10 {
+				return nil, malformed("WebP", errors.New("a short VP8X chunk"))
+			}
+			f.animated = c.body[0]&0x02 != 0
+			f.width = int(uint32(c.body[4])|uint32(c.body[5])<<8|uint32(c.body[6])<<16) + 1  // fits int: 24 bits, plus one
+			f.height = int(uint32(c.body[7])|uint32(c.body[8])<<8|uint32(c.body[9])<<16) + 1 // fits int: 24 bits, plus one
+		case "ICCP":
+			f.icc = c.body
+		case "EXIF":
+			f.exif = c.body
+		case "VP8 ", "VP8L":
+			if f.still == nil {
+				f.still = c
+			}
+		case "ANMF":
+			if f.frame == nil {
+				f.frame = c
+			}
+		}
+	}
+	return f, nil
+}
+
 // readWebP reads a WebP file (RFC 9649): a still picture, or the first
 // frame of an animation composed on its canvas as a viewer shows it, the
 // rest of the canvas transparent, as browsers leave it whatever the
@@ -74,62 +125,31 @@ func frameSize(c webpChunk) (int, int, error) {
 // written as DeviceRGB; its EXIF chunk gives its orientation and title. A
 // WebP file states no resolution.
 func readWebP(ctx context.Context, data []byte, o *Options, fn func(*Picture) error) (Info, error) {
-	chunks, err := webpChunks(data)
+	f, err := readWebPFile(data)
 	if err != nil {
-		return Info{}, malformed("WebP", err)
+		return Info{}, err
 	}
-	if len(chunks) == 0 {
-		return Info{}, malformed("WebP", errors.New("no chunk"))
+	exif := EXIF{Orientation: 1}
+	if f.exif != nil {
+		exif = ReadEXIF(bytes.TrimPrefix(f.exif, []byte("Exif\x00\x00")))
 	}
-	var exif EXIF
-	exif.Orientation = 1
-	var iccData []byte
-	animated := false
-	cw, ch := 0, 0
-	var still, first *webpChunk
-	for i := range chunks {
-		c := &chunks[i]
-		switch c.fourCC {
-		case "VP8X":
-			if len(c.body) < 10 {
-				return Info{}, malformed("WebP", errors.New("a short VP8X chunk"))
-			}
-			animated = c.body[0]&0x02 != 0
-			cw = int(uint32(c.body[4])|uint32(c.body[5])<<8|uint32(c.body[6])<<16) + 1 // fits int: 24 bits, plus one
-			ch = int(uint32(c.body[7])|uint32(c.body[8])<<8|uint32(c.body[9])<<16) + 1 // fits int: 24 bits, plus one
-		case "ICCP":
-			iccData = c.body
-		case "EXIF":
-			exif = ReadEXIF(bytes.TrimPrefix(c.body, []byte("Exif\x00\x00")))
-		case "VP8 ", "VP8L":
-			if still == nil {
-				still = c
-			}
-		case "ANMF":
-			if first == nil {
-				first = c
-			}
-		}
-	}
-	icc, reason := readProfile(iccData, o.PDF14)
+	icc, reason := readProfile(f.icc, o.PDF14)
 	o.warn(reason)
 	var pic *Picture
-	if animated {
-		if first == nil {
-			return Info{}, malformed("WebP", errors.New("an animation without a frame"))
-		}
-		pic, err = readWebPFrame(ctx, first.body, cw, ch, icc)
+	if f.animated {
+		pic, err = readWebPFrame(ctx, f, icc)
 	} else {
-		if still == nil {
+		if f.still == nil {
 			return Info{}, malformed("WebP", errors.New("no bitstream"))
 		}
-		w, h, ferr := frameSize(*still)
+		w, h, ferr := frameSize(*f.still)
 		if ferr != nil {
 			return Info{}, malformed("WebP", ferr)
 		}
 		if err := checkSize(ctx, w, h); err != nil {
 			return Info{}, err
 		}
+		cw, ch := f.width, f.height
 		if cw == 0 {
 			cw, ch = w, h
 		}
@@ -207,21 +227,27 @@ func widenStudioRange(p *image.YCbCr) {
 	}
 }
 
-// readWebPFrame decodes the frame an ANMF chunk holds (RFC 9649, 2.7.1.2)
-// and composes it at its offset on a transparent canvas of cw by ch
-// pixels.
-func readWebPFrame(ctx context.Context, body []byte, cw, ch int, icc *profile) (*Picture, error) {
-	if cw == 0 || len(body) < 16 {
-		return nil, malformed("WebP", errors.New("an animation frame without its header"))
+// webpFrame is the first frame of an animated WebP file: its place on the
+// canvas, and the frame as a still file of its own.
+type webpFrame struct {
+	x, y, width, height int
+	still               []byte
+}
+
+// firstFrame returns the first frame of the animation f (RFC 9649, 2.7.1.2).
+func (f *webpFile) firstFrame() (*webpFrame, error) {
+	if f.frame == nil {
+		return nil, malformed("WebP", errors.New("an animation without a frame"))
 	}
-	if err := checkSize(ctx, cw, ch); err != nil {
-		return nil, err
+	body := f.frame.body
+	if len(body) < 16 {
+		return nil, malformed("WebP", errors.New("an animation frame without its header"))
 	}
 	u24 := func(b []byte) int { return int(uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16) } // fits int: 24 bits
 	x, y := 2*u24(body), 2*u24(body[3:])
 	fw, fh := u24(body[6:])+1, u24(body[9:])+1
-	if x+fw > cw || y+fh > ch {
-		return nil, malformed("WebP", fmt.Errorf("a frame of %d by %d pixels at %d, %d past a canvas of %d by %d", fw, fh, x, y, cw, ch))
+	if x+fw > f.width || y+fh > f.height {
+		return nil, malformed("WebP", fmt.Errorf("a frame of %d by %d pixels at %d, %d past a canvas of %d by %d", fw, fh, x, y, f.width, f.height))
 	}
 	frame := append([]byte("RIFF\x00\x00\x00\x00WEBP"), body[16:]...)
 	sub, err := webpChunks(frameWithSize(frame))
@@ -261,23 +287,50 @@ func readWebPFrame(ctx context.Context, body []byte, cw, ch int, icc *profile) (
 		writeChunk(&still, "ALPH", alph.body)
 	}
 	writeChunk(&still, bits.fourCC, bits.body)
-	stillData := frameWithSize(still.Bytes())
-	src, err := decoded(ctx, cw, ch, color.NRGBAModel, func() (image.Image, error) {
-		img, err := webpImage(stillData)
+	return &webpFrame{x: x, y: y, width: fw, height: fh, still: frameWithSize(still.Bytes())}, nil
+}
+
+// firstImage decodes the first frame of the animation f and composes it at
+// its offset on f's canvas, transparent around it. A frame smaller than the
+// canvas is charged to mem while it is copied there; the caller charges the
+// canvas.
+func (f *webpFile) firstImage(mem *limits.Budget) (image.Image, error) {
+	frame, err := f.firstFrame()
+	if err != nil {
+		return nil, err
+	}
+	whole := frame.width == f.width && frame.height == f.height
+	if !whole {
+		held, err := mem.ChargePicture(frame.width, frame.height, color.NRGBAModel)
 		if err != nil {
-			return nil, malformed("WebP frame", err)
+			return nil, err
 		}
-		if x == 0 && y == 0 && fw == cw && fh == ch {
-			return img, nil
-		}
-		canvas := image.NewNRGBA(image.Rect(0, 0, cw, ch))
-		draw.Draw(canvas, image.Rect(x, y, x+fw, y+fh), img, image.Point{}, draw.Src)
-		return canvas, nil
+		defer mem.Release(held)
+	}
+	img, err := webpImage(frame.still)
+	if err != nil {
+		return nil, malformed("WebP frame", err)
+	}
+	if whole {
+		return img, nil
+	}
+	canvas := image.NewNRGBA(image.Rect(0, 0, f.width, f.height))
+	draw.Draw(canvas, image.Rect(frame.x, frame.y, frame.x+frame.width, frame.y+frame.height), img, image.Point{}, draw.Src)
+	return canvas, nil
+}
+
+// readWebPFrame reads the first frame of the animation f on its canvas.
+func readWebPFrame(ctx context.Context, f *webpFile, icc *profile) (*Picture, error) {
+	if err := checkSize(ctx, f.width, f.height); err != nil {
+		return nil, err
+	}
+	src, err := decoded(ctx, f.width, f.height, color.NRGBAModel, func() (image.Image, error) {
+		return f.firstImage(limits.BudgetFrom(ctx))
 	}, encodeOptions{icc: icc})
 	if err != nil {
 		return nil, err
 	}
-	return &Picture{Source: src, Width: cw, Height: ch}, nil
+	return &Picture{Source: src, Width: f.width, Height: f.height}, nil
 }
 
 // writeChunk writes a RIFF chunk, padded to an even length.

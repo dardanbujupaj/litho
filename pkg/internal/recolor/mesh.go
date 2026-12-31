@@ -8,20 +8,13 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/render/shade"
 )
 
 // meshComponentBits is the depth a converted mesh writes its colour
 // components at: 16 bits, the finest Tables 82 to 84 allow, so the
 // conversion adds no quantisation of its own.
 const meshComponentBits = 16
-
-// maxMeshRecords bounds the vertices and patches one mesh conversion reads.
-// Anti-DoS guard, not spec-mandated: ISO 32000-1, 8.7.4.5.5 to 8.7.4.5.8 put
-// no bound on a mesh. It matches the renderer's bound of 1<<23 values (the
-// shade package's maxMeshValues) at its smallest record, a vertex of two
-// coordinates and one colour value, so every mesh the renderer paints
-// converts.
-const maxMeshRecords = 1 << 23 / 3
 
 // meshLayout is the stream layout of a mesh shading (Tables 82 to 84).
 type meshLayout struct {
@@ -93,19 +86,18 @@ func (s *session) meshInt(ctx context.Context, dict ast.PdfDict, key ast.PdfName
 
 // copyMesh copies the records of a mesh, converting their colours.
 func (s *session) copyMesh(ctx context.Context, data []byte, l meshLayout, p *spacePlan) ([]byte, error) {
-	r := &bitReader{data: data}
+	r := shade.NewBitReader(data)
 	w := &bitWriter{}
 	limit := s.doc.Limits().MaxStreamBytes
 	src := make([]float64, p.n)
 	dst := make([]float64, s.t.n)
 	color := func() bool {
 		for i := range p.n {
-			raw, ok := r.read(l.compBits)
+			raw, ok := r.Read(l.compBits)
 			if !ok {
 				return false
 			}
-			maxVal := float64(uint64(1)<<uint(l.compBits) - 1) //nolint:gosec // compBits <= 16, validated by meshInt
-			src[i] = l.decode[4+2*i] + float64(raw)*(l.decode[5+2*i]-l.decode[4+2*i])/maxVal
+			src[i] = shade.DecodeValue(raw, l.compBits, l.decode[4+2*i], l.decode[5+2*i])
 		}
 		p.conv.Convert(src, dst)
 		for _, v := range dst {
@@ -114,7 +106,7 @@ func (s *session) copyMesh(ctx context.Context, data []byte, l meshLayout, p *sp
 		return true
 	}
 	copyBits := func(n int) bool {
-		v, ok := r.read(n)
+		v, ok := r.Read(n)
 		if ok {
 			w.write(v, n)
 		}
@@ -123,7 +115,7 @@ func (s *session) copyMesh(ctx context.Context, data []byte, l meshLayout, p *sp
 	patches := 0
 	// triangle is how many vertices the current type 4 triangle holds.
 	triangle := 0
-	for n := range maxMeshRecords {
+	for n := 0; ; n++ {
 		if n%256 == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -135,7 +127,7 @@ func (s *session) copyMesh(ctx context.Context, data []byte, l meshLayout, p *sp
 		switch l.kind {
 		case 4, 5:
 			if l.kind == 4 {
-				flag, fok := r.read(l.flagBits)
+				flag, fok := r.Read(l.flagBits)
 				if !fok {
 					return w.data[:mark], nil
 				}
@@ -158,7 +150,7 @@ func (s *session) copyMesh(ctx context.Context, data []byte, l meshLayout, p *sp
 			}
 			ok = ok && color()
 		default:
-			flag, fok := r.read(l.flagBits)
+			flag, fok := r.Read(l.flagBits)
 			if !fok || flag > 3 || (flag != 0 && patches == 0) {
 				return w.data[:mark], nil
 			}
@@ -181,56 +173,34 @@ func (s *session) copyMesh(ctx context.Context, data []byte, l meshLayout, p *sp
 		if !ok {
 			return w.data[:mark], nil
 		}
-		r.align()
+		r.Align()
 		w.align()
 	}
-	return w.data, nil
 }
 
-// bitReader reads big-endian bit fields, most significant bit first.
-type bitReader struct {
-	data []byte
-	pos  int
-}
-
-// read returns the next n bits, n at most 32, and false when fewer remain.
-func (r *bitReader) read(n int) (uint64, bool) {
-	if n <= 0 || n > 32 || r.pos+n > 8*len(r.data) {
-		return 0, false
-	}
-	var v uint64
-	for range n {
-		v = v<<1 | uint64(r.data[r.pos>>3]>>(7-uint(r.pos&7))&1)
-		r.pos++
-	}
-	return v, true
-}
-
-func (r *bitReader) align() {
-	r.pos = (r.pos + 7) &^ 7
-}
-
-// bitWriter writes big-endian bit fields.
+// bitWriter writes big-endian bit fields, most significant bit first.
 type bitWriter struct {
 	data []byte
-	bits int
+	// free is how many low bits of the last byte are not written yet.
+	free int
 }
 
+// write appends the low n bits of v.
 func (w *bitWriter) write(v uint64, n int) {
-	for i := n - 1; i >= 0; i-- {
-		if w.bits%8 == 0 {
+	for n > 0 {
+		if w.free == 0 {
 			w.data = append(w.data, 0)
+			w.free = 8
 		}
-		if v>>uint(i)&1 != 0 {
-			w.data[len(w.data)-1] |= 0x80 >> uint(w.bits%8)
-		}
-		w.bits++
+		k := min(n, w.free)
+		n -= k
+		w.free -= k
+		w.data[len(w.data)-1] |= byte(v>>uint(n)&(1<<uint(k)-1)) << uint(w.free) //nolint:gosec // k is 8 at most
 	}
 }
 
-func (w *bitWriter) align() {
-	w.bits = (w.bits + 7) &^ 7
-}
+// align skips to the next byte boundary, leaving zeros.
+func (w *bitWriter) align() { w.free = 0 }
 
 // mark returns the length of the data written up to the last whole record,
 // the writer being aligned.

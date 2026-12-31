@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -110,11 +111,11 @@ const (
 // [sheetReader.notes] reads it.
 func (w *sheetReader) controls(id string) error {
 	r := w.r
-	rel, ok := r.pkg.RelationshipByID(r.ctx, w.part, id)
-	if !ok || rel.External || rel.Type != relVMLDrawing || !r.pkg.Has(rel.Target) {
+	part := w.legacyDrawing(id)
+	if part == "" {
 		return nil
 	}
-	root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
+	root, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
 		if isMalformed(err) {
 			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the form controls and embedded objects of sheet %q do not parse: %v", warn.Shown(w.sh.Name), err))
@@ -146,6 +147,7 @@ func (w *sheetReader) controls(id string) error {
 		}
 		from, to, ok := clientAnchor(clientText(cd, "Anchor"))
 		if !ok {
+			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("a form control or an embedded object of sheet %q is left out: its anchor does not parse", warn.Shown(w.sh.Name)))
 			continue
 		}
 		n++
@@ -153,7 +155,7 @@ func (w *sheetReader) controls(id string) error {
 			d := sheet.Drawing{From: r.printedAnchor(from), Name: attr(sp, "id")}
 			to = r.printedAnchor(to)
 			d.To = &to
-			if w.object(rel.Target, sp, types[strings.TrimPrefix(attr(sp, "type"), "#")], &d) {
+			if w.object(part, sp, types[strings.TrimPrefix(attr(sp, "type"), "#")], &d) {
 				w.sh.Drawings = append(w.sh.Drawings, d)
 			}
 			continue
@@ -170,6 +172,14 @@ func (w *sheetReader) controls(id string) error {
 		w.sh.Drawings = append(w.sh.Drawings, d)
 	}
 	return nil
+}
+
+// legacyDrawing returns the part of the sheet's legacy VML drawing, which
+// holds its form controls, its embedded objects and the boxes of its notes
+// (ECMA-376 Part 1, 18.3.1.49 legacyDrawing), "" with a warning when it is
+// missing.
+func (w *sheetReader) legacyDrawing(id string) string {
+	return w.r.partOf(w.part, id, relVMLDrawing, fmt.Sprintf("the form controls, embedded objects and note boxes of sheet %q are left out: their part is missing", warn.Shown(w.sh.Name)))
 }
 
 // clientText returns the trimmed text of the x:ClientData child local,
@@ -221,7 +231,7 @@ func (w *sheetReader) control(kind controlKind, sp, cd *ooxml.Element) *control 
 				c.size = min(v/20, maxShapeTextPt)
 			}
 			if col, ok := ooxml.VMLColor(attr(f, "color")); ok {
-				c.color = typesetColor(col)
+				c.color = typeset.Color(col)
 			}
 		}
 	}
@@ -230,18 +240,23 @@ func (w *sheetReader) control(kind controlKind, sp, cd *ooxml.Element) *control 
 	c.center = strings.EqualFold(child("TextHAlign"), "center")
 	c.horiz = cd.Child(nsExcelVML, "Horiz") != nil
 	if kind == ctrlScroll {
+		// A minimum or a value that does not parse reads as 0.
 		lo, _ := strconv.ParseFloat(child("Min"), 64)
 		hi, err := strconv.ParseFloat(child("Max"), 64)
 		if err != nil {
 			hi = 100
 		}
 		v, _ := strconv.ParseFloat(child("Val"), 64)
-		if hi > lo {
-			c.pos = max(0, min(1, (v-lo)/(hi-lo)))
+		// A range or a value that is no finite number gives no place.
+		if at := (v - lo) / (hi - lo); hi > lo && !math.IsNaN(at) {
+			c.pos = max(0, min(1, at))
 		}
 	}
 	if kind == ctrlDrop {
 		c.caption = w.listItem(child("FmlaRange"), child("Sel"))
+		if _, own := rangeRef(child("FmlaRange")); !own && child("FmlaRange") != "" && child("Sel") != "0" {
+			w.r.warn(warn.ContentUnsupported, warn.Omitted, "the selected item of a drop-down is left out: its list is not a range of its sheet")
+		}
 	}
 	return c
 }
@@ -339,18 +354,18 @@ func (c *control) draw(ctx context.Context, fonts *text.Fonts, box typeset.Rect)
 		out = append(out, c.group(ctx, fonts, box)...)
 	case ctrlDrop:
 		btn := typeset.Rect{X: box.X + box.Width - min(box.Height, box.Width), Y: box.Y, Width: min(box.Height, box.Width), Height: box.Height}
-		out = append(out, &typeset.Path{Ops: rectOps(box), Fill: &typeset.Fill{Color: ctrlWhite}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(box), Fill: &typeset.Fill{Color: ctrlWhite}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}})
 		out = append(out, stroked([]typeset.PathOp{moveOp(btn.X, btn.Y), lineOp(btn.X, btn.Y+btn.Height)}, ctrlBorder))
 		out = append(out, arrow(btn, 'd', 0.45))
 		out = append(out, c.text(ctx, fonts, box.X+dropTextInset, cy, 0, false)...)
 	case ctrlList:
 		col := typeset.Rect{X: box.X + box.Width - min(box.Width, 12), Y: box.Y, Width: min(box.Width, 12), Height: box.Height}
-		out = append(out, &typeset.Path{Ops: rectOps(box), Fill: &typeset.Fill{Color: ctrlWhite}, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: controlLine}})
-		out = append(out, stroked(rectOps(col), ctrlBorder))
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(box), Fill: &typeset.Fill{Color: ctrlWhite}, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: controlLine}})
+		out = append(out, stroked(typeset.RectOps(col), ctrlBorder))
 	case ctrlSpin, ctrlScroll:
 		out = append(out, c.bar(box)...)
 	}
-	return []typeset.Fragment{&typeset.Group{Clip: ooxml.RectPath(box), Content: out}}
+	return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(box)}, Content: out}}
 }
 
 // markBox returns the box of a check box's square or an option button's
@@ -363,7 +378,7 @@ func (c *control) markBox(box typeset.Rect) typeset.Rect {
 // with its check mark or its dot when checked.
 func (c *control) mark(m typeset.Rect, checked bool) []typeset.Fragment {
 	if c.kind == ctrlCheckbox {
-		out := []typeset.Fragment{markFace(rectOps(m))}
+		out := []typeset.Fragment{markFace(typeset.RectOps(m))}
 		if checked {
 			out = append(out, &typeset.Path{Ops: []typeset.PathOp{
 				moveOp(m.X+float64(m.Width*0.3), m.Y+float64(m.Height*0.52)),
@@ -399,8 +414,8 @@ func (c *control) bar(box typeset.Rect) []typeset.Fragment {
 			b = typeset.Rect{X: box.X, Y: box.Y + float64(box.Height/2), Width: box.Width, Height: box.Height / 2}
 		}
 		out := []typeset.Fragment{
-			&typeset.Path{Ops: rectOps(a), Fill: &typeset.Fill{Color: ctrlFace}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}},
-			&typeset.Path{Ops: rectOps(b), Fill: &typeset.Fill{Color: ctrlFace}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}},
+			&typeset.Path{Ops: typeset.RectOps(a), Fill: &typeset.Fill{Color: ctrlFace}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}},
+			&typeset.Path{Ops: typeset.RectOps(b), Fill: &typeset.Fill{Color: ctrlFace}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}},
 		}
 		if horiz {
 			return append(out, arrow(a, 'l', 0.4), arrow(b, 'r', 0.4))
@@ -419,7 +434,7 @@ func (c *control) bar(box typeset.Rect) []typeset.Fragment {
 		b = typeset.Rect{X: box.X, Y: box.Y + box.Height - s, Width: box.Width, Height: s}
 		track = typeset.Rect{X: box.X, Y: box.Y + s, Width: box.Width, Height: box.Height - 2*s}
 	}
-	out := []typeset.Fragment{filled(rectOps(box), ctrlWhite), filled(rectOps(track), ctrlTrack)}
+	out := []typeset.Fragment{filled(typeset.RectOps(box), ctrlWhite), filled(typeset.RectOps(track), ctrlTrack)}
 	if horiz {
 		x := track.X + float64(track.Width*c.pos)
 		out = append(out, stroked([]typeset.PathOp{moveOp(x, track.Y), lineOp(x, track.Y+track.Height)}, ctrlBorder), arrow(a, 'l', 0.45), arrow(b, 'r', 0.45))
@@ -440,7 +455,7 @@ func (c *control) group(ctx context.Context, fonts *text.Fonts, box typeset.Rect
 	if lines != nil {
 		x1 = l + groupCaptionX + lines.Width + 2
 		base := box.Y + float64(c.size*groupBaseline)
-		txt = placeRuns(lines, l+groupCaptionX, base)
+		txt = lines.At(l+groupCaptionX, base)
 	}
 	ops := []typeset.PathOp{moveOp(x0, t), lineOp(l, t), lineOp(l, b), lineOp(r, b), lineOp(r, t), lineOp(min(x1, r), t)}
 	return append([]typeset.Fragment{&typeset.Path{Ops: ops, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: 1}}}, txt...)
@@ -456,7 +471,10 @@ func (c *control) layout(ctx context.Context, fonts *text.Fonts) (*text.Line, li
 	}
 	st := text.Style{Families: []string{c.family}, Size: c.size, Color: c.color}
 	lines, _, err := fonts.Layout(ctx, []text.Run{{Text: c.caption, Style: st}}, 1<<16, text.Options{Whitespace: text.Preserve})
-	if err != nil || len(lines) == 0 {
+	if err != nil {
+		lateOf(ctx).notLaidOut("the caption of a form control", err)
+	}
+	if len(lines) == 0 {
 		return nil, lineMetrics{}
 	}
 	return &lines[0], lineMetrics{lines[0].Ascent, lines[0].Descent}
@@ -472,7 +490,7 @@ func (c *control) text(ctx context.Context, fonts *text.Fonts, x, cy, width floa
 	if center {
 		x += float64((width - l.Width) / 2)
 	}
-	return placeRuns(l, x, cy+float64((m.ascent-m.descent)/2))
+	return l.At(x, cy+float64((m.ascent-m.descent)/2))
 }
 
 // textTop lays the caption out on one line whose top is y.
@@ -481,21 +499,7 @@ func (c *control) textTop(ctx context.Context, fonts *text.Fonts, x, y float64) 
 	if l == nil {
 		return nil
 	}
-	return placeRuns(l, x, y+m.ascent)
-}
-
-// placeRuns returns the glyph runs of l on the baseline y from x.
-func placeRuns(l *text.Line, x, y float64) []typeset.Fragment {
-	var out []typeset.Fragment
-	for _, run := range l.Runs {
-		if run.Color.A <= 0 {
-			continue
-		}
-		t := *run
-		t.Origin = typeset.Point{X: x + run.Origin.X, Y: y}
-		out = append(out, &t)
-	}
-	return out
+	return l.At(x, y+m.ascent)
 }
 
 // moveOp and lineOp are path operations.
@@ -507,36 +511,16 @@ func lineOp(x, y float64) typeset.PathOp {
 	return typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x, Y: y}}}
 }
 
-// rectOps returns the outline of r.
-func rectOps(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{moveOp(r.X, r.Y), lineOp(r.X+r.Width, r.Y), lineOp(r.X+r.Width, r.Y+r.Height), lineOp(r.X, r.Y+r.Height), {Kind: typeset.ClosePath}}
-}
-
-// kappa places the control points of a quarter ellipse.
-const kappa = 0.5522847498
-
 // ellipseOps returns the ellipse inscribed in r.
 func ellipseOps(r typeset.Rect) []typeset.PathOp {
 	rx, ry := float64(r.Width/2), float64(r.Height/2)
-	cx, cy := r.X+rx, r.Y+ry
-	kx, ky := float64(kappa*rx), float64(kappa*ry)
-	curve := func(x1, y1, x2, y2, x, y float64) typeset.PathOp {
-		return typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: x1, Y: y1}, {X: x2, Y: y2}, {X: x, Y: y}}}
-	}
-	return []typeset.PathOp{
-		moveOp(cx+rx, cy),
-		curve(cx+rx, cy+ky, cx+kx, cy+ry, cx, cy+ry),
-		curve(cx-kx, cy+ry, cx-rx, cy+ky, cx-rx, cy),
-		curve(cx-rx, cy-ky, cx-kx, cy-ry, cx, cy-ry),
-		curve(cx+kx, cy-ry, cx+rx, cy-ky, cx+rx, cy),
-		{Kind: typeset.ClosePath},
-	}
+	return typeset.EllipseOps(r.X+rx, r.Y+ry, rx, ry)
 }
 
 // roundRectOps returns r with corners of radius rad.
 func roundRectOps(r typeset.Rect, rad float64) []typeset.PathOp {
 	rad = max(0, min(rad, float64(r.Width/2), float64(r.Height/2)))
-	k := float64(kappa * rad)
+	k := float64(typeset.Kappa * rad)
 	x0, y0, x1, y1 := r.X, r.Y, r.X+r.Width, r.Y+r.Height
 	curve := func(x1, y1, x2, y2, x, y float64) typeset.PathOp {
 		return typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: x1, Y: y1}, {X: x2, Y: y2}, {X: x, Y: y}}}
@@ -619,7 +603,7 @@ func (w *sheetReader) controlField(c *control, cd *ooxml.Element, n int, group s
 		return &sheet.DrawingField{
 			Field: f,
 			Page: func(ctx context.Context, box typeset.Rect) []typeset.Fragment {
-				return []typeset.Fragment{&typeset.Group{Clip: ooxml.RectPath(box), Content: c.text(ctx, fonts, box.X+captionInset, box.Y+float64(box.Height/2), 0, false)}}
+				return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(box)}, Content: c.text(ctx, fonts, box.X+captionInset, box.Y+float64(box.Height/2), 0, false)}}
 			},
 			Widget: func(_ context.Context, box typeset.Rect) (typeset.Rect, []typeset.Fragment, []typeset.Fragment, bool) {
 				// The widget holds the outline's outer half too.

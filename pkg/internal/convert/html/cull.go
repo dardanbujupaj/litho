@@ -84,11 +84,8 @@ func cullGroup(g *typeset.Group, m typeset.Matrix, clip area, depth int) (*types
 	if depth >= cullDepth {
 		return g, false
 	}
-	t := g.Transform
-	if t == (typeset.Matrix{}) {
-		t = typeset.Identity
-	}
-	gm := then(t, m)
+	t := g.Transform.OrIdentity()
+	gm := t.Then(m)
 	inner := clip
 	if g.Clip != nil {
 		if b, ok := opsArea(g.Clip.Ops, gm, 0); ok {
@@ -108,15 +105,6 @@ func cullGroup(g *typeset.Group, m typeset.Matrix, clip area, depth int) (*types
 	c := *g
 	c.Content = content
 	return &c, true
-}
-
-// then returns the transform that applies a, then b.
-func then(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.B*b.C), B: float64(a.A*b.B) + float64(a.B*b.D),
-		C: float64(a.C*b.A) + float64(a.D*b.C), D: float64(a.C*b.B) + float64(a.D*b.D),
-		E: float64(a.E*b.A) + float64(a.F*b.C) + b.E, F: float64(a.E*b.B) + float64(a.F*b.D) + b.F,
-	}
 }
 
 // fragmentArea returns a page-space area that holds everything the leaf
@@ -175,37 +163,52 @@ func textArea(t *typeset.Text, m typeset.Matrix) (area, bool) {
 // which hold the curves (a Bézier lies in the hull of its control points),
 // grown by pad in its own coordinates.
 func opsArea(ops []typeset.PathOp, m typeset.Matrix, pad float64) (area, bool) {
-	var pts []typeset.Point
-	for _, op := range ops {
+	b := noArea
+	for i := range ops {
+		op := &ops[i]
 		switch op.Kind {
 		case typeset.MoveTo, typeset.LineTo:
-			pts = append(pts, op.P[0])
+			b.add(op.P[0])
 		case typeset.CurveTo:
-			pts = append(pts, op.P[:]...)
+			for _, p := range op.P {
+				b.add(p)
+			}
 		case typeset.ClosePath:
 		}
 	}
-	return pointsArea(pts, m, pad)
+	return b.placed(m, pad)
 }
 
 // pointsArea returns the page-space bounds of pts grown by pad, each
 // corner of the grown box mapped through m, false for no point or a value
 // that is not finite.
 func pointsArea(pts []typeset.Point, m typeset.Matrix, pad float64) (area, bool) {
-	if len(pts) == 0 {
+	b := noArea
+	for _, p := range pts {
+		b.add(p)
+	}
+	return b.placed(m, pad)
+}
+
+// noArea is the area of no point, which [area.add] grows.
+var noArea = area{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+
+// add grows a to hold p.
+func (a *area) add(p typeset.Point) {
+	a.x0, a.x1 = min(a.x0, p.X), max(a.x1, p.X)
+	a.y0, a.y1 = min(a.y0, p.Y), max(a.y1, p.Y)
+}
+
+// placed returns the bounds on the page of a grown by pad and drawn under
+// m, and false for the area of no point or one that is not finite.
+func (a area) placed(m typeset.Matrix, pad float64) (area, bool) {
+	if a == noArea {
 		return area{}, false
 	}
-	x0, x1 := math.Inf(1), math.Inf(-1)
-	y0, y1 := math.Inf(1), math.Inf(-1)
-	for _, p := range pts {
-		x0, x1 = min(x0, p.X), max(x1, p.X)
-		y0, y1 = min(y0, p.Y), max(y1, p.Y)
-	}
-	x0, y0, x1, y1 = x0-pad, y0-pad, x1+pad, y1+pad
-	b := area{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+	x0, y0, x1, y1 := a.x0-pad, a.y0-pad, a.x1+pad, a.y1+pad
+	b := noArea
 	for _, c := range [4][2]float64{{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}} {
-		x := float64(m.A*c[0]) + float64(m.C*c[1]) + m.E
-		y := float64(m.B*c[0]) + float64(m.D*c[1]) + m.F
+		x, y := m.ApplyXY(c[0], c[1])
 		b.x0, b.x1 = min(b.x0, x), max(b.x1, x)
 		b.y0, b.y1 = min(b.y0, y), max(b.y1, y)
 	}

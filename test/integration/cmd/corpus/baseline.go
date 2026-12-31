@@ -373,6 +373,9 @@ func runCheck(ctx context.Context, args []string) int {
 	for _, line := range missing {
 		fmt.Fprintf(w, "missing in current run: %s\n", line)
 	}
+	for _, line := range loadErrors(board) {
+		fmt.Fprintf(w, "NOT SCORED: %s\n", line)
+	}
 	for _, line := range regressions {
 		fmt.Fprintf(w, "REGRESSION: %s\n", line)
 	}
@@ -384,6 +387,21 @@ func runCheck(ctx context.Context, args []string) int {
 	fmt.Fprintf(os.Stderr, "no regressions vs %s (improvements=%d, missing=%d)\n",
 		*baselinePath, len(improvements), len(missing))
 	return 0
+}
+
+// loadErrors lists the cells of board that could not be scored, each with its
+// reason. The baseline leaves such a cell out, so a comparison with it can only
+// tell that the cell is missing.
+func loadErrors(board *Scoreboard) []string {
+	var out []string
+	for _, c := range board.Corpora {
+		for _, fr := range c.Features {
+			if fr.LoadError != "" {
+				out = append(out, fmt.Sprintf("%s / %s: %s", c.Name, fr.Name, fr.LoadError))
+			}
+		}
+	}
+	return out
 }
 
 // baselineFromScoreboard captures the matched/mismatched/skipped

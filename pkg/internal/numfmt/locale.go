@@ -317,11 +317,7 @@ func (f *Format) WithLocale(loc models.Locale) *Format {
 			if c.system == sysTime {
 				code = d.codes[CodeTime]
 			}
-			if ns, err := scanSection(code); code != "" && err == nil {
-				ns.color, ns.op, ns.limit, ns.explicitCond = c.color, c.op, c.limit, c.explicitCond
-				ns.excel, ns.system = c.excel, c.system
-				c = *ns
-			}
+			c = *s.systemSection(code)
 		}
 		if !c.tagged {
 			c.loc = d
@@ -340,7 +336,7 @@ func (f *Format) WithLocale(loc models.Locale) *Format {
 		}
 		out.sections[i] = &c
 	}
-	return &out
+	return out.prepare()
 }
 
 // LocaleInfo is what a reader of typed text needs of a locale.
@@ -397,12 +393,13 @@ func Info(loc models.Locale) (LocaleInfo, bool) {
 func dateOrder(code string) string {
 	var out []byte
 	for i := 0; i < len(code); i++ {
-		c := code[i] &^ 0x20
-		switch c {
-		case '"':
+		if code[i] == '"' {
 			if j := strings.IndexByte(code[i+1:], '"'); j >= 0 {
 				i += j + 1
 			}
+			continue
+		}
+		switch c := code[i] &^ 0x20; c {
 		case 'D', 'M', 'Y':
 			if !slices.Contains(out, c) {
 				out = append(out, c)

@@ -103,10 +103,10 @@ func (r *reader) scene(el *odf.Element, pc *pageCtx) (*slides.Shape, bool) {
 		Shininess: defaultShininess,
 	}
 	if c, ok := odf.ParseColor(el.A(odf.NSDr3d, "ambient-color")); ok {
-		sp.Ambient = cssColor(c)
+		sp.Ambient = c.CSS()
 	}
 	if c, ok := odf.ParseColor(ss.graphic.Get("dr3d:specular-color")); ok {
-		sp.Specular = cssColor(c)
+		sp.Specular = c.CSS()
 	}
 	for _, l := range lights {
 		if l.A(odf.NSDr3d, "enabled") != "true" {
@@ -120,7 +120,7 @@ func (r *reader) scene(el *odf.Element, pc *pageCtx) (*slides.Shape, bool) {
 		}
 		sp.Lights = append(sp.Lights, slides.SceneLight{
 			Dir:      [3]float64{dir[0] / n, dir[1] / n, dir[2] / n},
-			Color:    cssColor(c),
+			Color:    c.CSS(),
 			Specular: l.A(odf.NSDr3d, "specular") == "true",
 		})
 	}

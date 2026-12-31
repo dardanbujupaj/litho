@@ -1,5 +1,6 @@
-// Package slides lays a presentation out as Impress prints one: a page per
-// slide, the slide's size, its background, and its shapes in stacking
+// Package slides lays a presentation out as its application prints it,
+// PowerPoint a PresentationML one and Impress an OpenDocument one: a page
+// per slide, the slide's size, its background, and its shapes in stacking
 // order, each a geometry with a fill and a line, a picture, a chart, a
 // table or a group, with the text of a shape laid out in its text box
 // (insets, anchor, wrapping, columns, autofit, bullets and numbering,
@@ -12,8 +13,8 @@
 //
 // The readers know their file format and nothing of pages; the builder
 // knows pages and nothing of any file format. A length anywhere in the
-// model is in points; an angle in degrees, clockwise. LibreOffice Impress
-// is the reference wherever the specifications (ECMA-376 Part 1, 19 and 20;
-// ODF 1.3 Part 3, 10) leave room or LibreOffice departs from them; see
-// [Convert].
+// model is in points; an angle in degrees, clockwise. Wherever the
+// specifications (ECMA-376 Part 1, 19 and 20; ODF 1.3 Part 3, 10) leave room
+// or the application departs from them, [Document.Fallback] says whose rules
+// apply; see [Convert].
 package slides

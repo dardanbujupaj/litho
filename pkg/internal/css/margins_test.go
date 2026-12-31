@@ -148,8 +148,8 @@ func TestPageIn_NoteArea(t *testing.T) {
 func TestPageIn_VarInMarginBox(t *testing.T) {
 	for _, tt := range []struct{ src, want string }{
 		{`@page { @top-center { content: var(--x, "a") } }`, "a"},
-		{`@page { --x: "b"; @top-center { content: var(--x) } }`, "b"},
-		{`@page { @top-center { --y: "c"; content: var(--y) } }`, "c"},
+		{`@page { --x: "b"; @top-center { content: var(--x, "a") } }`, "a"},
+		{`@page { @top-center { --y: "c"; content: var(--y, "a") } }`, "a"},
 	} {
 		ps := resolverOf(t, tt.src).pageInOf(t, PageSelector{Right: true}, nil)
 		tc := ps.MarginBoxes[MarginTopCenter]

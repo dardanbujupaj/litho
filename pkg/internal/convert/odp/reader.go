@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
+	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
@@ -29,7 +32,8 @@ type reader struct {
 	mem *limits.Budget
 	// model charges the slide model to mem as it is read.
 	model slides.Meter
-	ctx   context.Context
+	// ctx is the conversion's: a reader does not outlive it.
+	ctx context.Context
 	// paraFolds counts the paragraphs whose layers were folded
 	// ([reader.paraLayers]), which tests bound.
 	paraFolds int
@@ -37,6 +41,9 @@ type reader struct {
 	// annotate reads the pages' comments as their annotations write them
 	// (office.Options Comments).
 	annotate bool
+	// notesPages reads the shapes of the pages' notes beside their text
+	// ([slides.Slide.NotesShapes]), which print on the notes pages alone.
+	notesPages bool
 	// formFields makes the pages' form controls fields (office.Options
 	// FormFields): pageForms indexes the forms of the page being read,
 	// pageFields gathers its controls, fields counts the fields.
@@ -74,8 +81,18 @@ type reader struct {
 	// ([reader.template]).
 	placeholders map[*odf.MasterPage]map[string]typeset.Rect
 	templates    map[string]*odf.Element
+	// masters holds the shapes of the master pages read so far
+	// ([reader.masterShapes]).
+	masters map[masterKey][]*slides.Shape
+	// styleProps holds the properties of the styles read so far
+	// ([reader.layerOf]), and base those of the default one
+	// ([reader.baseLayer]).
+	styleProps map[*odf.Style]layer
+	base       *layer
 	// tabs holds the positions each style:tab-stops read lists.
-	tabs map[*odf.Element][]float64
+	tabs map[*odf.Element][]css.TabStop
+	// dashes holds the dash arrays made so far ([reader.dashArray]).
+	dashes map[dashKey][]float64
 	// layers maps a draw:layer name to its draw:display (ODF 1.3, Part 3,
 	// 10.2.3 and 19.153): always, screen, printer or none.
 	layers map[string]string
@@ -223,7 +240,7 @@ func (r *reader) tick() bool {
 // master page.
 func (r *reader) document(body *odf.Element) *slides.Document {
 	// Impress wraps Korean at its spaces alone.
-	doc := &slides.Document{Meta: r.metadata(), KeepHangulWords: true}
+	doc := &slides.Document{Meta: r.pkg.Metadata(), KeepHangulWords: true}
 	if doc.Meta.Lang == "" {
 		// A presentation whose metadata names no language states the
 		// language of its text in its default graphic style, which the
@@ -495,9 +512,10 @@ func (r *reader) slide(pg *odf.Element, n int) *slides.Slide {
 	pc := &pageCtx{scope: odf.ScopeContent, mp: mp, background: s.Background, number: n}
 	pc.decls(r, pg, dp)
 	if mp != nil && dp.Get("presentation:background-objects-visible") != "false" {
-		mc := *pc
-		mc.scope, mc.master = odf.ScopeStyles, true
-		s.Shapes = r.shapeList(mp.El.Children, &mc, 0)
+		shared := r.masterShapes(pc)
+		if r.model.Take(len(shared), int64(unsafe.Sizeof(shared[0])), "shapes") {
+			s.Shapes = slices.Clone(shared)
+		}
 	}
 	r.pageForms, r.pageFields = nil, nil
 	if forms := pg.Child(odf.NSOffice, "forms"); forms != nil {
@@ -510,10 +528,45 @@ func (r *reader) slide(pg *odf.Element, n int) *slides.Slide {
 	}
 	s.Title = r.title(pg, pc)
 	if notes := pg.Child(odf.NSPresentation, "notes"); notes != nil {
-		s.Notes, s.NotesFill, s.NotesLine = r.notes(notes, pc)
+		r.notes(s, notes, pc)
 		s.HasNotes = hasElements(notes)
 	}
 	return s
+}
+
+// masterKey names the shapes of a master page as a slide shows them: the page
+// and what its shapes take of the slide, the color an automatic text color
+// is chosen against ([oneColor]), its declarations and its display flags but
+// the header's, which no slide shows.
+type masterKey struct {
+	mp                               *odf.MasterPage
+	behind                           css.Color
+	colored                          bool
+	footer, header                   string
+	showFooter, showDate, showNumber bool
+	date                             *odf.Element
+}
+
+// masterShapes returns the shapes of the master page of the slide pc that
+// show on it, read once for the slides that show them alike, which share
+// them: no reader writes to them afterwards.
+func (r *reader) masterShapes(pc *pageCtx) []*slides.Shape {
+	key := masterKey{
+		mp: pc.mp, footer: pc.footer, header: pc.header, date: pc.date,
+		showFooter: pc.showFooter, showDate: pc.showDate, showNumber: pc.showNumber,
+	}
+	key.behind, key.colored = oneColor(pc.background)
+	if shapes, ok := r.masters[key]; ok {
+		return shapes
+	}
+	mc := *pc
+	mc.scope, mc.master = odf.ScopeStyles, true
+	shapes := r.shapeList(pc.mp.El.Children, &mc, 0)
+	if r.masters == nil {
+		r.masters = map[masterKey][]*slides.Shape{}
+	}
+	r.masters[key] = shapes
+	return shapes
 }
 
 // hasElements reports an element holding an element: a page's notes
@@ -564,76 +617,53 @@ func (r *reader) title(pg *odf.Element, pc *pageCtx) string {
 	return ""
 }
 
-// notes reads a page's presentation:notes (ODF 1.3, Part 3, 16.19): the
-// paragraphs of its notes placeholder (presentation:class notes), else
+// notes reads into s a page's presentation:notes (ODF 1.3, Part 3, 16.19):
+// the paragraphs of its notes placeholder (presentation:class notes), else
 // of the text frames it holds, which a converted document writes without
-// a class, with the fill and line of the notes placeholder's style.
+// a class, with the fill and line of the notes placeholder's style, and, when
+// notes pages print, its other shapes of no class.
 //
 // # Corpus evidence
 //
 //   - litho/odp: notes-pages' notes frames, of no style in a document of
 //     no styles, print on a filled and outlined box in white, the
 //     default graphic style's fill, line and text colour.
-func (r *reader) notes(notes *odf.Element, pc *pageCtx) ([]slides.Paragraph, slides.Fill, slides.Line) {
-	nc := *pc
-	var out, other []slides.Paragraph
-	var fill slides.Fill
-	var line slides.Line
+func (r *reader) notes(s *slides.Slide, notes *odf.Element, pc *pageCtx) {
+	var text []slides.Paragraph
+	var others []*odf.Element
+	textFrame := func(el *odf.Element) bool {
+		return el.Is(odf.NSDraw, "frame") && el.Child(odf.NSDraw, "text-box") != nil
+	}
 	for _, el := range notes.Children {
-		if !el.Is(odf.NSDraw, "frame") || el.A(odf.NSPresentation, "placeholder") == "true" {
+		class := el.A(odf.NSPresentation, "class")
+		if el.IsText() || el.A(odf.NSPresentation, "placeholder") == "true" {
 			continue
 		}
-		box := el.Child(odf.NSDraw, "text-box")
-		if box == nil {
+		if r.annotate && (el.Is(odf.NSOffice, "annotation") || el.Is(odf.NSOfficeOOO, "annotation")) {
+			r.warn("comments", warn.ContentUnsupported, warn.Omitted, "comments of a notes page are not written")
 			continue
 		}
-		ss := r.shapeStyle(el, &nc)
-		body := r.textBody(box, ss, &nc)
-		if el.A(odf.NSPresentation, "class") == "notes" {
-			if out == nil {
-				fill, line = r.fill(ss.graphic, "solid"), r.line(ss.graphic)
-			}
-			out = append(out, body.Paragraphs...)
-		} else {
-			other = append(other, body.Paragraphs...)
+		if class == "" {
+			others = append(others, el)
 		}
-	}
-	if len(out) == 0 {
-		out = other
-	}
-	return out, fill, line
-}
-
-// metadata reads meta.xml's office:meta (ODF 1.3, Part 3, 4): the title,
-// who created the document, else who edited it last, as LibreOffice writes
-// the PDF's author, the subject, else the description, the keywords, the
-// generator and the language; never a date.
-func (r *reader) metadata() typeset.Metadata {
-	var m typeset.Metadata
-	meta := odf.Section(r.pkg.Meta, "meta")
-	if meta == nil {
-		return m
-	}
-	get := func(space, local string) string {
-		return strings.Join(strings.Fields(meta.Child(space, local).TextContent()), " ")
-	}
-	m.Title = get(odf.NSDC, "title")
-	m.Author = get(odf.NSMeta, "initial-creator")
-	if m.Author == "" {
-		m.Author = get(odf.NSDC, "creator")
-	}
-	m.Subject = get(odf.NSDC, "subject")
-	if m.Subject == "" {
-		m.Subject = get(odf.NSDC, "description")
-	}
-	var kw []string
-	for _, k := range meta.All(odf.NSMeta, "keyword") {
-		if s := strings.TrimSpace(k.TextContent()); s != "" {
-			kw = append(kw, s)
+		if !textFrame(el) {
+			continue
 		}
+		ss := r.shapeStyle(el, pc)
+		body := r.textBody(el.Child(odf.NSDraw, "text-box"), ss, pc)
+		if class != "notes" {
+			text = append(text, body.Paragraphs...)
+			continue
+		}
+		if s.Notes == nil {
+			s.NotesFill, s.NotesLine = r.fill(ss.graphic, "solid"), r.line(ss.graphic)
+		}
+		s.Notes = append(s.Notes, body.Paragraphs...)
 	}
-	m.Keywords = strings.Join(kw, ", ")
-	m.Creator = get(odf.NSMeta, "generator")
-	m.Lang = get(odf.NSDC, "language")
-	return m
+	if len(s.Notes) == 0 {
+		s.Notes, others = text, slices.DeleteFunc(others, textFrame)
+	}
+	if r.notesPages {
+		s.NotesShapes = r.shapeList(others, pc, 0)
+	}
 }

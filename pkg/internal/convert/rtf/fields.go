@@ -15,20 +15,24 @@ type field struct {
 	// code is set while its instructions are read, result once its result
 	// started.
 	code, result bool
+	// shown is set once the result holds text.
+	shown bool
 	// text is the start of the instructions.
 	text string
 }
 
-// maxSymbolCode caps the instructions kept to read a SYMBOL from: past it
-// they are no SYMBOL's.
+// maxSymbolCode caps the instructions kept to read a SYMBOL from. Anti-DoS
+// guard, not spec-mandated: a SYMBOL states a code, a font and a size, far
+// under it.
 const maxSymbolCode = 256
 
 // symbolField returns the character a SYMBOL field stands for (17.16.5.64
 // SYMBOL), nil for another field: Word draws it from the instructions, and
-// the field states no result.
+// the field states no result. It is nil too where a result shows text, which
+// stands for the character.
 func (r *reader) symbolField(f *field) *ooxml.Element {
 	args := strings.Fields(f.text)
-	if len(args) < 2 || !strings.EqualFold(args[0], "SYMBOL") {
+	if f.shown || len(args) < 2 || !strings.EqualFold(args[0], "SYMBOL") {
 		return nil
 	}
 	code, err := strconv.ParseUint(args[1], 0, 16)
@@ -218,8 +222,14 @@ func (r *reader) openNote() {
 	holder := r.story
 	auto := holder.noteRef
 	holder.noteRef = false
-	props := r.group().char
+	// The note's group gets back what it opened with: the reference and the
+	// text before it are formatted by the holder's paragraph.
+	props, para := r.group().char, r.group().para
 	s := &story{part: "word/footnotes.xml", charge: &r.other, kind: noteStory}
+	// Pictures are related to the part the note ends in; \ftnalt changes it.
+	if !r.doc.pageNotes {
+		s.part = "word/endnotes.xml"
+	}
 	r.push(s, func(blocks []*ooxml.Element) {
 		i, name := 0, "footnote"
 		if s.endnote || !r.doc.pageNotes {
@@ -227,7 +237,7 @@ func (r *reader) openNote() {
 		}
 		id := strconv.Itoa(len(r.notes[i]) + 1)
 		r.notes[i] = append(r.notes[i], setAttrs(r.el(name, blocks...), "id", id))
-		r.group().char = props
+		r.group().char, r.group().para = props, para
 		ref := r.attrs(name+"Reference", "id", id)
 		if !auto {
 			ref.Attrs = append(ref.Attrs, attr("customMarkFollows", "1"))
@@ -242,8 +252,8 @@ type remarks struct {
 	comments []*ooxml.Element
 	initials string
 	writer   string
-	// spans maps the reference numbers of the ranges to the comments that
-	// close them.
+	// remark is the id the \atnref of the comment being read names, "" for
+	// none.
 	remark string
 }
 
@@ -266,12 +276,14 @@ func (r *reader) remarkDest(w string) bool {
 			return true
 		}
 		r.remark = ""
+		props, para := r.group().char, r.group().para
 		r.push(&story{part: "word/comments.xml", charge: &r.other, kind: remarkStory}, func(blocks []*ooxml.Element) {
 			id := r.remark
 			if id == "" {
 				id = "c" + strconv.Itoa(len(r.comments))
 			}
 			r.comments = append(r.comments, setAttrs(r.el("comment", blocks...), "id", id, "author", strings.TrimSpace(r.writer), "initials", r.initials))
+			r.group().char, r.group().para = props, para
 			r.addElem(r.attrs("commentReference", "id", id))
 		})
 	default:

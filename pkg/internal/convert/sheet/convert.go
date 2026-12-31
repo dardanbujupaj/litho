@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -39,6 +40,8 @@ const (
 
 // builder holds what one conversion shares.
 type builder struct {
+	// ctx is the conversion's, or that of one page built ahead: a builder
+	// does not outlive the conversion.
 	ctx   context.Context
 	doc   *Document
 	fonts *text.Fonts
@@ -65,6 +68,8 @@ type builder struct {
 	// vectors is what the lines and fills of the page being built are
 	// charged ([pageBuilder.chargeVectors]), given back once it is written.
 	vectors int64
+	// laid holds the margins laid out that later pages show again.
+	laid office.SharedMargins[marginsKey]
 	// record, when not nil, takes the warnings of a page built ahead
 	// ([pageAhead]).
 	record *[]pageNote
@@ -123,32 +128,36 @@ func (b *builder) warn(code warn.Code, effect warn.Effect, msg string) {
 // when ctx ends first, typeset.ErrInvalidOptions for options out of range
 // or a nil fonts or doc, text.ErrNoFonts for an index without faces, and
 // limits.ErrTooManyPages past the page cap, blank pages aside under
-// Excel's rules. The output depends on doc, fonts' index and opts alone.
+// Excel's rules unless the limits are strict. The output depends on doc,
+// fonts' index and opts alone.
 //
 // # Pages
 //
 // The sheets [Printed] selects print, in book order: every sheet that is
 // not hidden without a selection. A sheet that does not print still feeds
-// the formulas, charts and pivot tables of the sheets that do; a link to
-// it is dropped, and the page counts of the headers and footers count the
-// pages that print. A sheet prints each of its print areas, else its used
-// range (the cells with a value, a fill or a border, and its drawings),
-// cut into pages as Calc cuts it. Hidden rows and
+// the formulas, charts and pivot tables of the sheets that do. A link to
+// it leads to the first page under Calc's rules, and is dropped under
+// Excel's (Document.ExcelRules). The page counts of the headers and
+// footers count the pages that print. A sheet prints each of its print
+// areas, else its used range (the cells with a value, a fill or a border,
+// and its drawings), cut into pages as Calc cuts it. Hidden rows and
 // columns take no room. Columns fill a page's width less its margins at
 // the print scale, rows its height, the repeated rows and columns taking
 // their room from every page after the first; manual breaks start a page
 // unless the sheet fits that direction to pages. A fit to pages finds the
 // largest whole percent up to 100 at which the sheet fits, by Calc's
 // bisection. Under Calc's rules a page of rows and columns that hold no
-// value and no drawing is not printed; under Excel's every page up to the
-// last that holds something prints, the blank ones too
+// value, no border and no drawing is not printed, unless text or a merged
+// cell runs into it from the page on its left; under Excel's every page up
+// to the last that holds something prints, the blank ones too
 // ([sheetPlan.lastPrinted]). When those pages of the book pass MaxPages,
 // the pages that hold nothing are left out ([sheetPlan.contentPages]),
 // with one warning saying how many: the page limit refuses a book for the
-// pages that hold something alone. Pages number down then over, or over
-// then down, from the sheet's first page number or on from the previous
-// sheet, and the page count fields count the pages printed, as Calc
-// numbers the pages it prints when it leaves empty ones out.
+// pages that hold something alone. Strict limits refuse the book instead.
+// Pages number down then over, or over then down, from the sheet's first
+// page number or on from the previous sheet, and the page count fields
+// count the pages printed, as Calc numbers the pages it prints when it
+// leaves empty ones out.
 //
 // # Cells
 //
@@ -166,19 +175,18 @@ func (b *builder) warn(code warn.Code, effect warn.Effect, msg string) {
 //
 // # Pivot tables
 //
-// A sheet's pivot tables are rebuilt from their source cells before the
-// sheet is cut into pages, as Calc rebuilds them when it loads a
-// workbook: the area the file saved the output in is emptied, and the
-// output written in its place with Calc's captions ("Total Result",
-// "(empty)", the field names), its frames and its DataPilot cell styles.
+// Under Calc's rules a sheet's pivot tables are rebuilt from their source
+// cells before the sheet is cut into pages, as Calc rebuilds them when it
+// loads a workbook: the area the file saved the output in is emptied, and
+// the output written in its place with Calc's captions ("Total Result",
+// "(empty)", the field names), its frames and its DataPilot cell styles. A
+// table litho cannot rebuild prints as the file saved it, with a warning.
+// Under Excel's rules every pivot table's cells stay as saved.
 //
 // # Not supported
 //
 // The conditional formatting rules whose formula is not computed are
-// left out with a warning; right-to-left sheets are laid out left to
-// right with a warning; text rotated by other than a quarter turn starts
-// in the cell's corner, an approximation, with a warning; the accounting
-// underlines draw as plain ones.
+// left out with a warning; the accounting underlines draw as plain ones.
 func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.Options) (*typeset.Document, error) {
 	if err := opts.Validate(); err != nil {
 		return nil, err
@@ -218,6 +226,9 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 	if doc, err = b.applyPivots(doc); err != nil {
 		return nil, err
 	}
+	shared := *doc
+	shared.grids = make([]*grid, len(doc.Sheets))
+	doc = &shared
 	b.doc = doc
 	limit := opts.PageLimit()
 	var plans []*sheetPlan
@@ -568,7 +579,7 @@ func excelMargin(v float64) float64 {
 func (b *builder) planSheet(i int, sh *Sheet) (*sheetPlan, error) {
 	g := newGrid(b.ctx, b.doc, sh)
 	if g.largeMerges > 0 {
-		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("sheet %s merges more than %d cells into one; such a merge is drawn as its first cell", quote(sh.Name), maxMergeCells))
+		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("sheet %s merges more than %d cells into one; such a merge is drawn over the cells that show something", quote(sh.Name), maxMergeCells))
 	}
 	g.need = b.textNeed(g)
 	if g.cond != nil && !b.opts.PrintDate.IsZero() {
@@ -625,6 +636,9 @@ func (b *builder) planSheet(i int, sh *Sheet) (*sheetPlan, error) {
 			// LibreOffice's SinglePageSheets export sizes the page to the
 			// printed cells alone, without the file's margins, header or
 			// footer. The margins the caller asks for go around the cells.
+			if len(sp.cuts) > 1 {
+				b.warn(warn.PageSetupUnsupported, warn.Omitted, fmt.Sprintf("sheet %s has %d print areas, and its one page shows the first", quote(sh.Name), len(sp.cuts)))
+			}
 			sp.pages = sp.pages[:1]
 			limit := b.opts.FittedPageLimit()
 			if sp.pastSingle(limit) {
@@ -659,7 +673,7 @@ func (b *builder) renderPage(p *pagePlan, first bool, total int, built *builtPag
 	sp := p.sp
 	if p.notes != nil {
 		pg := &typeset.Page{Width: sp.width, Height: sp.height}
-		pg.Content = append(b.margins(p, first, p.number, total, sp.width, sp.height), p.notes.Content...)
+		pg.Content = slices.Concat(b.margins(p, first, total), p.notes.Content)
 		var st *typeset.StructElem
 		if p.noteTags != nil {
 			st = &typeset.StructElem{Kids: []*typeset.StructElem{p.noteTags}}
@@ -679,7 +693,7 @@ func (b *builder) renderPage(p *pagePlan, first bool, total int, built *builtPag
 	ox, oy := cellsOrigin(p, pb.dataW, pb.dataH)
 	pg := &typeset.Page{Width: sp.width, Height: sp.height, Fitted: sp.single}
 	if !sp.single {
-		pg.Content = append(pg.Content, b.margins(p, first, p.number, total, sp.width, sp.height)...)
+		pg.Content = append(pg.Content, b.margins(p, first, total)...)
 	}
 	grow := 0.0
 	clipW, clipH := pb.dataW, pb.dataH
@@ -693,7 +707,7 @@ func (b *builder) renderPage(p *pagePlan, first bool, total int, built *builtPag
 	}
 	pg.Content = append(pg.Content, &typeset.Group{
 		Transform: typeset.Matrix{A: z, D: z, E: ox, F: oy},
-		Clip:      &typeset.Path{Ops: rectOps(-grow, -grow, clipW, clipH), Fill: &typeset.Fill{}},
+		Clip:      &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: -grow, Y: -grow, Width: clipW, Height: clipH}), Fill: &typeset.Fill{}},
 		Opacity:   1,
 		Content:   frags,
 	})

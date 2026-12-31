@@ -22,7 +22,7 @@ import (
 // the rules make of a cell's own.
 const (
 	condRuleCost  = 80
-	condRangeCost = 80
+	condRangeCost = 128
 	condCellCost  = 96
 	condStyleCost = 768
 )
@@ -94,7 +94,7 @@ type condStats struct {
 }
 
 // condResult is what the rules give a cell: a differential style, a
-// colour scale's fill, a data bar.
+// colour scale's fill, a data bar, an icon set.
 type condResult struct {
 	style    *Style
 	scale    css.Color
@@ -115,14 +115,18 @@ type condStyleKey struct {
 // conditions is the conditional formatting of one sheet.
 type conditions struct {
 	rules []condRule
-	// formats are the formats that hold a cell, byRow finds those of a row,
-	// and active are the places in rules, rising, of the rules of the row at,
-	// -1 for none yet.
-	formats []*condFormat
-	byRow   rowIndex
-	active  []int32
-	at      int
-	styles  map[condStyleKey]*Style
+	// formats are the formats that hold a cell and byRow finds those of a
+	// row. near are the places in formats of those of the row at, -1 for none
+	// yet, and byColumn finds those of a column among them, when it is made
+	// ([conditions.enterRow]). active are the places in rules, rising, of the
+	// rules of near, or with byColumn of those of a cell.
+	formats  []*condFormat
+	byRow    rowIndex
+	near     []int
+	byColumn rowIndex
+	active   []int32
+	at       int
+	styles   map[condStyleKey]*Style
 	// doc and sheet place the sheet in its book, eval computes the
 	// rules' formulas, made on first use under ctx, the conversion's
 	// context: the conditions do not outlive the conversion.
@@ -271,30 +275,66 @@ func newConditions(ctx context.Context, doc *Document, sh *Sheet) *conditions {
 	return cs
 }
 
-// ofRow returns the places in rules, rising, of the rules whose format reaches
-// the row r.
-func (cs *conditions) ofRow(r int) []int32 {
-	if cs.at == r {
+// around returns the places in rules, rising, of the rules whose format may
+// hold the cell (r, c): those that reach the row r, and the column c too where
+// that leaves out most.
+func (cs *conditions) around(r, c int) []int32 {
+	if cs.at != r {
+		cs.enterRow(r)
+	}
+	if cs.byColumn.spans == nil {
 		return cs.active
 	}
-	cs.at, cs.active = r, cs.active[:0]
-	formats := 0
-	cs.byRow.holding(r, func(at int) bool {
-		formats++
-		cs.active = append(cs.active, cs.formats[at].rules...)
+	cs.active = cs.active[:0]
+	cs.byColumn.holding(c, func(i int) bool {
+		cs.active = append(cs.active, cs.formats[cs.near[i]].rules...)
 		return true
 	})
-	if formats > 1 {
-		slices.Sort(cs.active)
-	}
+	slices.Sort(cs.active)
 	return cs.active
+}
+
+// enterRow finds the formats that reach the row r, and indexes their columns
+// when they are more than [fewRanges] that each hold less than half of the
+// columns they reach together. A row the formats of the one before reach keeps
+// what was found for it.
+func (cs *conditions) enterRow(r int) {
+	cs.at = r
+	n, same := 0, true
+	cs.byRow.holding(r, func(at int) bool {
+		if same = same && n < len(cs.near) && cs.near[n] == at; !same {
+			cs.near = append(cs.near[:n], at)
+		}
+		n++
+		return true
+	})
+	if same && n == len(cs.near) {
+		return
+	}
+	cs.near, cs.byColumn = cs.near[:n], rowIndex{}
+	cs.active = cs.active[:0]
+	first, last, held := maxColumns, -1, int64(0)
+	for _, at := range cs.near {
+		f := cs.formats[at]
+		cs.active = append(cs.active, f.rules...)
+		first, last = min(first, f.ranges.box.FirstColumn), max(last, f.ranges.box.LastColumn)
+		held += int64(f.ranges.box.LastColumn - f.ranges.box.FirstColumn + 1)
+	}
+	slices.Sort(cs.active)
+	if n > fewRanges && held < int64(n)*int64(last-first+1)/2 {
+		cs.byColumn = newRowIndex(n, func(i int) Range {
+			box := cs.formats[cs.near[i]].ranges.box
+			return Range{FirstRow: box.FirstColumn, LastRow: box.LastColumn}
+		})
+	}
 }
 
 // condFormatsName is what a refusal calls what conditional formatting holds.
 const condFormatsName = "conditional formats"
 
-// evaluable reports a rule the builder evaluates: its operands constants,
-// its kind one of those whose operands are the cell's value.
+// evaluable reports a rule the builder evaluates: one with the formula or
+// the operands its kind needs, a RuleCellIs taking a formula in place of
+// its one operand.
 func evaluable(r *Rule) bool {
 	switch r.Kind {
 	case RuleExpression:
@@ -324,7 +364,8 @@ func evaluable(r *Rule) bool {
 // not evaluate, and why: the functions their formulas call that the
 // evaluator does not compute, then, sorted, the kinds of rule it leaves out
 // (icon sets of an unknown set, thresholds and operands given by
-// formulas, time periods without a print date, date conditions). An
+// formulas, time periods without a print date, date conditions, rules of
+// an unknown kind). An
 // expression counts when the evaluator does not compute it at the
 // format's first cell.
 func unevaluated(g *grid) (int, []string) {
@@ -541,7 +582,7 @@ func (cs *conditions) evaluate(g *grid, r, c int, cell *Cell) *condResult {
 func (cs *conditions) try(g *grid, r, c int, cell *Cell) *condResult {
 	var res condResult
 	hit := false
-	for _, i := range cs.ofRow(r) {
+	for _, i := range cs.around(r, c) {
 		if cs.steps++; cs.steps%condStepsPerCheck == 0 {
 			cs.ended = cs.ctx.Err() != nil
 		}
@@ -926,8 +967,9 @@ func mixColor(a, b css.Color, f float64) css.Color {
 }
 
 // overlayStyle returns base with the differential style diff over it and
-// the colour scale's fill: a font colour, bold, italic, an underline or a
-// strike diff sets, its fill, its border sides, its number format.
+// the colour scale's fill: a font colour, face, size, bold, italic, an
+// underline or a strike diff sets, its fill, its border sides, its number
+// format.
 func (cs *conditions) overlayStyle(base *Style, res *condResult) *Style {
 	key := condStyleKey{base: base, diff: res.style, scale: res.scale, hasScale: res.hasScale}
 	if st, ok := cs.styles[key]; ok {
@@ -1114,7 +1156,7 @@ func (b *pageBuilder) drawDataBar(u *unit) {
 	}
 	if math.Abs(z-a) > epsilon {
 		left, right := min(a, z), max(a, z)
-		c := colorOf(col)
+		c := typeset.Color(col)
 		fill := &typeset.Fill{Color: c}
 		if !rule.BarSolid {
 			clear := c
@@ -1125,11 +1167,11 @@ func (b *pageBuilder) drawDataBar(u *unit) {
 				Transform: typeset.Identity,
 			}}
 		}
-		b.fills = append(b.fills, &typeset.Path{Ops: rectOps(left, y, right-left, h), Fill: fill})
+		b.fills = append(b.fills, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: left, Y: y, Width: right - left, Height: h}), Fill: fill})
 	}
 	if zero > 0 && zero < 1 {
 		stroke := dataBarAxis
-		b.fills = append(b.fills, &typeset.Path{Ops: lineOps(at, y, at, y+h), Stroke: &stroke})
+		b.fills = append(b.fills, &typeset.Path{Ops: typeset.LineOps(at, y, at, y+h), Stroke: &stroke})
 	}
 }
 
@@ -1192,25 +1234,25 @@ func (b *pageBuilder) drawExcelBar(u *unit, zero, length float64, col css.Color,
 	}
 	if (z-a)*(z-at) > 0 && math.Abs(z-a) > epsilon {
 		left, right := min(a, z), max(a, z)
-		c := colorOf(col)
+		c := typeset.Color(col)
 		fill := &typeset.Fill{Color: c}
 		if !rule.BarSolid {
-			far := colorOf(fade(col, excelBarFade))
+			far := typeset.Color(fade(col, excelBarFade))
 			fill = &typeset.Fill{Shading: &typeset.Shading{
 				Kind: typeset.Axial, From: typeset.Point{X: a, Y: y}, To: typeset.Point{X: z, Y: y},
 				Stops:     []typeset.ColorStop{{Offset: 0, Color: c}, {Offset: 1, Color: far}},
 				Transform: typeset.Identity,
 			}}
 		}
-		b.fills = append(b.fills, &typeset.Path{Ops: rectOps(left, y, right-left, h), Fill: fill})
+		b.fills = append(b.fills, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: left, Y: y, Width: right - left, Height: h}), Fill: fill})
 		border := rule.BarBorder
 		if length < 0 {
 			border = rule.BarNegativeBorder
 		}
 		if border.A > 0 && right-left > excelBarLine && h > excelBarLine {
-			stroke := typeset.Stroke{Color: colorOf(border), Width: excelBarLine}
+			stroke := typeset.Stroke{Color: typeset.Color(border), Width: excelBarLine}
 			half := excelBarLine / 2
-			b.fills = append(b.fills, &typeset.Path{Ops: rectOps(left+half, y+half, right-left-excelBarLine, h-excelBarLine), Stroke: &stroke})
+			b.fills = append(b.fills, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: left + half, Y: y + half, Width: right - left - excelBarLine, Height: h - excelBarLine}), Stroke: &stroke})
 		}
 	}
 	if axis {
@@ -1218,8 +1260,8 @@ func (b *pageBuilder) drawExcelBar(u *unit, zero, length float64, col css.Color,
 		if c.A == 0 {
 			c = css.Color{A: 1}
 		}
-		stroke := typeset.Stroke{Color: colorOf(c), Width: excelBarLine, Dash: []float64{excelBarDash, excelBarGap}}
-		b.fills = append(b.fills, &typeset.Path{Ops: lineOps(at, u.y, at, u.y+u.h), Stroke: &stroke})
+		stroke := typeset.Stroke{Color: typeset.Color(c), Width: excelBarLine, Dash: []float64{excelBarDash, excelBarGap}}
+		b.fills = append(b.fills, &typeset.Path{Ops: typeset.LineOps(at, u.y, at, u.y+u.h), Stroke: &stroke})
 	}
 }
 

@@ -29,7 +29,7 @@ import (
 // down, its lines wrapped at marginTextWidth and clipped marginMetaRoom
 // above the box's bottom, with "..." where text is cut; the author and the
 // date, in Liberation Sans at marginMetaSize, marginMetaInset from the
-// box's left edge, on baselines marginAuthorBaseline and
+// box's left edge, each on one line cut at marginMetaWidth, on baselines marginAuthorBaseline and
 // marginDateBaseline above its bottom. A dashed line in the author's dark
 // colour runs from a mark under the end of the commented text along the
 // line to marginElbow left of the column, then to the box's top-left
@@ -78,6 +78,7 @@ const (
 	marginMetaRoom       = 15.21
 	marginMetaSize       = 6
 	marginMetaInset      = 1.7
+	marginMetaWidth      = 82.65
 	marginAuthorBaseline = 9.8
 	marginDateBaseline   = 3.05
 	marginElbow          = 14.5
@@ -115,25 +116,22 @@ var marginDash = []float64{2.8125, 1.6875}
 //     first two.
 var (
 	marginLight = [9]typeset.Color{
-		rgb(0xFF, 0xFF, 0x96), rgb(0x9C, 0xDC, 0xFF), rgb(0xED, 0xFF, 0xB2), rgb(0xFF, 0xC1, 0xFF), rgb(0xFF, 0x96, 0xA1),
-		rgb(0x96, 0xFF, 0xFF), rgb(0xFF, 0xFF, 0x96), rgb(0xCB, 0xEB, 0xFF), rgb(0xFF, 0xFF, 0x96),
+		typeset.RGB(0xFFFF96), typeset.RGB(0x9CDCFF), typeset.RGB(0xEDFFB2), typeset.RGB(0xFFC1FF), typeset.RGB(0xFF96A1),
+		typeset.RGB(0x96FFFF), typeset.RGB(0xFFFF96), typeset.RGB(0xCBEBFF), typeset.RGB(0xFFFF96),
 	}
 	marginDark = [9]typeset.Color{
-		rgb(0xC6, 0x92, 0x00), rgb(0x06, 0x46, 0xA2), rgb(0x57, 0x9D, 0x1C), rgb(0x69, 0x2B, 0x9D), rgb(0xC5, 0x00, 0x0B),
-		rgb(0x00, 0x80, 0x80), rgb(0x8C, 0x84, 0x00), rgb(0x35, 0x55, 0x6B), rgb(0xD1, 0x76, 0x00),
+		typeset.RGB(0xC69200), typeset.RGB(0x0646A2), typeset.RGB(0x579D1C), typeset.RGB(0x692B9D), typeset.RGB(0xC5000B),
+		typeset.RGB(0x008080), typeset.RGB(0x8C8400), typeset.RGB(0x35556B), typeset.RGB(0xD17600),
 	}
 )
-
-// rgb returns the opaque colour of the bytes r, g and b.
-func rgb(r, g, b uint8) typeset.Color {
-	return typeset.Color{R: float64(r) / 255, G: float64(g) / 255, B: float64(b) / 255, A: 1}
-}
 
 // MarginNotes prints the comments of a text document's pages beside them,
 // as Writer prints a document with its comments in the margin: [Page]
 // rewrites each page laid out with its comment marks. A MarginNotes
-// serves one conversion and does not outlive it.
+// serves one conversion and does not outlive it. It is not safe for
+// concurrent use.
 type MarginNotes struct {
+	// ctx is the conversion's, which the MarginNotes does not outlive.
 	ctx   context.Context
 	fonts *text.Fonts
 	// face and size are the face and size a comment's text is set in
@@ -249,12 +247,12 @@ type note struct {
 }
 
 // Page rewrites pg, laid out with its comment marks, as Writer prints it
-// with its comments in the margin: its content, links, fields and
-// boxes scaled by marginScale from its left edge and centred on its
-// height, each comment a box of real text in the column right of it,
-// tagged as a Note under the structure element of the text it covers,
-// which becomes a Span; the marks are dropped, as no annotation is
-// written. A comment's box prints on the page index of its last mark
+// with its comments in the margin: its content, links and fields
+// scaled by marginScale from its left edge and centred on its height,
+// its trim and bleed boxes dropped, each comment a box of real text in
+// the column right of it, tagged as a Note under the structure element of
+// the text it covers, which becomes a Span; the marks are dropped, as no
+// annotation is written. A comment's box prints on the page index of its last mark
 // ([MarginNotes.Prepare]); its other pages shade its text. It fails with
 // ctx's error or a text layout's.
 func (m *MarginNotes) Page(index int, pg *typeset.Page) error {
@@ -324,6 +322,9 @@ func (m *MarginNotes) Page(index int, pg *typeset.Page) error {
 	colX := float64(pg.Width*marginScale) + marginColumnGap
 	if shrink := placeNotes(notes, h); shrink < 1 {
 		m.warn(warn.ContentUnsupported, warn.Approximated, "comments that do not fit their page's column print in smaller boxes")
+	}
+	if last := notes[len(notes)-1]; last.top >= h {
+		m.warn(warn.ContentUnsupported, warn.Omitted, "comments past the end of their page's column are not shown")
 	}
 	for _, n := range notes {
 		if err := m.ctx.Err(); err != nil {
@@ -450,7 +451,7 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 		)
 	}
 	boxRect := typeset.Rect{X: x, Y: n.top, Width: marginBoxWidth, Height: boxH}
-	out = append(out, &typeset.Path{Ops: rectOps(boxRect), Fill: &typeset.Fill{Color: light}})
+	out = append(out, &typeset.Path{Ops: typeset.RectOps(boxRect), Fill: &typeset.Fill{Color: light}})
 	var txt []typeset.Fragment
 	metaRoom := marginMetaRoom
 	if n.c.Resolved {
@@ -482,7 +483,7 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 			if y-l.Ascent >= bottom {
 				break
 			}
-			txt = append(txt, place(l, x+0.05, y)...)
+			txt = append(txt, l.At(x+0.05, y)...)
 			y += l.Ascent + l.Descent
 		}
 		if cut {
@@ -490,11 +491,16 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 		}
 	}
 	if len(txt) > 0 {
-		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(textRoom)}, Content: txt})
+		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(textRoom)}, Content: txt})
 	}
 	if cut {
-		if dots, err := m.lines("...", m.face, float64(m.size*marginScale), marginBoxWidth); err == nil && len(dots) > 0 {
-			out = append(out, place(dots[0], x+marginEllipsisX, textRoom.Y+textRoom.Height+2.79)...)
+		m.warn(warn.ContentUnsupported, warn.Omitted, "the text of a comment past the lines its box holds is not shown")
+		dots, err := m.lines("...", m.face, float64(m.size*marginScale), marginBoxWidth)
+		if err != nil {
+			return nil, err
+		}
+		if len(dots) > 0 {
+			out = append(out, dots[0].At(x+marginEllipsisX, textRoom.Y+textRoom.Height+2.79)...)
 		}
 	}
 	meta := func(s string, base float64) error {
@@ -505,8 +511,11 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 		if err != nil || len(ls) == 0 {
 			return err
 		}
-		clip := typeset.Rect{X: x + marginMetaInset, Y: n.top + boxH - base - 5.4, Width: 82.65, Height: 6.7}
-		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip)}, Content: place(ls[0], x+marginMetaInset, n.top+boxH-base)})
+		if len(ls) > 1 || ls[0].Width > marginMetaWidth {
+			m.warn(warn.ContentUnsupported, warn.Omitted, "the author of a comment past the width of its box is not shown")
+		}
+		clip := typeset.Rect{X: x + marginMetaInset, Y: n.top + boxH - base - 5.4, Width: marginMetaWidth, Height: 6.7}
+		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(clip)}, Content: ls[0].At(x+marginMetaInset, n.top+boxH-base)})
 		return nil
 	}
 	rise := 0.0
@@ -525,7 +534,7 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 		if ls, err := m.lines("Resolved", "Liberation Sans", marginMetaSize, marginTextWidth); err != nil {
 			return nil, err
 		} else if len(ls) > 0 {
-			out = append(out, place(ls[0], x, n.top+boxH-marginDateBaseline+marginResolvedLine-marginResolvedRise)...)
+			out = append(out, ls[0].At(x, n.top+boxH-marginDateBaseline+marginResolvedLine-marginResolvedRise)...)
 		}
 	}
 	if elem != nil {
@@ -555,7 +564,7 @@ func (m *MarginNotes) dark(name string) typeset.Color {
 func shading(lines []typeset.Rect, color typeset.Color) []typeset.Fragment {
 	out := make([]typeset.Fragment, 0, len(lines))
 	for _, r := range lines {
-		out = append(out, &typeset.Group{Opacity: marginShade, Content: []typeset.Fragment{&typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: color}}}})
+		out = append(out, &typeset.Group{Opacity: marginShade, Content: []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: color}}}})
 	}
 	return out
 }
@@ -583,22 +592,6 @@ func adopt(frags []typeset.Fragment, e *typeset.StructElem) {
 			adopt(v.Content, e)
 		}
 	}
-}
-
-// place returns the glyph runs of l, its baseline starting at (x, y).
-func place(l text.Line, x, y float64) []typeset.Fragment {
-	out := make([]typeset.Fragment, 0, len(l.Runs))
-	for _, run := range l.Runs {
-		t := *run
-		t.Origin = typeset.Point{X: x + run.Origin.X, Y: y}
-		out = append(out, &t)
-	}
-	return out
-}
-
-// rectOps returns the outline of r.
-func rectOps(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{moveTo(r.X, r.Y), lineTo(r.X+r.Width, r.Y), lineTo(r.X+r.Width, r.Y+r.Height), lineTo(r.X, r.Y+r.Height), {Kind: typeset.ClosePath}}
 }
 
 func moveTo(x, y float64) typeset.PathOp {

@@ -117,10 +117,9 @@ type builder struct {
 	// are looked for in.
 	symbols     *office.SymbolCodes
 	symbolFonts *text.Fonts
-	// svgSheets holds the style elements of the document parsed for the
-	// inline SVG drawings, once for all of them, in document order; nil
-	// until the first drawing.
-	svgSheets []*svg.StyleSheet
+	// svgPage is the document as its inline SVG drawings see it, nil for a
+	// document without any.
+	svgPage *svg.Page
 	// media is the medium a <source media> and a sizes attribute are
 	// evaluated against.
 	media css.Media
@@ -382,7 +381,9 @@ func (b *builder) element(ctx context.Context, n *dom.Node, parent *css.Style, d
 			if n.Data != "svg" {
 				return nil, nil
 			}
-			return b.inlineSVG(ctx, n, b.computed.Style(n), depth)
+			st := b.computed.Style(n)
+			nodes, err := b.inlineSVG(ctx, n, st, depth)
+			return overflowing(nodes, st), err
 		}
 		if n.Namespace == "math" && n.Data == "math" && b.res.formulas != nil {
 			return b.mathElement(ctx, n, b.computed.Style(n)), nil
@@ -427,9 +428,9 @@ func (b *builder) styled(ctx context.Context, n *dom.Node, parent *css.Style, de
 		case atom.Wbr:
 			return []*layout.Node{{Kind: layout.Text, Style: parent, Text: "\u200b"}}, nil
 		case atom.Img:
-			return b.image(ctx, n, st), nil
+			return overflowing(b.image(ctx, n, st), st), nil
 		case atom.Video:
-			return b.video(ctx, n, st), nil
+			return overflowing(b.video(ctx, n, st), st), nil
 		case atom.Iframe:
 			return b.frame(n, st), nil
 		case atom.Frame:
@@ -602,21 +603,15 @@ func headerScope(n *dom.Node) typeset.TableScope {
 	if g := tr.Parent; g != nil && g.DataAtom == atom.Thead {
 		return typeset.ScopeColumn
 	}
-	first, data := true, false
-	for c := tr.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type != dom.ElementNode {
-			continue
-		}
-		if c == n && !first {
+	for c := n.PrevSibling; c != nil; c = c.PrevSibling {
+		if c.Type == dom.ElementNode {
 			return typeset.ScopeColumn
 		}
-		first = false
-		if c.DataAtom == atom.Td {
-			data = true
-		}
 	}
-	if data {
-		return typeset.ScopeRow
+	for c := n.NextSibling; c != nil; c = c.NextSibling {
+		if c.Type == dom.ElementNode && c.DataAtom == atom.Td {
+			return typeset.ScopeRow
+		}
 	}
 	return typeset.ScopeColumn
 }
@@ -676,7 +671,7 @@ func (b *builder) syntheticID() string {
 	for {
 		b.synthetic++
 		id := fmt.Sprintf("litho-heading-%d", b.synthetic)
-		if !b.scan.ids[id] {
+		if _, taken := b.scan.ids[id]; !taken {
 			return id
 		}
 	}
@@ -770,6 +765,24 @@ func (b *builder) image(ctx context.Context, n *dom.Node, st *css.Style) []*layo
 		}
 	}
 	return []*layout.Node{node}
+}
+
+// overflowing returns nodes, the boxes of an img, video or svg element
+// styled st, their pictures drawn past the content box when the element's
+// overflow is visible, which the user agent style sheet does not give it.
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium 159 draws an img and a video of overflow:
+//     visible and object-fit: cover past their boxes, and them and an svg
+//     element square under border-radius: 50%; it clips an iframe, an
+//     object, an embed, an image button and an element whose content is an
+//     image to the rounded content box under overflow: visible too.
+func overflowing(nodes []*layout.Node, st *css.Style) []*layout.Node {
+	for _, n := range nodes {
+		n.PictureOverflows = n.Kind == layout.Replaced && st.Overflow == css.OverflowVisible
+	}
+	return nodes
 }
 
 // video builds the replaced box of a video element styled st (HTML
@@ -951,6 +964,13 @@ func (b *builder) replacedByContent(ctx context.Context, n *dom.Node, st *css.St
 //     height 40px, a 100 by 40 box holding the icon and the text at its
 //     top left.
 func altImage(n *dom.Node, st *css.Style, alt string) []*layout.Node {
+	if st.ClipOnly() {
+		// The user agent style sheet clips a picture: text shows whole. The
+		// computed style is shared: the box takes a copy.
+		s := *st
+		s.Overflow = css.OverflowVisible
+		st = &s
+	}
 	node := &layout.Node{Kind: layout.Element, Style: st, Children: []*layout.Node{{Kind: layout.Text, Style: st, Text: alt}}}
 	node.ID, _ = attr(n, "id")
 	if lang, ok := attr(n, "lang"); ok {
@@ -1338,6 +1358,10 @@ var (
 //     options; a multiple select of two options as two rows and two empty
 //     ones.
 func (b *builder) listBox(n *dom.Node, st *css.Style, rows int, disabled bool) []*layout.Node {
+	// A size of a few digits asks for thousands of rows.
+	if !b.hold(int64(rows) * generatedCost) {
+		return nil
+	}
 	all := selectRows(n)
 	ctl := &layout.Control{Kind: layout.ControlListBox, Rows: rows, Disabled: disabled}
 	first, last := 0, -1
@@ -1363,9 +1387,20 @@ func (b *builder) listBox(n *dom.Node, st *css.Style, rows int, disabled bool) [
 	node := &layout.Node{Kind: layout.Element, Style: box, Control: ctl}
 	node.ID, _ = attr(n, "id")
 	formRole(node, n, typeset.PrintList, false)
+	// Rows alike share one style.
+	type look struct {
+		style                      *css.Style
+		heading, grouped, selected bool
+	}
+	styles := map[look]*css.Style{}
 	for i := first; i < len(all) && i < first+rows; i++ {
 		r := all[i]
-		rs := b.listRowStyle(r, st)
+		k := look{style: b.computed.Style(r.n), heading: r.heading, grouped: r.grouped, selected: r.selected}
+		rs := styles[k]
+		if rs == nil {
+			rs = b.listRowStyle(r, st)
+			styles[k] = rs
+		}
 		row := &layout.Node{Kind: layout.Element, Style: rs}
 		if r.label != "" {
 			row.Children = []*layout.Node{{Kind: layout.Text, Style: rs, Text: r.label}}

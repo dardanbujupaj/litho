@@ -1,9 +1,13 @@
 package office
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/iotest"
 
@@ -79,5 +83,73 @@ func TestHoldEntry(t *testing.T) {
 		if _, _, err := HoldEntry(&stopsAfter{t.Context(), 5}, mem, bytes.NewReader(make([]byte, 1<<20)), "a.xml", 1000, 0); !errors.Is(err, context.Canceled) || mem.Held() != held {
 			t.Errorf("a context that ends: %v, %d bytes charged", err, mem.Held()-held)
 		}
+	}
+}
+
+// TestOpenZip_ManyEntries opens an archive of more entries than the zip
+// format's first 16-bit count holds, charges them to the memory budget as the
+// directory is read, and reads an entry at no charge; past the budget it
+// names the field that raises it.
+func TestOpenZip_ManyEntries(t *testing.T) {
+	t.Parallel()
+	const entries = 1<<16 + 1
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for i := range entries {
+		if _, err := zw.CreateRaw(&zip.FileHeader{Name: strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.NewReader(b.Bytes())
+
+	_, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	zr, err := OpenZip(mem, data, data.Size())
+	if err != nil || len(zr.File) != entries {
+		t.Fatalf("%v, want an archive of %d entries", err, entries)
+	}
+	held := mem.Held()
+	if low := int64(entries * 47 * directoryByteCost / 2); held < low {
+		t.Errorf("%d bytes held for the entries, want at least %d", held, low)
+	}
+	rc, err := zr.File[entries-1].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(rc); err != nil || mem.Held() != held {
+		t.Errorf("reading an entry: %v, %d bytes held, want %d", err, mem.Held(), held)
+	}
+
+	_, mem, done = limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 8 << 20})
+	defer done()
+	if _, err := OpenZip(mem, data, data.Size()); errors.Is(err, ErrMalformed) || limits.Field(err) != "MaxConvertMemoryBytes" {
+		t.Errorf("past the budget: %v, want MaxConvertMemoryBytes named", err)
+	}
+}
+
+// TestOpenZip_FewEntriesAreFree checks that the directory of an ordinary
+// package charges nothing, and that what is no archive is malformed.
+func TestOpenZip_FewEntriesAreFree(t *testing.T) {
+	t.Parallel()
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for i := range 500 {
+		if _, err := zw.Create("word/media/image" + strconv.Itoa(i) + ".png"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	if _, err := OpenZip(mem, bytes.NewReader(b.Bytes()), int64(b.Len())); err != nil || mem.Held() != 0 {
+		t.Errorf("%v, %d bytes held, want none", err, mem.Held())
+	}
+	if _, err := OpenZip(mem, strings.NewReader("hello"), 5); !errors.Is(err, ErrMalformed) {
+		t.Errorf("no archive: %v, want ErrMalformed", err)
 	}
 }

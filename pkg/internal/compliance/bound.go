@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // maxRuleInstances caps the violations of one rule a validation run keeps:
@@ -218,6 +219,16 @@ func (s *violationSink) addLocatedf(rule Rule, values []any, where, format strin
 		return
 	}
 	s.keep(Violation{Rule: rule, Context: fmt.Sprintf(format, args...), values: values, where: where, located: true})
+}
+
+// addAtPath is [violationSink.addLocatedf] for a violation located at path,
+// which is spelled out only for a violation the sink builds.
+func (s *violationSink) addAtPath(rule Rule, values []any, path *treewalk.Path, located bool, format string, args ...any) {
+	if s.skips(rule) {
+		s.drop(rule)
+		return
+	}
+	s.keep(Violation{Rule: rule, Context: fmt.Sprintf(format, args...), values: values, where: path.String(), located: located})
 }
 
 // keep keeps v while its rule is under the cap, then the first violation of

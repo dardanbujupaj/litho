@@ -17,6 +17,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // matchForbiddenFiles matches the rules that forbid an attached file: ISO
@@ -227,14 +228,14 @@ func (r *fileRemoval) stripNamedSpecs(ctx context.Context) error {
 	if !inline {
 		return nil
 	}
-	return rewriteInlineFileSpecs(ctx, r.alloc, r.doc, func(container int, path string, spec ast.PdfDict) (ast.PdfObject, bool) {
-		at := fileSpecAt{object: container, path: path}
+	return rewriteInlineFileSpecs(ctx, r.alloc, r.doc, func(container int, path *treewalk.Path, spec ast.PdfDict) (ast.PdfObject, bool) {
+		at := fileSpecAt{object: container, path: path.String()}
 		rule, named := r.rules[at]
 		if _, embeds := spec["EF"]; !named || !embeds {
 			return nil, false
 		}
 		r.report(ctx, spec, at.String(), rule)
-		if strings.HasSuffix(path, "]") {
+		if strings.HasSuffix(at.path, "]") {
 			// An array entry has no other user: null is what the pruning
 			// of the array drops.
 			return ast.PdfNull{}, true
@@ -358,7 +359,7 @@ func (r *fileRemoval) pruneCatalog(ctx context.Context) {
 		return
 	}
 	var entries []mutations.EFEntry
-	truncated := mutations.CollectEmbeddedFileEntries(ctx, r.alloc, r.doc, tree, 0, &entries)
+	truncated := mutations.CollectEmbeddedFileEntries(ctx, r.alloc, r.doc, tree, &entries)
 
 	var kept []mutations.EFEntry
 	if r.treeRule != "" {
@@ -466,12 +467,12 @@ func (r *fileRemoval) names(obj ast.PdfObject) bool {
 func (r *fileRemoval) pruneAssociatedFiles(ctx context.Context) error {
 	_, err := walkNumberedObjects(ctx, r.alloc, r.doc,
 		func(_ int, d ast.PdfDict) (ast.PdfDict, bool) {
-			pruned, changed := r.withoutAssociations(ctx, d, 0)
+			pruned, changed := r.withoutAssociations(ctx, d)
 			nd, ok := pruned.(ast.PdfDict)
 			return nd, changed && ok
 		},
 		func(_ int, a ast.PdfArray) (ast.PdfArray, bool) {
-			pruned, changed := r.withoutAssociations(ctx, a, 0)
+			pruned, changed := r.withoutAssociations(ctx, a)
 			na, ok := pruned.(ast.PdfArray)
 			return na, changed && ok
 		})
@@ -481,17 +482,17 @@ func (r *fileRemoval) pruneAssociatedFiles(ctx context.Context) error {
 	return nil
 }
 
-// withoutAssociations returns obj, a direct value at depth below the top of an
-// object, with the /AF arrays in it pruned, and whether one was.
-func (r *fileRemoval) withoutAssociations(ctx context.Context, obj ast.PdfObject, depth int) (ast.PdfObject, bool) {
-	if depth > maxInlineFileSpecDepth || ctx.Err() != nil {
+// withoutAssociations returns obj, an object or a direct value in one, with
+// the /AF arrays in it pruned, and whether one was.
+func (r *fileRemoval) withoutAssociations(ctx context.Context, obj ast.PdfObject) (ast.PdfObject, bool) {
+	if ctx.Err() != nil {
 		return obj, false
 	}
 	switch v := obj.(type) {
 	case ast.PdfArray:
 		var rebuilt ast.PdfArray
 		for i, item := range v {
-			if pruned, changed := r.withoutAssociations(ctx, item, depth+1); changed {
+			if pruned, changed := r.withoutAssociations(ctx, item); changed {
 				if rebuilt == nil {
 					rebuilt = slices.Clone(v)
 				}
@@ -509,7 +510,7 @@ func (r *fileRemoval) withoutAssociations(ctx context.Context, obj ast.PdfObject
 				pruned, changed = r.prunedAF(ctx, value)
 			}
 			if !changed {
-				pruned, changed = r.withoutAssociations(ctx, value, depth+1)
+				pruned, changed = r.withoutAssociations(ctx, value)
 			}
 			if !changed {
 				continue

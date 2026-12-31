@@ -63,7 +63,7 @@ const (
 // alone.
 //
 // A three-dimensional chart with a view is drawn as a projection (see
-// [View3D]); trendline equations are not drawn.
+// [View3D]), without trendlines or error bars.
 func Render(ctx context.Context, fonts *text.Fonts, c *Chart, r typeset.Rect) []typeset.Fragment {
 	return render(ctx, fonts, c, r, nil)
 }
@@ -312,15 +312,7 @@ func (rd *renderer) paint(ops []typeset.PathOp, fill *Paint, border *Stroke) {
 func opsBounds(ops []typeset.PathOp) typeset.Rect {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-			n = 0
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, pt := range op.P[:n] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			x0, y0, x1, y1 = math.Min(x0, pt.X), math.Min(y0, pt.Y), math.Max(x1, pt.X), math.Max(y1, pt.Y)
 		}
 	}
@@ -397,7 +389,7 @@ func (rd *renderer) areaPath(r typeset.Rect) *typeset.Path {
 // quarter circles of radius rad.
 func roundedRectPath(r typeset.Rect, rad float64) *typeset.Path {
 	x0, y0, x1, y1 := r.X, r.Y, r.X+r.Width, r.Y+r.Height
-	k := float64(rad * (1 - kappa))
+	k := float64(rad * (1 - typeset.Kappa))
 	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
 	return &typeset.Path{Ops: []typeset.PathOp{
 		{Kind: typeset.MoveTo, P: [3]typeset.Point{pt(x0+rad, y0)}},
@@ -414,16 +406,7 @@ func roundedRectPath(r typeset.Rect, rad float64) *typeset.Path {
 }
 
 // rectPath returns the outline of r.
-func rectPath(r typeset.Rect) *typeset.Path {
-	x0, y0, x1, y1 := r.X, r.Y, r.X+r.Width, r.Y+r.Height
-	return &typeset.Path{Ops: []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x0, Y: y0}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x1, Y: y0}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x1, Y: y1}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x0, Y: y1}}},
-		{Kind: typeset.ClosePath},
-	}}
-}
+func rectPath(r typeset.Rect) *typeset.Path { return &typeset.Path{Ops: typeset.RectOps(r)} }
 
 // line returns a straight segment stroked with s, nil for no stroke.
 func line(x0, y0, x1, y1 float64, s *Stroke) *typeset.Path {

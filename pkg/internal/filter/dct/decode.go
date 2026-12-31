@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 
@@ -68,6 +69,8 @@ type component struct {
 	// and coeffs holds bw*bh blocks of 64 coefficients in row-major order.
 	bw, bh int
 	coeffs []int16
+	// scanned reports that a scan coded the component's DC coefficients.
+	scanned bool
 	// pred is the DC prediction, 64 bits wide: the differences of damaged
 	// data can add up past 32.
 	pred int64
@@ -91,6 +94,9 @@ type decoder struct {
 	maxSamples        int64
 	blocksSinceCtx    int
 	sawFrame, sawScan bool
+	// partial reports that the image lacks part of its coded data: see
+	// [ErrPartial].
+	partial bool
 	// checkOnly stops the walk of the marker segments at the first scan,
 	// whose coded data starts at firstScanData, and allocates no plane: see
 	// [Check].
@@ -100,8 +106,11 @@ type decoder struct {
 	// coeffs, and skips the AC scans of a progressive frame: see
 	// [DecodeDC].
 	dcOnly bool
-	// dcBlock is the block a DC-only decode reads one block into.
+	// dcBlock is the block a decode that keeps none whole reads each into.
 	dcBlock [64]int16
+	// countOnly has a sequential frame's scans read for the blocks they hold,
+	// each into dcBlock, and no plane allocated: see [EndsEarly].
+	countOnly bool
 	// rows, when not nil, has coeffs hold one row of MCUs at a time and
 	// receives each as the scan completes it: see [RowDecoder].
 	rows func(my int) error
@@ -119,31 +128,68 @@ type decoder struct {
 // past it fails with [ErrLimit] before anything is allocated.
 //
 // Decode tolerates the damage other readers render through: a scan whose
-// data ends early keeps the blocks decoded before the end, a component
-// identifier repeated in the frame is matched by position, a height of zero
-// is taken from a DNL marker, and a frame that declares more lines than the
-// image states, a placeholder a streaming encoder never corrected, is decoded
-// to the stated height.
+// data is damaged or ends early keeps the blocks decoded before the damage and
+// resumes at the next restart marker, a malformed segment after a scan ends
+// the image there, a component identifier repeated in the frame is matched by
+// position, a height of zero is taken from a DNL marker, and a frame that
+// declares more lines than the image states, a placeholder a streaming encoder
+// never corrected, is decoded to the stated height. It does not say that an
+// image lacks part of its data: [DecodeChecked] does.
 //
 // It returns the samples, the component count, the width and the height. Data
 // it cannot read fails with [ErrMalformed], a coding it lacks with
 // [ErrUnsupported], and a cancelled ctx with the context's error.
 func Decode(ctx context.Context, data []byte, colorTransform, statedHeight int, maxSamples int64) ([]byte, int, int, int, error) {
+	out, comps, w, h, err := DecodeChecked(ctx, data, colorTransform, statedHeight, maxSamples)
+	if errors.Is(err, ErrPartial) {
+		err = nil
+	}
+	return out, comps, w, h, err
+}
+
+// DecodeChecked is [Decode] for a caller that must know whether the image is
+// whole: it returns what Decode does, with [ErrPartial] when the image lacks
+// part of its coded data.
+func DecodeChecked(ctx context.Context, data []byte, colorTransform, statedHeight int, maxSamples int64) ([]byte, int, int, int, error) {
 	d := &decoder{data: data, statedHeight: statedHeight, maxSamples: maxSamples}
-	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-		return nil, 0, 0, 0, fmt.Errorf("%w: no start-of-image marker", ErrMalformed)
-	}
-	if err := d.decodeSegments(ctx); err != nil {
+	if err := d.decodeImage(ctx); err != nil {
 		return nil, 0, 0, 0, err
-	}
-	if !d.sawScan {
-		return nil, 0, 0, 0, fmt.Errorf("%w: no scan", ErrMalformed)
 	}
 	out, err := d.pixels(ctx, colorTransform)
 	if err != nil {
 		return nil, 0, 0, 0, err
 	}
-	return out, len(d.comps), d.width, d.height, nil
+	if d.partial {
+		err = ErrPartial
+	}
+	return out, len(d.comps), d.width, d.height, err
+}
+
+// hasStart reports whether data starts with a start-of-image marker and is long
+// enough to hold another marker (T.81, B.2.1).
+func hasStart(data []byte) bool {
+	return len(data) >= 4 && data[0] == 0xFF && data[1] == 0xD8
+}
+
+// decodeImage reads the whole of d's data, which must hold a scan.
+func (d *decoder) decodeImage(ctx context.Context) error {
+	if !hasStart(d.data) {
+		return fmt.Errorf("%w: no start-of-image marker", ErrMalformed)
+	}
+	switch err := d.decodeSegments(ctx); {
+	case d.sawScan && errors.Is(err, ErrMalformed):
+		// The scans before the segment gave an image.
+		d.partial = true
+	case err != nil:
+		return err
+	}
+	if !d.sawScan {
+		return fmt.Errorf("%w: no scan", ErrMalformed)
+	}
+	for _, c := range d.comps {
+		d.partial = d.partial || !c.scanned
+	}
+	return nil
 }
 
 // Check reports, from the marker segments before the first scan alone,
@@ -165,14 +211,8 @@ func Decode(ctx context.Context, data []byte, colorTransform, statedHeight int, 
 // where Check reports nothing.
 func Check(ctx context.Context, data []byte, statedHeight int, maxSamples int64) (settled bool, err error) {
 	d := &decoder{data: data, statedHeight: statedHeight, maxSamples: maxSamples, checkOnly: true}
-	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-		return true, fmt.Errorf("%w: no start-of-image marker", ErrMalformed)
-	}
-	if err := d.decodeSegments(ctx); err != nil {
+	if err := d.decodeImage(ctx); err != nil {
 		return true, err
-	}
-	if !d.sawScan {
-		return true, fmt.Errorf("%w: no scan", ErrMalformed)
 	}
 	if err := ctx.Err(); err != nil {
 		return true, err
@@ -201,7 +241,9 @@ func hasFrameMarker(data []byte) bool {
 	}
 }
 
-// decodeSegments walks the marker segments and decodes each scan.
+// decodeSegments walks the marker segments and decodes each scan. A
+// progressive image without its end-of-image marker (T.81, B.2.1) is partial:
+// nothing else says that its last scans are missing.
 func (d *decoder) decodeSegments(ctx context.Context) error {
 	p := 2
 	for p+1 < len(d.data) {
@@ -222,7 +264,7 @@ func (d *decoder) decodeSegments(ctx context.Context) error {
 			return nil
 		}
 		if p+4 > len(d.data) {
-			return nil
+			break
 		}
 		length := int(binary.BigEndian.Uint16(d.data[p+2:]))
 		if length < 2 || p+2+length > len(d.data) {
@@ -268,6 +310,7 @@ func (d *decoder) decodeSegments(ctx context.Context) error {
 		}
 		p += 2 + length
 	}
+	d.partial = d.partial || d.progressive
 	return nil
 }
 
@@ -337,6 +380,9 @@ func (d *decoder) frame(b []byte, progressive bool) error {
 	if d.rows != nil {
 		return d.rowFrame()
 	}
+	if d.countOnly {
+		return nil
+	}
 	for _, c := range d.comps {
 		// The padded blocks of a frame the sample cap admits may pass a
 		// 32-bit int by the padding alone.
@@ -382,29 +428,20 @@ func (d *decoder) quantTables(b []byte) error {
 	return nil
 }
 
-// huffmanTables reads a DHT segment (T.81, B.2.4.2).
+// huffmanTables reads a DHT segment (T.81, B.2.4.2), passing over bytes too
+// few for a table at its end.
 func (d *decoder) huffmanTables(b []byte) error {
 	for len(b) >= 17 {
-		tc, th := b[0]>>4, int(b[0]&15)
-		var counts [16]byte
-		copy(counts[:], b[1:17])
-		total := 0
-		for _, c := range counts {
-			total += int(c)
-		}
-		if tc > 1 || th > 3 || len(b) < 17+total {
-			return fmt.Errorf("%w: Huffman table %d/%d", ErrMalformed, tc, th)
-		}
-		h, err := newHuffman(counts, b[17:17+total])
+		class, slot, h, rest, err := nextTable(b, len(d.dc))
 		if err != nil {
 			return err
 		}
-		if tc == 0 {
-			d.dc[th] = h
+		if class == 0 {
+			d.dc[slot] = h
 		} else {
-			d.ac[th] = h
+			d.ac[slot] = h
 		}
-		b = b[17+total:]
+		b = rest
 	}
 	return nil
 }
@@ -487,13 +524,16 @@ func (d *decoder) scan(ctx context.Context, b []byte, dataStart int) (int, error
 		// An AC band changes no block's mean.
 		return r.nextMarker(), nil
 	}
-	for _, c := range d.comps {
-		c.pred = 0
+	for _, s := range sc {
+		s.c.scanned = s.c.scanned || ss == 0
 	}
-	d.eobrun = 0
+	d.resetPredictions()
 	block := func(s scanComp, bx, by int) error {
 		if d.dcOnly {
 			return d.dcOnlyBlock(r, s, bx, by, ah, al)
+		}
+		if d.countOnly {
+			return d.baseline(r, s, d.dcBlock[:])
 		}
 		if d.rows != nil {
 			by %= s.c.v
@@ -527,13 +567,18 @@ func (d *decoder) scan(ctx context.Context, b []byte, dataStart int) (int, error
 	if ns == 1 {
 		rowUnits = sc[0].c.v
 	}
-	for u := 0; u < units; u++ {
-		if d.restartInterval > 0 && u > 0 && u%d.restartInterval == 0 {
-			r.restart()
-			for _, c := range d.comps {
-				c.pred = 0
+	interval := d.restartInterval
+	for u := 0; u < units; {
+		if interval > 0 && u > 0 && u%interval == 0 {
+			missing, ok := r.restart(u/interval - 1)
+			if !ok || missing > 0 {
+				d.partial = true
 			}
-			d.eobrun = 0
+			u += missing * interval // fits int: at most 2 x 65535 past the units
+			if !ok || u >= units {
+				break
+			}
+			d.resetPredictions()
 		}
 		if d.blocksSinceCtx++; d.blocksSinceCtx >= ctxBlocks {
 			d.blocksSinceCtx = 0
@@ -542,11 +587,11 @@ func (d *decoder) scan(ctx context.Context, b []byte, dataStart int) (int, error
 			}
 		}
 		ux, uy := u%perRow, u/perRow
-		if d.rows != nil && ux == 0 && uy > 0 && uy%rowUnits == 0 {
-			if err := d.rows(uy/rowUnits - 1); err != nil {
+		for d.rows != nil && done < uy/rowUnits {
+			if err := d.rows(done); err != nil {
 				return 0, err
 			}
-			done = uy / rowUnits
+			done++
 		}
 		var err error
 		if ns == 1 {
@@ -563,21 +608,37 @@ func (d *decoder) scan(ctx context.Context, b []byte, dataStart int) (int, error
 				}
 			}
 		}
+		if err == nil && !r.exhausted() {
+			u++
+			continue
+		}
 		// Damaged data, or data that ends before the scan does, ends the
-		// scan: the blocks decoded so far stand, the rest keep what earlier
-		// scans gave them.
-		if err != nil || r.exhausted() {
+		// restart interval, or the scan of an image without them: the blocks
+		// decoded so far stand, and those it lacks keep what earlier scans
+		// gave them. The next interval depends on none of them (T.81, E.2.4).
+		d.partial = true
+		if interval == 0 {
 			break
 		}
+		u += interval - u%interval // fits int: at most 65535 past the units
 	}
 	if d.rows != nil {
-		for my := done; my < d.mcusY; my++ {
-			if err := d.rows(my); err != nil {
+		for ; done < d.mcusY; done++ {
+			if err := d.rows(done); err != nil {
 				return 0, err
 			}
 		}
 	}
-	return r.nextMarker(), nil //nolint:nilerr // Damaged scan data ends the scan, keeping the blocks decoded (see above).
+	return r.nextMarker(), nil
+}
+
+// resetPredictions sets the state a scan and each of its restart intervals
+// start from (T.81, F.1.1.5.1 and G.1.2.2).
+func (d *decoder) resetPredictions() {
+	for _, c := range d.comps {
+		c.pred = 0
+	}
+	d.eobrun = 0
 }
 
 // baseline decodes one block of a sequential scan (T.81, F.2.2).

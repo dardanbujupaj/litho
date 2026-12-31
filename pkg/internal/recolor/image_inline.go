@@ -104,7 +104,7 @@ func (im *Images) convertInline(ctx context.Context, dict ast.PdfDict, data []by
 		}
 		stream["ColorSpace"], viaResource = resolved, named
 	}
-	if lastFilter(ctx, im.doc, full) == "DCTDecode" {
+	if document.LastFilter(ctx, im.doc, full) == "DCTDecode" {
 		// A JPEG opens with its SOI marker; white space before it is the
 		// end of line some writers put after ID.
 		data = bytes.TrimLeft(data, "\x00\t\n\f\r ")

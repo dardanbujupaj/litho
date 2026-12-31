@@ -241,9 +241,8 @@ func TestFixFigureAlt_NestedFigureCollected(t *testing.T) {
 	}
 }
 
-func TestFixFigureAlt_DepthBoundCapsCollection(t *testing.T) {
-	// A Figure buried beyond MaxStructTreeWalkDepth must not be collected, so a
-	// pathologically deep tree cannot drive the walk into unbounded recursion.
+func TestFixFigureAlt_DeepTree(t *testing.T) {
+	// A Figure is given its text however deep the tree holds it.
 	objs := []string{
 		"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 4 0 R >>",
 		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -251,7 +250,7 @@ func TestFixFigureAlt_DepthBoundCapsCollection(t *testing.T) {
 		"<< /Type /StructTreeRoot /K 5 0 R >>",
 	}
 	const firstSect = 5
-	chain := compliance.MaxStructTreeWalkDepth + 10
+	const chain = 10_000
 	for i := range chain {
 		obj := firstSect + i
 		parent := obj - 1
@@ -269,8 +268,8 @@ func TestFixFigureAlt_DepthBoundCapsCollection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fixFigureAlt: %v", err)
 	}
-	if len(descs) != 0 || len(alloc.Pending()) != 0 {
-		t.Errorf("a figure beyond the depth bound must not be collected: descs=%v pending=%d", descs, len(alloc.Pending()))
+	if len(descs) != 1 || pendingDict(t, alloc, figObj)["Alt"] == nil {
+		t.Errorf("the figure %d elements deep kept no /Alt: descs=%v pending=%d", chain, descs, len(alloc.Pending()))
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // maxCMapRangeCodes caps the codes the range entries of one CMap program
@@ -15,7 +17,8 @@ import (
 // billions of codes per megabyte. A code space of two-byte codes holds 65536
 // codes, and the cap allows four times that, the bound [maxBCMapRangeCodes]
 // puts on the binary CMaps litho bundles. A program past it fails to parse
-// with [ErrCMapTooLarge]. Entries mapping one code each (bfchar, cidchar, a
+// with [ErrCMapTooLarge], and a raised stream budget raises it in proportion
+// ([newParseBudget]). Entries mapping one code each (bfchar, cidchar, a
 // bfrange array) cost their own input bytes and are bounded by the stream
 // budget instead.
 //
@@ -30,7 +33,8 @@ const maxCMapRangeCodes = maxBCMapRangeCodes
 // maxCodeSpaceRanges caps the codespace ranges one CMap program declares.
 // Anti-DoS guard, not spec-mandated: every code a content stream shows is
 // tested against each range in turn, so the count multiplies the cost of
-// every shown byte. A program past it fails to parse with [ErrCMapTooLarge].
+// every shown byte. A program past it fails to parse with [ErrCMapTooLarge],
+// and a raised stream budget raises it in proportion.
 //
 // # Corpus evidence
 //
@@ -58,12 +62,24 @@ const ctxCheckInterval = 1024
 type parseBudget struct {
 	rangeCodes, maxRangeCodes int
 	codeSpaces, maxCodeSpaces int
+	maxNotdefs                int
 	steps                     int
 }
 
-// newParseBudget returns the budget one CMap program parses under.
-func newParseBudget() *parseBudget {
-	return &parseBudget{maxRangeCodes: maxCMapRangeCodes, maxCodeSpaces: maxCodeSpaceRanges}
+// newParseBudget returns the budget one CMap program parses under: the caps of
+// this package, scaled with the stream budget of lim ([limits.ScaleStreamCap]).
+func newParseBudget(lim models.Limits) *parseBudget {
+	return &parseBudget{
+		maxRangeCodes: intconv.Clamp(limits.ScaleStreamCap(lim, maxCMapRangeCodes)),
+		maxCodeSpaces: intconv.Clamp(limits.ScaleStreamCap(lim, maxCodeSpaceRanges)),
+		maxNotdefs:    intconv.Clamp(limits.ScaleStreamCap(lim, maxNotdefEntries)),
+	}
+}
+
+// tooManyNotdefs returns the refusal of a CMap of more notdef entries than b
+// admits.
+func (b *parseBudget) tooManyNotdefs() error {
+	return fmt.Errorf("more than %d notdef entries: %w", b.maxNotdefs, ErrCMapTooLarge)
 }
 
 // step counts one unit of work and checks ctx every [ctxCheckInterval] units.

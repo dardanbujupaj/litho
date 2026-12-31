@@ -21,9 +21,9 @@ import (
 // device family whatever Default colour space the resources define for it
 // (ISO 32000-1, 8.6.5.6), and a soft mask's group, which shapes opacity rather
 // than colour (11.6.5.2), is not walked. Each stream is read once, and the
-// walk stops at the form nesting budget of [models.Limits].
+// call fails for a stream or a colour space nested deeper than 256 levels.
 func (r *Reader) ExtractColorSpaces(ctx context.Context, pageNum int) (_ []models.ColorSpaceUse, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractColorSpaces", &err)
 	page, err := r.resolvePage(ctx, pageNum)
 	if err != nil {

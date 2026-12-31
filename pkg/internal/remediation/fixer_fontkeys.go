@@ -84,12 +84,12 @@ func fixFontKeys(ctx context.Context, alloc *writer.ObjAllocator, doc *document.
 			}
 
 			needType := false
-			if t, _ := fd["Type"].(ast.PdfName); t != "Font" {
+			if t, _ := liveValue(ctx, alloc, doc, fd["Type"]).(ast.PdfName); t != "Font" {
 				needType = true
 			}
 
 			var baseFont ast.PdfName
-			subtype, _ := fd["Subtype"].(ast.PdfName)
+			subtype, _ := liveValue(ctx, alloc, doc, fd["Subtype"]).(ast.PdfName)
 			if _, has := fd["BaseFont"]; !has && subtype != "Type3" {
 				if desc, derr := document.ResolveDict(ctx, doc, fd["FontDescriptor"]); derr == nil && desc != nil {
 					if fn, _ := document.ResolveName(ctx, doc, desc["FontName"]); fn != "" {

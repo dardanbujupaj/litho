@@ -31,9 +31,9 @@ func adjustValues(p *Element) []shape.Adjust {
 		if !gd.Is(NSA, "gd") {
 			continue
 		}
-		// An adjustment value is "val n" (20.1.9.5 avLst); a formula
-		// over other guides has no meaning before the preset's own are
-		// evaluated, and is ignored.
+		// An adjustment value is "val n" (20.1.9.5 avLst). Another
+		// operator has no meaning before the preset's own guides are
+		// evaluated, and is ignored. A val with no numeric operand reads 0.
 		op, args, ok := shape.ParseFormula(attrOr(gd, "fmla"), nil)
 		if !ok || op != shape.OpVal || args[0].Kind != shape.ArgConst {
 			continue
@@ -96,6 +96,9 @@ func ParseCustomGeometry(el *Element) *shape.Custom {
 // pathSize reads a path's w or h (20.1.10.42 ST_PositiveCoordinate), 0
 // when absent or invalid.
 func pathSize(s string) float64 {
+	if s == "" { // an absent attribute: ParseFloat would allocate its error
+		return 0
+	}
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil || !numeric.Positive(v) || v > maxPathSize {
 		return 0
@@ -127,8 +130,11 @@ func FillMode(s string) shape.FillMode {
 // pathCommand adds the command k of a path (20.1.9.15 path: moveTo, lnTo,
 // arcTo, quadBezTo, cubicBezTo, close) to d.
 func pathCommand(d *shape.DrawingML, k *Element) {
+	// The operands of a cubic, the most a command takes here. d keeps no
+	// operand slice, so they stay on the stack.
+	var buf [6]string
 	pts := func(n int) []string {
-		var s []string
+		s := buf[:0]
 		for _, pt := range k.Kids() {
 			if pt.Is(NSA, "pt") && len(s) < 2*n {
 				s = append(s, attrOr(pt, "x"), attrOr(pt, "y"))

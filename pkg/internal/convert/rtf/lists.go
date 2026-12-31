@@ -24,11 +24,55 @@ type lists struct {
 	startAt   bool
 }
 
+// maxListLevels is how many levels a list of Word has: what a source states
+// past them is no level of its list.
+const maxListLevels = 9
+
 // listLevel is a level of a list.
 type listLevel struct {
 	format, align, follow, start int
 	legal, noRestart             bool
 	text, places                 string
+	// other reads the level's character words too, from [unstated]: it
+	// agrees with the level's formatting in what those words state.
+	other charProps
+}
+
+// unstated differs from a \plain in every property [listLevel.against]
+// compares.
+var unstated = charProps{flags: ^uint32(0), size: -1, sizeCS: -1, fonts: [4]int32{-2, -2, -2, -2}}
+
+// stateWord reads a word of a list level a second time, into
+// [listLevel.other]. A \plain states no property.
+func (r *reader) stateWord(w string, v int, on bool) {
+	lv, g := r.lists.level, r.group()
+	if lv == nil || w == "plain" {
+		return
+	}
+	own := g.char
+	g.char = lv.other
+	r.charWord(w, v, on)
+	lv.other, g.char = g.char, own
+}
+
+// against returns base made to differ from c, the level's formatting, in the
+// toggles, sizes and fonts its words state, so that its w:rPr writes them
+// even where a \plain holds the same.
+func (lv *listLevel) against(base charProps, c *charProps) charProps {
+	stated := ^(lv.other.flags ^ c.flags) &^ rtlRun
+	base.flags = base.flags&^stated | ^c.flags&stated
+	if lv.other.size == c.size {
+		base.size = ^c.size
+	}
+	if lv.other.sizeCS == c.sizeCS {
+		base.sizeCS = ^c.sizeCS
+	}
+	for i, f := range c.fonts {
+		if lv.other.fonts[i] == f {
+			base.fonts[i] = ^f
+		}
+	}
+	return base
 }
 
 // listFormats are the number formats of \levelnfc in w:numFmt's names (RTF
@@ -62,7 +106,7 @@ func (r *reader) listDest(w string) bool {
 			l.abstract = append(l.abstract, setAttrs(r.el("abstractNum", l.levels...), "abstractNumId", strconv.Itoa(n)))
 		})
 	case "listlevel":
-		l.level = &listLevel{start: 1}
+		l.level = &listLevel{start: 1, other: unstated}
 		g.char, g.para, g.slot = r.plain(), r.pard(), -1
 		// The level states what differs from the text it numbers.
 		base := g.char
@@ -71,7 +115,7 @@ func (r *reader) listDest(w string) bool {
 			n = max(l.count-1, 0)
 		}
 		r.onClose(func() {
-			if len(l.levels) < 9 {
+			if len(l.levels) < maxListLevels {
 				l.levels = append(l.levels, r.levelElem(l.level, n, &base))
 			}
 		})
@@ -106,7 +150,7 @@ func (r *reader) listDest(w string) bool {
 		at := l.count
 		l.count++
 		r.onClose(func() {
-			if at > 8 {
+			if at >= maxListLevels {
 				return
 			}
 			e := r.attrs("lvlOverride", "ilvl", strconv.Itoa(at))
@@ -183,7 +227,8 @@ func (r *reader) levelElem(lv *listLevel, n int, base *charProps) *ooxml.Element
 	if ppr := r.paraElems(&p, &none); len(ppr) > 0 {
 		kids = append(kids, r.el("pPr", ppr...))
 	}
-	if rpr := r.runProps(&g.char, base); len(rpr) > 0 {
+	stated := lv.against(*base, &g.char)
+	if rpr := r.runProps(&g.char, &stated); len(rpr) > 0 {
 		kids = append(kids, r.el("rPr", rpr...))
 	}
 	return setAttrs(r.el("lvl", kids...), "ilvl", strconv.Itoa(n))

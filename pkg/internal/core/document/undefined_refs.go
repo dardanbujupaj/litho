@@ -94,11 +94,11 @@ func (u *UndefinedReferences) add(n int) {
 //
 // The walk parses every object the cross-reference index lists, the trailer
 // and the promoted page-tree nodes, and decodes no stream data but that of the
-// object streams it reads objects from. A reference past the bound the index
-// keeps object numbers to is left out: nothing allocates there. The answer is
-// cached once a walk runs to the end; a walk ctx stops short answers what it
-// read, and the caller checks ctx.Err() before it numbers an object from it,
-// as for HighestObjectNumber.
+// object streams it reads objects from. A reference more than
+// [maxTrailerObjectCount] above the highest object is left out: nothing
+// allocates there. The answer is cached once a walk runs to the end; a walk ctx
+// stops short answers what it read, and the caller checks ctx.Err() before it
+// numbers an object from it, as for HighestObjectNumber.
 //
 // # Corpus evidence
 //
@@ -122,7 +122,7 @@ func (d *Document) UndefinedReferences(ctx context.Context) *UndefinedReferences
 			stack = stack[:len(stack)-1]
 			switch v := cur.(type) {
 			case ast.PdfIndirectRef:
-				if v.ObjectNum > highest && d.objectNumberFits(v.ObjectNum) {
+				if v.ObjectNum > highest && v.ObjectNum-highest <= maxTrailerObjectCount {
 					set.add(v.ObjectNum)
 				}
 			case ast.PdfArray:

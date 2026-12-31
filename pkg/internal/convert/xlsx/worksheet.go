@@ -18,7 +18,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
-	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -95,9 +94,9 @@ type sheetReader struct {
 	// printed marks a sheet that prints; one that does not is read
 	// without its drawings and conditional formats.
 	printed bool
-	// noteRuns holds the rich text of each note by cell, read for a sheet
-	// that prints its notes as displayed.
-	noteRuns map[[2]int][]text.Run
+	// noteTexts are the rich texts of the notes drawn as displayed, by
+	// their cell ([sheetReader.noteBox]).
+	noteTexts map[[2]int]*ooxml.Element
 	// customDefault reports a default row height marked custom (18.3.1.81
 	// sheetFormatPr customHeight): a row without a height of its own keeps
 	// it, unmeasured (sheet.Document.FitRows).
@@ -121,9 +120,9 @@ type sheetReader struct {
 //
 //   - poi/xlsx spreadsheet/66365.xlsx: B2, in the range B1:B2 of the
 //     array formula {=A1:A2} and stored as the shared string "Bob",
-//     prints as #VALUE!; so did litho/xlsx dynamic_arrays's spilled text
-//     cells while the fixture stored them as shared strings, where Excel's
-//     own files store them as formula strings (t="str"), which print.
+//     prints as #VALUE!, and so do the spilled text cells of litho/xlsx
+//     dynamic_arrays stored as shared strings; Excel's own files store
+//     them as formula strings (t="str"), which print.
 func (w *sheetReader) arrayMember(row, col int) bool {
 	return col < len(w.arrayEnd) && row < w.arrayEnd[col]
 }
@@ -425,6 +424,11 @@ func (w *sheetReader) columns(cols *ooxml.Element) {
 func (w *sheetReader) sheetData(data *ooxml.Element) error {
 	r, sh := w.r, w.sh
 	next := 0
+	// twice holds the indexes in sh.Rows of the rows the file lists again.
+	twice := map[int]bool{}
+	// The cells of a row gather in cells, which every row reuses, so that
+	// each row keeps a slice of its own size.
+	var cells []sheet.Cell
 	for _, re := range data.Kids() {
 		if !re.Is(nsMain, "row") {
 			continue
@@ -434,15 +438,25 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 			idx = n - 1
 		}
 		if idx >= maxRows {
+			if len(re.Kids()) > 0 {
+				w.pastSheet()
+			}
 			continue
 		}
 		next = idx + 1
 		row := sheet.Row{Index: idx, CustomHeight: boolAttr(re, "customHeight"), Hidden: boolAttr(re, "hidden"), ThickTop: boolAttr(re, "thickTop"), ThickBottom: boolAttr(re, "thickBot")}
-		if v, err := strconv.ParseFloat(attr(re, "ht"), 64); err == nil && numeric.PositiveFinite(v) {
+		height := 0.0
+		// Parsing an absent attribute would allocate its error.
+		if s, ok := re.Attr("ht"); ok {
+			if v, err := strconv.ParseFloat(s, 64); err == nil && numeric.PositiveFinite(v) {
+				height = v
+			}
+		}
+		if height > 0 {
 			// Excel measures again a row whose height no screen of its own
 			// gives, in a book it measures (sheet.Document.FitRows).
-			if row.CustomHeight || w.customDefault || r.styles.knownFonts || r.normalUnserved || wholePixels(v) {
-				row.Height = r.rowHeight(v)
+			if row.CustomHeight || w.customDefault || r.styles.knownFonts || r.normalUnserved || wholePixels(height) {
+				row.Height = r.rowHeight(height)
 			}
 		} else if w.customDefault && !row.ThickTop && !row.ThickBottom {
 			// A custom default height is the row's own; Excel fits a row
@@ -453,15 +467,21 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 			row.Style = r.style(intAttr(re, "s", 0))
 		}
 		col := 0
+		cells = cells[:0]
 		for _, c := range re.Kids() {
 			if !c.Is(nsMain, "c") {
 				continue
 			}
 			ci := col
-			if _, cc, ok := cellRef(attr(c, "r")); ok {
-				ci = cc
+			if ref := attr(c, "r"); ref != "" {
+				if _, cc, ok := cellRef(ref); ok {
+					ci = cc
+				} else if pastColumns(ref) {
+					ci = maxColumns
+				}
 			}
 			if ci >= maxColumns {
+				w.pastSheet()
 				continue
 			}
 			col = ci + 1
@@ -472,9 +492,9 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 			if err := sheet.ChargeCells(limits.BudgetFrom(r.ctx), 1); err != nil {
 				return err
 			}
-			row.Cells = append(row.Cells, cell)
+			cells = append(cells, cell)
 		}
-		if len(row.Cells) == 0 && row.Height == 0 && !row.Hidden && row.Style == nil {
+		if len(cells) == 0 && row.Height == 0 && !row.Hidden && row.Style == nil {
 			if !sh.UnlistedRowsHidden {
 				continue
 			}
@@ -484,11 +504,14 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 				return err
 			}
 		}
-		sort.SliceStable(row.Cells, func(i, j int) bool { return row.Cells[i].Column < row.Cells[j].Column })
-		row.Cells = dedupCells(row.Cells)
+		if len(cells) > 0 {
+			row.Cells = slices.Clone(w.dedupCells(cells))
+		}
 		if at, dup := w.rowAt[idx]; dup {
-			// A row listed twice keeps its first record, its cells merged.
-			sh.Rows[at].Cells = dedupCells(append(sh.Rows[at].Cells, row.Cells...))
+			// A row listed twice keeps its first record, its cells merged
+			// once they are all read.
+			sh.Rows[at].Cells = append(sh.Rows[at].Cells, row.Cells...)
+			twice[at] = true
 			continue
 		}
 		w.rowAt[idx] = len(sh.Rows)
@@ -497,6 +520,9 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 			return err
 		}
 	}
+	for at := range twice {
+		sh.Rows[at].Cells = w.dedupCells(sh.Rows[at].Cells)
+	}
 	sort.SliceStable(sh.Rows, func(i, j int) bool { return sh.Rows[i].Index < sh.Rows[j].Index })
 	for i, row := range sh.Rows {
 		w.rowAt[row.Index] = i
@@ -504,12 +530,27 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 	return nil
 }
 
-// dedupCells keeps the first of the cells of one column, the cells sorted.
-func dedupCells(cells []sheet.Cell) []sheet.Cell {
-	sort.SliceStable(cells, func(i, j int) bool { return cells[i].Column < cells[j].Column })
+// pastSheet warns of cells past the last row or the last column of a sheet,
+// which hold no place in it.
+func (w *sheetReader) pastSheet() {
+	w.r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the cells of sheet %q past row %d or column XFD, the last of a sheet, are left out", warn.Shown(w.sh.Name), maxRows))
+}
+
+// dedupCells sorts cells by column and keeps the first of each column. Cells
+// the file lists in order, each once, are returned as they are.
+func (w *sheetReader) dedupCells(cells []sheet.Cell) []sheet.Cell {
+	inOrder := true
+	for i := 1; i < len(cells) && inOrder; i++ {
+		inOrder = cells[i-1].Column < cells[i].Column
+	}
+	if inOrder {
+		return cells
+	}
+	slices.SortStableFunc(cells, func(a, b sheet.Cell) int { return cmp.Compare(a.Column, b.Column) })
 	out := cells[:0]
 	for i, c := range cells {
 		if i > 0 && c.Column == out[len(out)-1].Column {
+			w.r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("a cell that sheet %q lists twice shows its first record", warn.Shown(w.sh.Name)))
 			continue
 		}
 		out = append(out, c)
@@ -577,6 +618,8 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 			if rt, ok := r.sharedText(v.Text); ok {
 				cell.Value = sheet.Value{Kind: sheet.Text, Text: rt.text}
 				cell.Runs = rt.runs
+			} else {
+				r.warn(warn.PartMalformed, warn.Omitted, "a cell whose text the shared strings lack prints empty")
 			}
 		}
 	case "str":
@@ -599,6 +642,8 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 		if v != nil {
 			if n, ok := isoSerial(v.Text); ok {
 				cell.Value = sheet.Value{Kind: sheet.Number, Number: n}
+			} else {
+				r.unreadValue(v.Text)
 			}
 		}
 	default:
@@ -608,6 +653,8 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 				if r.date1904 {
 					cell.Value.Number += w.dateShift(cell.Style, row, col)
 				}
+			} else {
+				r.unreadValue(v.Text)
 			}
 		}
 	}
@@ -621,7 +668,8 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 		cell.Value = sheet.Value{}
 		cell.EmptyText = true
 	}
-	if f := c.Child(nsMain, "f"); f != nil && r.recalculation == models.RecalculateAlways {
+	f := c.Child(nsMain, "f")
+	if f != nil && r.recalculation == models.RecalculateAlways {
 		cell.Formula = w.recalculated(f, row.Index, col)
 	} else if f != nil && formulaFits(f.Text) && r.recalculation == models.RecalculateAsNeeded {
 		// Under models.RecalculateNever none is kept: the cell shows
@@ -652,8 +700,11 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 			}
 		}
 	}
+	if f != nil && cell.Formula == "" && cell.Value.Kind == sheet.Empty && !cell.EmptyText && r.recalculation == models.RecalculateAsNeeded && !formulaFits(f.Text) {
+		r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a formula of more than %d characters is not computed: its cell prints empty", maxFormulaRunes))
+	}
 	cell.NoResult = cell.Formula != "" && cell.Value.Kind == sheet.Empty && !cell.EmptyText
-	if f := c.Child(nsMain, "f"); f != nil {
+	if f != nil {
 		cell.Array = attr(f, "t") == "array"
 		cell.Spread = cell.Array && spreads(f)
 		// The results of a formula with cell metadata, a dynamic array, fill
@@ -674,6 +725,14 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 		return cell, false
 	}
 	return cell, true
+}
+
+// unreadValue warns of a cell whose stored value s is not the number or the
+// date its type says: it prints empty.
+func (r *reader) unreadValue(s string) {
+	if strings.TrimSpace(s) != "" {
+		r.warn(warn.PartMalformed, warn.Omitted, "a cell whose value is not the number or the date it is marked as prints empty")
+	}
 }
 
 // linkFormula lists the formula f of the cell at row and col, when it calls
@@ -750,8 +809,8 @@ func hyperlinkFormula(f string) (string, bool) {
 	return target, target != ""
 }
 
-// maxFormulaRunes caps the formula text kept for a cell, in characters.
-// Anti-DoS guard, not spec-mandated: Excel stops at 8,192 characters.
+// maxFormulaRunes is the longest formula text of a cell, in characters: the
+// bound of Excel's own format, which holds no longer one.
 const maxFormulaRunes = 8192
 
 // formulaFits reports whether the formula text s holds at most
@@ -774,12 +833,7 @@ func (w *sheetReader) dateShift(st *sheet.Style, row *sheet.Row, col int) float6
 		st = row.Style
 	}
 	if st == nil {
-		for _, c := range w.sh.Columns {
-			if col >= c.First && col <= c.Last {
-				st = c.Style
-				break
-			}
-		}
+		st = w.columnStyle(col)
 	}
 	if st != nil && isDateFormat(st.Format) {
 		return date1904Shift
@@ -855,13 +909,20 @@ func (w *sheetReader) hyperlinks(e *ooxml.Element) {
 		}
 		target := ""
 		if id, ok := h.AttrNS(ooxml.NSR, "id"); ok {
-			if rel, ok := r.pkg.RelationshipByID(w.r.ctx, w.part, id); ok && rel.External {
+			switch rel, ok := r.pkg.RelationshipByID(r.ctx, w.part, id); {
+			case !ok:
+				r.warn(warn.LinkUnresolved, warn.Omitted, "the link of a cell is left out: its target is missing")
+			case rel.External:
 				target = linkURL(rel.Target)
+			case rel.Fragment != "":
+				target = "#" + w.namedPlace(rel.Fragment)
 			}
 		}
 		if loc := decodeXString(attr(h, "location")); loc != "" {
-			if target == "" {
-				loc = w.namedPlace(loc)
+			if target == "" || target[0] == '#' {
+				// A place in the workbook, which the relationship may name
+				// too.
+				target, loc = "", w.namedPlace(loc)
 			}
 			target += "#" + loc
 		}
@@ -964,10 +1025,9 @@ func (n nextRows) give(at int) {
 //
 // # Corpus evidence
 //
-//   - litho/xlsx: hyperlinks links B8 to MyAnchor, a name of Target!$B$5,
-//     which printed without a link; Excel writes the link as the URI
-//     MyAnchor, which no reader can follow, and following it in Excel
-//     selects Target!B5.
+//   - litho/xlsx: hyperlinks links B8 to MyAnchor, a name of Target!$B$5;
+//     Excel writes the link as the URI MyAnchor, which no reader can
+//     follow, and following it in Excel selects Target!B5.
 func (w *sheetReader) namedPlace(loc string) string {
 	if strings.Contains(loc, "!") {
 		return loc
@@ -1035,11 +1095,11 @@ func (r *reader) chartsheet(name string, sh *sheet.Sheet) error {
 		}
 		return err
 	}
-	w := &sheetReader{r: r, part: name, sh: sh, rowAt: map[int]int{}}
+	w := &sheetReader{r: r, part: name, sh: sh, rowAt: map[int]int{}, printed: true}
 	r.defaultSetup(sh)
 	w.pageSetup(root)
 	if hf := root.Child(nsMain, "headerFooter"); hf != nil {
-		sh.HeaderFooter = r.headerFooter(hf, true, nil)
+		sh.HeaderFooter = r.headerFooter(hf, true, w.headerPictures(root))
 	}
 	if d := root.Child(nsMain, "drawing"); d != nil {
 		id, _ := d.AttrNS(ooxml.NSR, "id")

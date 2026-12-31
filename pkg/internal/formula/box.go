@@ -31,8 +31,8 @@ type box struct {
 	items []item
 }
 
-// item is one thing a box holds: a child box, a glyph run or a filled
-// rectangle, placed by its offset from the box's left baseline point, y
+// item is one thing a box holds: a child box, a glyph run, a filled
+// rectangle or a stroked path, placed by its offset from the box's left baseline point, y
 // downward.
 type item struct {
 	x, y  float64
@@ -177,7 +177,7 @@ func (b *box) paint(x, y float64, decor bool, out *[]typeset.Fragment) {
 		case it.rect != nil:
 			r := it.rect
 			x0, y0 := float64(x+it.x), float64(y+it.y)
-			p := &typeset.Path{Ops: rectOps(x0, y0, r.w, r.h), Fill: &typeset.Fill{Color: r.color}}
+			p := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x0, Y: y0, Width: r.w, Height: r.h}), Fill: &typeset.Fill{Color: r.color}}
 			if in := r.ring; in != nil {
 				if w, h := r.w-in[left]-in[right], r.h-in[top]-in[bottom]; w > 0 && h > 0 {
 					p.Ops = ringOps(typeset.Rect{X: x0, Y: y0, Width: r.w, Height: r.h}, typeset.Rect{X: x0 + in[left], Y: y0 + in[top], Width: w, Height: h}, *in)
@@ -301,17 +301,5 @@ func ringOps(outer, inner typeset.Rect, widths [4]float64) []typeset.PathOp {
 	if ops := shape.Frame(shape.FrameEdge{Rect: outer}, shape.FrameEdge{Rect: inner}, widths, on); ops != nil {
 		return ops
 	}
-	return append(rectOps(outer.X, outer.Y, outer.Width, outer.Height), rectOps(inner.X, inner.Y, inner.Width, inner.Height)...)
-}
-
-// rectOps returns the closed path of the rectangle of top-left corner x,
-// y, w wide and h tall.
-func rectOps(x, y, w, h float64) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x, Y: y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x + w, Y: y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x + w, Y: y + h}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x, Y: y + h}}},
-		{Kind: typeset.ClosePath},
-	}
+	return append(typeset.RectOps(outer), typeset.RectOps(inner)...)
 }

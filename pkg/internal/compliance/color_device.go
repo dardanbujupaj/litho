@@ -384,6 +384,7 @@ func blendingSpaceType(ctx context.Context, doc *document.Document, csObj ast.Pd
 		}
 		return hdr.colorSpace
 	}
+	noteColorSpaceNesting(ctx)
 	return ""
 }
 
@@ -546,6 +547,7 @@ func imageDeviceFamily(ctx context.Context, doc *document.Document, op content.O
 // reads as a pattern when it carries a /PatternType, is read as nothing here.
 func defaultSpaceReadable(ctx context.Context, doc *document.Document, obj ast.PdfObject, colorSpaces ast.PdfDict, nesting int) bool {
 	if nesting > maxColorSpaceNesting {
+		noteColorSpaceNesting(ctx)
 		return false
 	}
 	resolved, err := document.ResolveObject(ctx, doc, obj)

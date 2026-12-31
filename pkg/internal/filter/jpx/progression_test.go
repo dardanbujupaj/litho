@@ -7,8 +7,8 @@ import (
 )
 
 // TestProgression_EmptyComponents checks that a volume over components
-// without a precinct costs next to nothing: such components take no step, so
-// maxPacketSteps does not bound a walk over them.
+// without a precinct costs next to nothing: a walk takes no step for them, so
+// maxSkips does not bound it.
 func TestProgression_EmptyComponents(t *testing.T) {
 	t.Parallel()
 
@@ -19,7 +19,7 @@ func TestProgression_EmptyComponents(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	w := &progression{ctx: ctx, comps: comps}
+	w := &progression{ctx: ctx, comps: comps, maxSkips: maxSkips}
 	for order := orderLRCP; order <= orderCPRL; order++ {
 		for range 2000 {
 			v := progressionChange{layerEnd: 65535, resEnd: maxLevels + 1, compEnd: maxComponents, order: order}

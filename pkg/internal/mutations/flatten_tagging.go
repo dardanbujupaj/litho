@@ -210,7 +210,7 @@ func (t *flattenTags) load(ctx context.Context, alloc *writer.ObjAllocator, doc 
 	}
 
 	t.objrOwners = make(map[int][]ast.PdfIndirectRef)
-	collectObjectRefOwners(ctx, alloc, doc, t.root["K"], ast.PdfIndirectRef{}, t.objrOwners, make(map[int]bool), 0)
+	collectObjectRefOwners(ctx, alloc, doc, t.root["K"], t.objrOwners)
 }
 
 // bake records that the widget's appearance is drawn into page, and returns the
@@ -607,72 +607,24 @@ func (t *flattenTags) rewriteParentTree(ctx context.Context, alloc *writer.ObjAl
 // readParentTree returns every key and value of the number tree rooted at obj
 // (ISO 32000-1, 7.9.7), read from alloc first, and its highest key, -1 when it
 // has none. ok is false when the tree cannot be read whole: a node that does not
-// resolve, a /Nums array of odd length or with a key that is not an integer, or
-// a descent past [maxStructTreeDepth]. An absent tree reads as an empty one.
-// The walk reads each node and each /Kids array once.
+// resolve, or a /Nums array of odd length or with a key that is not an integer.
+// An absent tree reads as an empty one. The first value listed for a key is the
+// one kept, as a lookup finds it ([document.LookupNumberTree]).
 func readParentTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject) (map[int]ast.PdfObject, int, bool) {
 	entries := make(map[int]ast.PdfObject)
 	maxKey := -1
-	if obj == nil {
-		return entries, maxKey, true
-	}
-	visited := make(map[int]bool)
-	var walk func(node ast.PdfObject, depth int) bool
-	walk = func(node ast.PdfObject, depth int) bool {
-		if depth > maxStructTreeDepth || ctx.Err() != nil {
+	ok := readTree(ctx, alloc, doc, obj, "Nums", func(keyObj, value ast.PdfObject) bool {
+		key, isInt := intEntry(ctx, doc, keyObj)
+		if !isInt {
 			return false
 		}
-		if ref, isRef := node.(ast.PdfIndirectRef); isRef {
-			if visited[ref.ObjectNum] {
-				// A strict tree names each node once. A repeat adds nothing the
-				// first visit did not read.
-				return true
-			}
-			visited[ref.ObjectNum] = true
+		if _, seen := entries[key]; !seen {
+			entries[key] = value
 		}
-		dict, err := resolveDictAllocFirst(ctx, alloc, doc, node)
-		if err != nil || dict == nil {
-			return false
-		}
-		if numsObj, has := dict["Nums"]; has {
-			nums, err := resolveArrayAllocFirst(ctx, alloc, doc, numsObj)
-			if err != nil || len(nums)%2 != 0 {
-				return false
-			}
-			for i := 0; i < len(nums); i += 2 {
-				key, isInt := intEntry(ctx, doc, nums[i])
-				if !isInt {
-					return false
-				}
-				// The first value listed for a key is the one a lookup finds
-				// ([document.LookupNumberTree]).
-				if _, seen := entries[key]; !seen {
-					entries[key] = nums[i+1]
-				}
-				maxKey = max(maxKey, key)
-			}
-		}
-		if kidsObj, has := dict["Kids"]; has {
-			// A /Kids array written as an object of its own can be named by
-			// several direct nodes, and re-read per node it fans out 2^depth
-			// (see [document.VisitedBefore]). A repeat adds nothing the first
-			// read did not.
-			if document.VisitedBefore(kidsObj, visited) {
-				return true
-			}
-			kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj)
-			if err != nil {
-				return false
-			}
-			for _, kid := range kids {
-				if !walk(kid, depth+1) {
-					return false
-				}
-			}
-		}
+		maxKey = max(maxKey, key)
 		return true
-	}
-	if !walk(obj, 0) {
+	})
+	if !ok {
 		return nil, 0, false
 	}
 	return entries, maxKey, true
@@ -693,56 +645,45 @@ func intEntry(ctx context.Context, doc *document.Document, obj ast.PdfObject) (i
 	return intconv.Clamp(i), ok
 }
 
-// collectObjectRefOwners records, for each object an /OBJR kid references (ISO
-// 32000-1, 14.7.4.3), the indirect elements whose /K holds it. An element
-// written directly into its parent has no object number to rewrite, so it is not
-// recorded. The walk visits each indirect object once and stops at
-// [maxStructTreeDepth].
+// collectObjectRefOwners records in out, for each object an /OBJR under kObj
+// references (ISO 32000-1, 14.7.4.3), the indirect elements whose /K holds it.
+// An element written directly into its parent has no object number to rewrite, so
+// it is not recorded. The walk visits each indirect object once.
 func collectObjectRefOwners(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
 	doc *document.Document,
 	kObj ast.PdfObject,
-	owner ast.PdfIndirectRef,
 	out map[int][]ast.PdfIndirectRef,
-	visited map[int]bool,
-	depth int,
 ) {
-	if kObj == nil || depth > maxStructTreeDepth || ctx.Err() != nil {
-		return
-	}
-	ref, isRef := kObj.(ast.PdfIndirectRef)
-	if isRef {
-		if visited[ref.ObjectNum] {
-			return
+	visited := make(map[int]bool)
+	// ctx alone ends the walk early, and the callers check it.
+	_ = document.Descend(ctx, ast.PdfArray{kObj}, ast.PdfIndirectRef{}, func(node ast.PdfObject, owner ast.PdfIndirectRef) (ast.PdfArray, ast.PdfIndirectRef, error) {
+		if node == nil || document.VisitedBefore(node, visited) {
+			return nil, owner, nil
 		}
-		visited[ref.ObjectNum] = true
-	}
-	resolved, err := resolveAllocFirst(ctx, alloc, doc, kObj)
-	if err != nil {
-		return
-	}
-	switch v := resolved.(type) {
-	case ast.PdfArray:
-		for _, kid := range v {
-			collectObjectRefOwners(ctx, alloc, doc, kid, owner, out, visited, depth)
+		resolved, err := resolveAllocFirst(ctx, alloc, doc, node)
+		if err != nil {
+			return nil, owner, nil //nolint:nilerr // An unresolvable kid is null (ISO 32000-1, 7.3.10).
 		}
-	case ast.PdfDict:
-		switch kind, _ := v["Type"].(ast.PdfName); kind {
-		case "OBJR":
-			target, isTarget := v["Obj"].(ast.PdfIndirectRef)
-			if isTarget && owner.ObjectNum != 0 && !slices.Contains(out[target.ObjectNum], owner) {
-				out[target.ObjectNum] = append(out[target.ObjectNum], owner)
+		switch v := resolved.(type) {
+		case ast.PdfArray:
+			return v, owner, nil
+		case ast.PdfDict:
+			switch kind, _ := v["Type"].(ast.PdfName); kind {
+			case "OBJR":
+				target, isTarget := v["Obj"].(ast.PdfIndirectRef)
+				if isTarget && owner.ObjectNum != 0 && !slices.Contains(out[target.ObjectNum], owner) {
+					out[target.ObjectNum] = append(out[target.ObjectNum], owner)
+				}
+			case "MCR":
+			default:
+				ref, _ := node.(ast.PdfIndirectRef)
+				return ast.PdfArray{v["K"]}, ref, nil
 			}
-		case "MCR":
-		default:
-			elemOwner := ast.PdfIndirectRef{}
-			if isRef {
-				elemOwner = ref
-			}
-			collectObjectRefOwners(ctx, alloc, doc, v["K"], elemOwner, out, visited, depth+1)
 		}
-	}
+		return nil, owner, nil
+	})
 }
 
 // structKidList returns an element's /K as a list: the array it holds, or the
@@ -853,19 +794,12 @@ func fieldRole(ctx context.Context, doc *document.Document, alloc *writer.ObjAll
 // inheritedFieldFlags reads /Ff from the widget or the nearest ancestor that
 // states it (ISO 32000-1, 12.7.3.1).
 func inheritedFieldFlags(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict) int {
-	dict := annotDict
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if flags, ok := intEntry(ctx, doc, dict["Ff"]); ok {
-			return flags
-		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
-	}
-	return 0
+	flags := 0
+	climbField(ctx, doc, alloc, annotDict, func(dict ast.PdfDict) (found bool) {
+		flags, found = intEntry(ctx, doc, dict["Ff"])
+		return found
+	})
+	return flags
 }
 
 // withPrintFieldRole returns the element's /A with a PrintField attribute
@@ -947,7 +881,7 @@ func pageMaxMCID(ctx context.Context, alloc *writer.ObjAllocator, doc *document.
 		case ast.PdfName:
 			if !propertiesRead {
 				propertiesRead = true
-				resources := latestPage(ctx, alloc, doc, page).Resources
+				resources := latestPage(ctx, alloc, doc, page).MergedResources(ctx, doc)
 				properties, _ = resolveDictAllocFirst(ctx, alloc, doc, resources["Properties"])
 			}
 			props, _ = resolveDictAllocFirst(ctx, alloc, doc, properties[v])

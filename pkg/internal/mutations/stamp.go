@@ -8,7 +8,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
-	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/internal/typography/embed"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -55,9 +54,9 @@ type TextStampOptions struct {
 
 // CheckStandardFontText returns [ErrTextNotEncodable], wrapped, when a
 // standard font cannot draw text: one of its characters lies outside
-// WinAnsiEncoding (ISO 32000-1, Annex D.2), the encoding [StampText] writes a
-// standard font's text in. It reads text alone, so a caller checks a stamp
-// before it is applied.
+// WinAnsiEncoding (ISO 32000-1, Annex D.2), the encoding [EditRun.StampText]
+// writes a standard font's text in. It reads text alone, so a caller checks a
+// stamp before it is applied.
 func CheckStandardFontText(text string) error {
 	if _, ok := winAnsiEncode(text); !ok {
 		return fmt.Errorf("%w: %q", ErrTextNotEncodable, text)
@@ -68,8 +67,9 @@ func CheckStandardFontText(text string) error {
 // StampText draws a single line of text on the given 1-based page numbers.
 // See [TextStampOptions] for the available parameters. If pageNums is
 // empty, the stamp is applied to every page the document holds as alloc
-// stages it (see [pagesToEdit]).
-func StampText(
+// stages it (see [pagesToEdit]). Its font is shared by the stamps and the
+// fields of the run (see [EditRun]).
+func (run *EditRun) StampText(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
 	doc *document.Document,
@@ -108,7 +108,7 @@ func StampText(
 	)
 	if len(opts.TTFBytes) > 0 {
 		var f *embed.Font
-		f, err = embed.Load(ctx, opts.TTFBytes)
+		f, err = run.fonts.load(ctx, opts.TTFBytes)
 		if err != nil {
 			return fmt.Errorf("parsing TTF for stamp: %w", err)
 		}
@@ -119,14 +119,12 @@ func StampText(
 			}
 		}
 
-		// Subset the program to just the glyphs referenced by the stamp
-		// text (plus .notdef and any composite-glyph dependencies), keeping
-		// glyph IDs, so the text is encoded as glyph IDs. On any subsetting
-		// failure the stamp falls back to full embedding so it still
-		// renders. Correctness over size.
-		fontRef = alloc.Alloc(ast.PdfNull{})
-		f.WriteIdentity(alloc, textFontLogger(doc), fontRef, collectUsedGIDs(opts.Text, f))
-		encoded = encodeTextAsGIDs(opts.Text, f)
+		// The program is subset to the glyphs the stamps of the run draw,
+		// plus .notdef and any composite-glyph dependencies, keeping glyph
+		// IDs, so the text is encoded as glyph IDs.
+		shared := run.fonts.shared(alloc, f, true)
+		fontRef, encoded = shared.ref, shared.encode(opts.Text)
+		run.fonts.place(alloc)
 		fontResName = ast.PdfName(fmt.Sprintf("StampF%d", fontRef.ObjectNum))
 	} else {
 		baseFont := opts.StandardFont
@@ -148,7 +146,7 @@ func StampText(
 			// ISO 32000-2, 9.6.2.2 requires of a standard font; Symbol and
 			// ZapfDingbats keep their built-in encodings, the others name
 			// WinAnsiEncoding ([typography.WriteStandard14Font]).
-			if fontRef, err = typography.WriteStandard14Font(alloc, string(baseFont)); err != nil {
+			if fontRef, err = run.fonts.standardFont(alloc, string(baseFont)); err != nil {
 				return fmt.Errorf("writing the stamp's font: %w", err)
 			}
 			fontResName = ast.PdfName(fmt.Sprintf("StampF%d", fontRef.ObjectNum))
@@ -161,7 +159,7 @@ func StampText(
 		default:
 			// A program the fonts offer that covers the text draws it,
 			// embedded as a Type0 font matched to the standard font's family.
-			fonts := newTextFonts(opts.Fonts)
+			fonts := run.fonts.forEdit(opts.Fonts)
 			drawn, err := fonts.draw(ctx, alloc, doc, TextFontRequest{StandardFont: string(baseFont), Text: opts.Text})
 			if err != nil {
 				return err
@@ -171,9 +169,7 @@ func StampText(
 					return err
 				}
 			}
-			if err := fonts.finish(ctx, alloc, doc); err != nil {
-				return err
-			}
+			run.fonts.place(alloc)
 			fontRef, fontResName, encoded = drawn.ref, ast.PdfName(drawn.resName), drawn.encoded
 		}
 	}
@@ -234,5 +230,5 @@ func StampText(
 		})
 	}
 
-	return applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
+	return run.applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
 }

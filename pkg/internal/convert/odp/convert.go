@@ -113,6 +113,7 @@ func readDocument(ctx context.Context, in *office.Source, fonts *text.Fonts, opt
 	}
 	r := newReader(ctx, pkg, fonts)
 	r.annotate = opts.Comments == models.CommentsAnnotations
+	r.notesPages = opts.Notes != models.NotesHidden
 	r.formFields = opts.FormFields
 	r.locale = opts.Locale
 	r.sourceFileName = opts.SourceFileName

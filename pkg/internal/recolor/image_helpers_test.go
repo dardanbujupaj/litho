@@ -104,7 +104,7 @@ func (p *testPage) convert(t *testing.T, cfg ImageConfig, colors func(*document.
 	if err != nil {
 		t.Fatalf("NewImages: %v", err)
 	}
-	outcome, err := im.ConvertXObject(ctx, imageRef, pg.Resources, pg.Dict)
+	outcome, err := im.ConvertXObject(ctx, imageRef, pg.DrawResources, pg.Dict)
 	return alloc, im, outcome, err
 }
 

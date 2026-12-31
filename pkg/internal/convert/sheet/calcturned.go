@@ -336,11 +336,12 @@ func (b *pageBuilder) calcTurnBreak(d *display, f font, length float64) []turned
 
 // calcTurnCut returns where a line starting at the byte from of d's text
 // ends inside a piece that runs to the byte to: after the last grapheme that
-// fits length, one at least. It measures no more than twice what fits, so
-// that a long piece costs its length once and not once a line.
+// fits length, one at least. It measures prefixes of about twice what fits
+// at most, but segments the whole rest of the piece at each call.
 func (b *pageBuilder) calcTurnCut(d *display, f font, from, to int, length float64) int {
 	var seg segmenter.Segmenter
 	if seg.InitWithString(d.text[from:to]) != nil {
+		// Not UTF-8: the piece stays whole.
 		return to
 	}
 	// The grapheme ends, twice as many each time while they fit, then a

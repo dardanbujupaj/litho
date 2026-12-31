@@ -11,13 +11,15 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // maxSpaceNesting bounds how deep a colour space definition is read through
-// its bases and alternates. Anti-DoS guard, not spec-mandated: ISO 32000-1,
-// 8.6.6 and 8.7.3.3 nest them at most three deep (a Pattern over an Indexed
-// over an ICCBased with an alternate), so a deeper chain is a crafted cycle.
-const maxSpaceNesting = 4
+// its bases and alternates. Anti-DoS guard, not spec-mandated, on the recursion
+// alone: ISO 32000-1, 8.6.5.5, 8.6.6 and 8.7.3.3 nest a Pattern over an Indexed
+// over a DeviceN over an ICCBased, whose /Alternate may be another ICCBased, so
+// only a chain of hundreds of profiles passes it, which fails the listing.
+const maxSpaceNesting = 256
 
 // ctxCheckInterval is how many operators the walk reads between two checks of
 // its context, the checkpoint CONTRIBUTING sets for content streams.
@@ -86,10 +88,15 @@ type walker struct {
 	// streams are all in seen: Tf selects a font all over a page, and listing
 	// its glyphs again would only find each one walked.
 	glyphsSeen map[int]bool
-	maxDepth   int
+	// spaces holds the colour spaces read, by object number, and alternates
+	// what those of ICC profiles name: a page selects one all over its content.
+	spaces     map[int]Space
+	alternates map[int]*Space
 	index      map[string]int
 	uses       []Use
 	ops        int
+	// tooDeep reports a space nested past [maxSpaceNesting].
+	tooDeep bool
 }
 
 // Page returns the colour spaces page's content uses, in the order the walk
@@ -104,14 +111,17 @@ type walker struct {
 // its own colour operators report. A soft mask's group (11.6.5.2) shapes
 // opacity, not colour, and is not walked.
 //
-// Each stream is walked once, and the descent stops at the document's form
-// nesting budget.
-func Page(ctx context.Context, doc *document.Document, page *document.Page) ([]Use, error) {
+// Each stream is walked once, so the walk costs what the document holds however
+// deep it nests. One nested past [limits.MaxFormDepthCeiling], where only the
+// stack stops it, fails the listing, and so does a colour space nested past
+// [maxSpaceNesting].
+func Page(ctx context.Context, doc *document.Document, page *document.Page) (_ []Use, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	w := &walker{
-		doc:      doc,
-		seen:     make(map[int]bool),
-		maxDepth: doc.Limits().MaxFormDepth,
-		index:    make(map[string]int),
+		doc:   doc,
+		seen:  make(map[int]bool),
+		index: make(map[string]int),
 	}
 	if page.Ref.ObjectNum > 0 {
 		w.seen[page.Ref.ObjectNum] = true
@@ -121,7 +131,7 @@ func Page(ctx context.Context, doc *document.Document, page *document.Page) ([]U
 	if err != nil {
 		return nil, fmt.Errorf("parsing page content: %w", err)
 	}
-	if err := w.walk(ctx, ops, page.Resources, 0, 0); err != nil {
+	if err := w.walk(ctx, ops, page.MergedResources(ctx, doc), 0, 0); err != nil {
 		return nil, err
 	}
 	if err := w.annotations(ctx, page); err != nil {
@@ -131,6 +141,9 @@ func Page(ctx context.Context, doc *document.Document, page *document.Page) ([]U
 	// ended on the way leaves a partial list behind.
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if w.tooDeep {
+		return nil, fmt.Errorf("%w: a colour space nested deeper than %d levels", document.ErrMalformedPDF, maxSpaceNesting)
 	}
 	return w.uses, nil
 }
@@ -271,11 +284,35 @@ func familySpace(family string) Space {
 
 // describe reads a colour space definition, a family name or an array whose
 // first element is the family (ISO 32000-1, 8.6.3), with its bases and
-// alternates, depth levels down.
+// alternates, depth levels down. A definition, and what is read under a
+// profile, is read once per object, and a space nested in itself has a base or
+// an alternate of no family.
 func (w *walker) describe(ctx context.Context, obj ast.PdfObject, depth int) Space {
-	if obj == nil || depth > maxSpaceNesting {
+	if obj == nil {
 		return Space{}
 	}
+	if depth > maxSpaceNesting {
+		w.tooDeep = true
+		return Space{}
+	}
+	num := objectNum(obj)
+	if num == 0 {
+		return w.describeOnce(ctx, obj, depth)
+	}
+	s, ok := w.spaces[num]
+	if !ok {
+		if w.spaces == nil {
+			w.spaces = make(map[int]Space)
+		}
+		w.spaces[num] = Space{}
+		s = w.describeOnce(ctx, obj, depth)
+		w.spaces[num] = s
+	}
+	return s
+}
+
+// describeOnce is [walker.describe] of a definition it has not met.
+func (w *walker) describeOnce(ctx context.Context, obj ast.PdfObject, depth int) Space {
 	cs, err := graphics.DescribeColorSpace(ctx, w.doc, obj)
 	if err != nil {
 		return Space{}
@@ -317,9 +354,19 @@ func (w *walker) describe(ctx context.Context, obj ast.PdfObject, depth int) Spa
 		s.Alternate = sub(at(2))
 	case graphics.FamilyICCBased:
 		// The stream's /Alternate (8.6.5.5, Table 66).
+		num := objectNum(at(1))
+		if a, ok := w.alternates[num]; ok && num > 0 {
+			s.Alternate = a
+			break
+		}
+		if w.alternates == nil {
+			w.alternates = make(map[int]*Space)
+		}
+		w.alternates[num] = &Space{}
 		if stream, err := document.ResolveStream(ctx, w.doc, at(1)); err == nil && stream.Dict != nil {
 			s.Alternate = sub(stream.Dict["Alternate"])
 		}
+		w.alternates[num] = s.Alternate
 	case graphics.FamilyPattern:
 		if cs.Base != nil {
 			s.Alternate = sub(at(1))
@@ -390,7 +437,13 @@ func (w *walker) xobject(ctx context.Context, name ast.PdfName, resources ast.Pd
 // appearance stream obj resolves to, once, under its own /Resources or, when
 // it has none, those of the stream that draws it (ISO 32000-1, 7.8.3).
 func (w *walker) stream(ctx context.Context, obj ast.PdfObject, stream ast.PdfStream, parent ast.PdfDict, depth int) error {
-	if depth >= w.maxDepth || document.VisitedBefore(obj, w.seen) {
+	if depth >= limits.MaxFormDepthCeiling {
+		if w.seen[objectNum(obj)] {
+			return nil
+		}
+		return fmt.Errorf("content streams nested deeper than %d", limits.MaxFormDepthCeiling)
+	}
+	if document.VisitedBefore(obj, w.seen) {
 		return nil
 	}
 	resources := parent
@@ -398,7 +451,7 @@ func (w *walker) stream(ctx context.Context, obj ast.PdfObject, stream ast.PdfSt
 		resources = own
 	}
 	w.group(ctx, stream.Dict["Group"], objectNum(obj))
-	ops, err := content.ParsePageContent(ctx, w.doc, stream)
+	ops, err := parseDrawnStream(ctx, w.doc, obj, stream)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -406,6 +459,34 @@ func (w *walker) stream(ctx context.Context, obj ast.PdfObject, stream ast.PdfSt
 		return nil //nolint:nilerr // a stream that does not parse draws nothing the walk can read, as for rendering
 	}
 	return w.walk(ctx, ops, resources, objectNum(obj), depth+1)
+}
+
+// parseDrawnStream returns the operations of stream, which obj resolves to. One
+// that obj references is parsed once for the document, through its form cache,
+// however many pages draw it. The operations are shared: a caller does not
+// change them.
+func parseDrawnStream(ctx context.Context, doc *document.Document, obj ast.PdfObject, stream ast.PdfStream) ([]content.Operation, error) {
+	ref, indirect := obj.(ast.PdfIndirectRef)
+	if !indirect {
+		return content.ParsePageContent(ctx, doc, stream)
+	}
+	variant := document.FormVariantColors
+	if content.ReadsWholeStreams(ctx) {
+		variant = document.FormVariantColorsWhole
+	}
+	if cached, ok := doc.CachedFormContent(ref.ObjectNum, variant); ok {
+		if ops, ok := cached.([]content.Operation); ok {
+			return ops, nil
+		}
+	}
+	ops, err := content.ParsePageContent(ctx, doc, stream)
+	if err != nil {
+		return nil, err
+	}
+	if ctx.Err() == nil {
+		doc.SetCachedFormContent(ref.ObjectNum, variant, ops, content.RetainedBytes(ops))
+	}
+	return ops, nil
 }
 
 // group records the blending space of the transparency group obj states, its
@@ -448,9 +529,9 @@ func (w *walker) type3(ctx context.Context, name ast.PdfName, resources ast.PdfD
 	if own, err := document.ResolveDict(ctx, w.doc, font["Resources"]); err == nil && own != nil {
 		glyphResources = own
 	}
-	// Past the depth budget no glyph is walked, and a damaged file can write
-	// one as a direct stream, which is walked each time it is met.
-	markable := num > 0 && depth < w.maxDepth
+	// A damaged file can write a glyph as a direct stream, which is walked each
+	// time it is met.
+	markable := num > 0
 	for _, key := range slices.Sorted(maps.Keys(procs)) {
 		stream, err := document.ResolveStream(ctx, w.doc, procs[key])
 		if err != nil || stream.Dict == nil {
@@ -480,6 +561,7 @@ func (w *walker) annotations(ctx context.Context, page *document.Page) error {
 	if err != nil {
 		return nil //nolint:nilerr // a page whose /Annots does not resolve shows no annotation
 	}
+	resources := page.MergedResources(ctx, w.doc)
 	for _, a := range annots {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -493,7 +575,7 @@ func (w *walker) annotations(ctx context.Context, page *document.Page) error {
 			continue
 		}
 		for _, kind := range []ast.PdfName{"N", "R", "D"} {
-			if err := w.appearance(ctx, ap[kind], page.Resources); err != nil {
+			if err := w.appearance(ctx, ap[kind], resources); err != nil {
 				return err
 			}
 		}
@@ -573,7 +655,11 @@ func (w *walker) inlineSpace(ctx context.Context, obj ast.PdfObject, resources a
 		}
 		return w.describe(ctx, w.resource(ctx, resources, "ColorSpace", v), 0)
 	case ast.PdfArray:
-		if len(v) == 0 || depth > maxSpaceNesting {
+		if len(v) == 0 {
+			return Space{}
+		}
+		if depth > maxSpaceNesting {
+			w.tooDeep = true
 			return Space{}
 		}
 		family, _ := v[0].(ast.PdfName)

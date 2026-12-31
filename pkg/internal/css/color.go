@@ -230,7 +230,7 @@ func (s spaceColor) paint() Color {
 		if !numeric.Finite(v) {
 			return 0
 		}
-		return clamp01(v)
+		return numeric.Unit(v)
 	}
 	a := s.alpha
 	if s.none[3] {
@@ -238,8 +238,6 @@ func (s spaceColor) paint() Color {
 	}
 	return Color{R: clip(c.c[0]), G: clip(c.c[1]), B: clip(c.c[2]), A: clip(a)}
 }
-
-func clamp01(v float64) float64 { return math.Max(0, math.Min(1, v)) }
 
 // convert converts the colour to the space t (CSS Color 4, 11), a
 // missing component as zero, and marks nothing missing: the origin of a
@@ -960,7 +958,7 @@ func alphaOf(t *token, def float64, vars *channelVars, legacy bool) (v float64, 
 		return 0, false, false
 	}
 	v, _, none, ok = component(*t, compNumber, 1, vars)
-	return clamp01(v), none, ok
+	return numeric.Unit(v), none, ok
 }
 
 // relativeVars binds the channel keywords of a relative colour (CSS Color

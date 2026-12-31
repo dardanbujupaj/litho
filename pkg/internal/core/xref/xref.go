@@ -84,7 +84,7 @@ func readInt(data []byte, width int) int64 {
 func decodeStreamData(ctx context.Context, stream ast.PdfStream, dec *filter.Decoder) ([]byte, error) {
 	data, err := dec.DecodeStream(ctx, stream)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrMalformedXRef, err)
+		return nil, fmt.Errorf("%w: %w", ErrMalformedXRef, err)
 	}
 	return data, nil
 }
@@ -343,11 +343,11 @@ func tokenEntry(lex *lexer.Lexer) (offset int64, gen int, free bool, err error) 
 
 	offset, err = strconv.ParseInt(tokOff.Value, 10, 64)
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("%w: invalid offset: %v", ErrMalformedXRef, err)
+		return 0, 0, false, fmt.Errorf("%w: invalid offset: %w", ErrMalformedXRef, err)
 	}
 	gen, err = intconv.Atoi32(tokGen.Value)
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("%w: invalid generation: %v", ErrMalformedXRef, err)
+		return 0, 0, false, fmt.Errorf("%w: invalid generation: %w", ErrMalformedXRef, err)
 	}
 	if tokType.Value != "f" && tokType.Value != "n" {
 		return 0, 0, false, fmt.Errorf("%w: invalid entry type: %s", ErrMalformedXRef, tokType.Value)
@@ -414,11 +414,11 @@ func ParseXRefTable(ctx context.Context, lex *lexer.Lexer, indexMap map[int]XRef
 		// past the 32-bit range is malformed on every platform.
 		startObj, err := intconv.Atoi32(tok1.Value)
 		if err != nil {
-			return nil, 0, nil, fmt.Errorf("%w: invalid start object number: %v", ErrMalformedXRef, err)
+			return nil, 0, nil, fmt.Errorf("%w: invalid start object number: %w", ErrMalformedXRef, err)
 		}
 		count, err := intconv.Atoi32(tok2.Value)
 		if err != nil {
-			return nil, 0, nil, fmt.Errorf("%w: invalid entry count: %v", ErrMalformedXRef, err)
+			return nil, 0, nil, fmt.Errorf("%w: invalid entry count: %w", ErrMalformedXRef, err)
 		}
 		if count > 0 && startObj > math.MaxInt32-(count-1) {
 			return nil, 0, nil, fmt.Errorf("%w: subsection %d %d ends past object number %d", ErrMalformedXRef, startObj, count, math.MaxInt32)

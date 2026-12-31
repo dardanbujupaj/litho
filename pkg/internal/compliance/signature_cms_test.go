@@ -106,7 +106,7 @@ func TestParseCMSSignature_TruncatedRealBlob(t *testing.T) {
 func TestParseCMSSignature_OversizeBlobRejected(t *testing.T) {
 	t.Parallel()
 
-	if _, err := parseCMSSignature(make([]byte, maxCMSBlobSize+1)); !errors.Is(err, errCMSUnparseable) {
+	if _, err := parseCMSSignature(make([]byte, maxCMSBlobSize+1)); !errors.Is(err, errCMSPastLimit) {
 		t.Errorf("an oversize blob must be refused, got %v", err)
 	}
 }

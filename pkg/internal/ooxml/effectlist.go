@@ -2,21 +2,27 @@ package ooxml
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/officefx"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // EffectList is an effect list read for drawing: the effects the
 // converters draw, and the names of the members they do not, for their
 // warnings.
 type EffectList struct {
+	// Effects holds the members to draw. Its Rules is left to the caller.
 	Effects css.OfficeEffects
-	// Undrawn names each member left out, in document order, at most once:
-	// "fill overlay" (of a fill other than a solid colour), "effect
-	// container".
+	// Undrawn names, for the warnings, each kind of member left out, in
+	// document order, at most once: "fill overlay" (of a fill other than a
+	// solid one whose colour resolves), "effect container". A shadow or a
+	// glow without a colour that resolves, and a preset shadow without its
+	// prst, are left out unnamed.
 	Undrawn []string
 }
 
@@ -86,14 +92,6 @@ func HasGroupEffects(grpSpPr *Element) bool {
 // 2.6.1.4, 2.6.1.27, 2.6.1.24), their attributes and colours those of
 // the DrawingML effects they mirror. A w14 colour's alpha is the
 // colour's transparency, the complement of a DrawingML alpha.
-//
-// # Corpus evidence
-//
-//   - litho/docx run-w14-effects: Word prints a glow and a shadow of
-//     w14:alpha 60000 at a peak opacity of 0.4 (soft mask 102 of 255).
-//   - libreoffice/docx ooxmlexport/TextEffects_Glow_Shadow_Reflection: a
-//     red shadow of w14:alpha 10000 blurred 15 points peaks at 98 of 255
-//     over 11 point glyphs, which an opacity of 0.1 cannot reach.
 func ParseTextEffects(rPr *Element, theme *Theme) EffectList {
 	var l EffectList
 	resolve := themeResolver(theme, nil)
@@ -128,10 +126,13 @@ func ParseTextEffects(rPr *Element, theme *Theme) EffectList {
 // its glyphs: w14:textFill (MS-DOCX, 2.6.1.29) unfilled, a solid colour,
 // returned as solid, or a gradient of DrawingML stops along a linear
 // angle (ECMA-376 Part 1, 20.1.8.33 gradFill, 20.1.8.41 lin), and
-// w14:textOutline (2.6.1.30), a line of its width w in its solid colour.
-// paint is nil when rPr sets neither; solid nil when the fill is not a
-// solid colour. A path gradient is read as linear, top to bottom.
-func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, solid *css.Color) {
+// w14:textOutline (2.6.1.30), a line of its width w in its solid colour,
+// or in that of the first stop its gradient lists. paint is nil unless the
+// glyphs are unfilled, outlined or filled with a gradient of two stops or
+// more; solid is nil unless the fill is a solid colour that resolves; sampled
+// reports a gradient of more stops than a shading holds, which paint holds as
+// many of the colours of. A path gradient is read as linear, top to bottom.
+func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, solid *css.Color, sampled bool) {
 	resolve := themeResolver(theme, nil)
 	color := func(e *Element) (css.Color, bool) {
 		for _, c := range e.Kids() {
@@ -156,7 +157,9 @@ func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, sol
 			}
 		case f.Child(NSW14, "gradFill") != nil:
 			g := f.Child(NSW14, "gradFill")
-			for _, gs := range g.Child(NSW14, "gsLst").Kids() {
+			stops := g.Child(NSW14, "gsLst").Kids()
+			p.Gradient = make([]css.OfficeStop, 0, len(stops))
+			for _, gs := range stops {
 				if !gs.Is(NSW14, "gs") {
 					continue
 				}
@@ -169,7 +172,7 @@ func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, sol
 				p.Gradient = append(p.Gradient, css.OfficeStop{Pos: min(max(float64(n)/100000, 0), 1), Color: c})
 			}
 			slices.SortStableFunc(p.Gradient, func(a, b css.OfficeStop) int { return cmp.Compare(a.Pos, b.Pos) })
-			p.Gradient = sampleTextStops(p.Gradient)
+			p.Gradient, sampled = textShadingStops(p.Gradient)
 			p.Angle = 90
 			if ang, ok := g.Child(NSW14, "lin").AttrNS(NSW14, "ang"); ok {
 				if n, ok := Int(ang); ok {
@@ -204,35 +207,39 @@ func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, sol
 		}
 	}
 	if !set {
-		return nil, solid
+		return nil, solid, false
 	}
-	return &p, solid
+	// &p would move p to the heap in every run, painted or not.
+	return new(p), solid, sampled
 }
 
-// maxTextStops is the stops past which a run's gradient fill is drawn with
-// that many of its colors, evenly apart. Anti-DoS guard, not spec-mandated:
-// Word's dialog makes at most ten stops, and the gradient still spans the text.
-const maxTextStops = 64
-
-// sampleTextStops returns stops, in order, or [maxTextStops] of the colors they
-// span.
-func sampleTextStops(stops []css.OfficeStop) []css.OfficeStop {
-	if len(stops) <= maxTextStops {
-		return stops
+// textShadingStops is [shadingStops] for the stops of a run's gradient fill.
+func textShadingStops(stops []css.OfficeStop) ([]css.OfficeStop, bool) {
+	if len(stops) <= typeset.MaxShadingStops {
+		return stops, false
 	}
 	all := make([]typeset.ColorStop, len(stops))
 	for i, s := range stops {
 		all[i] = typeset.ColorStop{Offset: s.Pos, Color: typeset.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}}
 	}
-	out := make([]css.OfficeStop, 0, maxTextStops)
-	for _, s := range typeset.SampleStops(all, maxTextStops) {
-		out = append(out, css.OfficeStop{Pos: s.Offset, Color: css.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}})
+	all, sampled := shadingStops(all)
+	out := make([]css.OfficeStop, len(all))
+	for i, s := range all {
+		out[i] = css.OfficeStop{Pos: s.Offset, Color: css.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}}
 	}
-	return out
+	return out, sampled
 }
 
 // w14Color returns a w14 colour choice as the DrawingML one it mirrors,
 // its alpha turned from a transparency into an opacity.
+//
+// # Corpus evidence
+//
+//   - litho/docx run-w14-effects: Word prints a glow and a shadow of
+//     w14:alpha 60000 at a peak opacity of 0.4 (soft mask 102 of 255).
+//   - libreoffice/docx ooxmlexport/TextEffects_Glow_Shadow_Reflection: a
+//     red shadow of w14:alpha 10000 blurred 15 points peaks at 98 of 255
+//     over 11 point glyphs, which an opacity of 0.1 cannot reach.
 func w14Color(c *Element) *Element {
 	out := &Element{Space: NSA, Local: c.Local}
 	for _, a := range c.Attrs {
@@ -360,8 +367,8 @@ func (l *EffectList) read(e *Element, local string, color func(*Element) (css.Co
 }
 
 // fillOverlay reads a fill overlay e (20.1.8.29): its blend (20.1.10.11
-// ST_BlendMode, required) and its fill, of which a solid fill is drawn; a
-// fill of another kind is left undrawn.
+// ST_BlendMode, required) and its fill, of which a solid fill whose colour
+// resolves is drawn; any other is left undrawn.
 func (l *EffectList) fillOverlay(e *Element, color func(*Element) (css.Color, bool), attr func(string) (string, bool)) {
 	solid := e.Child(NSA, "solidFill")
 	if solid == nil {
@@ -414,4 +421,25 @@ func rectAlign(v string) css.RectAlign {
 		a.Y = 1
 	}
 	return a
+}
+
+// DrawnEffects returns the effects of the shape or the picture whose
+// properties are spPr and whose style reference is style, as
+// [ParseEffectList] reads them under the theme t, nil for none, and reports
+// those litho does not draw.
+func DrawnEffects(spPr, style *Element, t *Theme, report func(code warn.Code, effect warn.Effect, msg string)) *css.OfficeEffects {
+	l := ParseEffectList(spPr, style, t)
+	for _, n := range l.Undrawn {
+		report(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a drawing's %s is not drawn", n))
+	}
+	if p := l.Effects.Preset; p != nil {
+		if _, _, ok := officefx.PresetCopies(p); !ok {
+			report(warn.ContentUnsupported, warn.Omitted, "a drawing's preset shadow "+p.Name+" is not drawn")
+			l.Effects.Preset = nil
+		}
+	}
+	if l.Effects == (css.OfficeEffects{}) {
+		return nil
+	}
+	return &l.Effects
 }

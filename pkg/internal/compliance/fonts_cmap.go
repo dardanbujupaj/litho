@@ -587,11 +587,30 @@ func checkCMapCIDValues(ctx context.Context, doc *document.Document, type0Dict a
 // chains under, so the two readers stop at the same depth.
 const maxUseCMapChainDepth = typography.MaxUseCMapChainDepth
 
+// noteUseCMapUnchecked records that the CMaps a chain names past
+// [maxUseCMapChainDepth] were not checked, nor what the ones before them map.
+func noteUseCMapUnchecked(ctx context.Context) {
+	noteUnchecked(ctx, fmt.Sprintf("CMaps built on more than %d others in turn not checked", maxUseCMapChainDepth))
+}
+
 // embeddedEncodingCIDMap reads the embedded encoding CMap stream encObj of a
 // Type 0 font into the code-to-CID map veraPDF builds for it; see
 // [typography.ConformanceEncodingCIDMap]. It returns nil when encObj is no
 // stream litho can decode, so the caller leaves the font's codes unchecked.
 func embeddedEncodingCIDMap(ctx context.Context, doc *document.Document, encObj ast.PdfObject) *cmap.CIDMap {
+	seen := make(map[int]bool)
+	at := encObj
+	for depth := 0; !document.VisitedBefore(at, seen); depth++ {
+		stream, err := document.ResolveStream(ctx, doc, at)
+		if err != nil || stream.Dict == nil {
+			break
+		}
+		if depth > maxUseCMapChainDepth {
+			noteUseCMapUnchecked(ctx)
+			break
+		}
+		at = stream.Dict["UseCMap"]
+	}
 	return typography.ConformanceEncodingCIDMap(ctx, doc, encObj)
 }
 
@@ -638,8 +657,10 @@ func type0MappedCIDZeroAbsent(ctx context.Context, doc *document.Document, fontD
 // findNonPredefinedUseCMap checks a CMap (stream data + dict) for references to
 // non-predefined CMaps, recursively following embedded CMap chains.
 // Returns the first non-predefined CMap name found, or "" if all are predefined.
+// A chain past [maxUseCMapChainDepth] is noted unchecked.
 func findNonPredefinedUseCMap(ctx context.Context, doc *document.Document, data []byte, cmapDict ast.PdfDict, profile string, depth int) string {
 	if depth > maxUseCMapChainDepth {
+		noteUseCMapUnchecked(ctx)
 		return ""
 	}
 

@@ -229,7 +229,7 @@ func extGStateDict(
 	page *document.Page,
 	name ast.PdfName,
 ) (ast.PdfDict, bool) {
-	obj, err := resolveAllocFirst(ctx, alloc, doc, page.Resources["ExtGState"])
+	obj, err := resolveAllocFirst(ctx, alloc, doc, page.MergedResources(ctx, doc)["ExtGState"])
 	if err != nil {
 		doc.Logger.Debug("redaction stroke state: /ExtGState did not resolve", slog.Any("err", err))
 		return nil, false

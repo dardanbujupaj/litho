@@ -65,12 +65,15 @@ func (r *reader) comment(body, author, date string) *typeset.Comment {
 // sheet holds none.
 func (w *sheetReader) threads() map[[2]int]*typeset.Comment {
 	r := w.r
-	part := r.pkg.RelatedPart(r.ctx, w.part, relThreadedComment)
+	part := r.related(w.part, relThreadedComment, fmt.Sprintf("the threaded comments part of sheet %q", warn.Shown(w.sh.Name)), warn.Omitted, "its notes stand for the threads")
 	if part == "" {
 		return nil
 	}
 	root, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
+		if r.stop(err) {
+			return nil
+		}
 		r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the threaded comments of sheet %q do not parse; their notes stand for them", warn.Shown(w.sh.Name)))
 		return nil
 	}
@@ -111,12 +114,15 @@ func (r *reader) people() map[string]string {
 		return r.persons
 	}
 	r.persons = map[string]string{}
-	part := r.pkg.RelatedPart(r.ctx, r.workbookPart, relPerson)
+	part := r.related(r.workbookPart, relPerson, "the person list", warn.Omitted, "the threaded comments name no author")
 	if part == "" {
 		return r.persons
 	}
 	root, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
+		if r.stop(err) {
+			return r.persons
+		}
 		r.warn(warn.PartMalformed, warn.Omitted, "the person list does not parse; the threaded comments name no author")
 		return r.persons
 	}

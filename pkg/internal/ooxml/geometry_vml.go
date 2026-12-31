@@ -1,5 +1,7 @@
 package ooxml
 
+import "github.com/gotenberg/litho/pkg/internal/shape"
+
 // vmlPresets maps the shape type numbers of VML (ECMA-376 Part 4, the
 // o:spt attribute of v:shape and v:shapetype, the binary format's MSO_SPT
 // values) onto the DrawingML preset of the same shape, as LibreOffice
@@ -166,4 +168,44 @@ var vmlPresets = map[int]string{
 func VMLPreset(spt int) (string, bool) {
 	p, ok := vmlPresets[spt]
 	return p, ok
+}
+
+// vmlConnectors are the names of the adjustments the DrawingML preset of each
+// VML connector takes (ECMA-376 Part 1, 20.1.10.56, Annex D): where it bends,
+// across its box, then down it, then across it.
+var vmlConnectors = map[string][]string{
+	"bentConnector3":   {"adj1"},
+	"bentConnector4":   {"adj1", "adj2"},
+	"bentConnector5":   {"adj1", "adj2", "adj3"},
+	"curvedConnector3": {"adj1"},
+	"curvedConnector4": {"adj1", "adj2"},
+	"curvedConnector5": {"adj1", "adj2", "adj3"},
+}
+
+// VMLConnectorAdjust returns the adjustments of the connector preset
+// ([VMLPreset]) that the adj of the VML shape sp of type typ (nil for none)
+// stands for: both place a bend as a share of the same side of the box, VML
+// in 1/21,600 and DrawingML in 1/100,000. The values past those a connector
+// has are where Word routes it, and draw nothing. It returns nil for another
+// preset, and for a connector that states none, whose bends stand at the
+// preset's default, the middle.
+//
+// # Corpus evidence
+//
+//   - libreoffice/docx ooxmlexport/fdo73215.docx: Word draws the connector of
+//     adj -7776000, 360 times its width of a twentieth of a point, 18 points
+//     out of the side of the boxes it joins.
+func VMLConnectorAdjust(preset string, sp, typ *Element) []shape.Adjust {
+	names := vmlConnectors[preset]
+	if names == nil {
+		return nil
+	}
+	var out []shape.Adjust
+	vmlAdjusts(sp, typ, func(i int, v float64) {
+		if i < len(names) {
+			// The shape's own follows its type's: the last of a name wins.
+			out = append(out, shape.Adjust{Name: names[i], Value: v * 100000 / 21600})
+		}
+	})
+	return out
 }

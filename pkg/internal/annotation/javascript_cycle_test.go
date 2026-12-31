@@ -92,16 +92,15 @@ func TestExtractDocumentScripts_RepeatedKidCollectsOnce(t *testing.T) {
 	}
 }
 
-// TestExtractDocumentScripts_DeepChainTerminates pins that a chain past the
-// depth bound returns rather than running away. The visited set alone already
-// bounds this walk by the file's distinct nodes; the bound is what keeps a
-// merely deep tree from costing the whole stack.
-func TestExtractDocumentScripts_DeepChainTerminates(t *testing.T) {
+// TestExtractDocumentScripts_DeepChain pins that the script under a chain of
+// nodes of any depth is collected.
+func TestExtractDocumentScripts_DeepChain(t *testing.T) {
 	t.Parallel()
 
-	ctx, doc := widgetDoc(t, jsChain(maxJSNameTreeDepth+40))
+	ctx, doc := widgetDoc(t, jsChain(1000))
 
-	if _, err := ExtractDocumentScripts(ctx, doc); err != nil {
-		t.Fatalf("extracting scripts from a deep tree: %v", err)
+	scripts, err := ExtractDocumentScripts(ctx, doc)
+	if err != nil || len(scripts) != 1 {
+		t.Fatalf("scripts = %d, %v; want the one under the chain", len(scripts), err)
 	}
 }

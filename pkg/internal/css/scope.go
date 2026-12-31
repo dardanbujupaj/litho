@@ -190,7 +190,8 @@ func (cs *computeState) scopeRoots(s *scopeRule, owner, n *html.Node) []scopeHit
 	hops := 0
 	a := n
 	for ; isElement(a); a, hops = a.Parent, hops+1 {
-		if cs.m.over {
+		// An implicit root tests no selector, which would charge a step.
+		if cs.m.passOver(); cs.m.over {
 			return nil
 		}
 		if !cs.scopeRoot(s, owner, a) {
@@ -296,7 +297,10 @@ func (m *matcher) anyMatchesScoped(sels []*complexSel, n, root *html.Node) bool 
 // element n matches it from one of its scoping roots, at the proximity of
 // the nearest such root (CSS Cascade 6, 6.6).
 func (cs *computeState) matchScoped(ref selRef, rr *resolvedRule, n *html.Node, add func(selRef, int32)) {
-	for _, h := range cs.scopeRoots(rr.rule.scope, rr.owner, n) {
+	if key := (scopeKey{rr.rule.scope, rr.owner, n}); key != cs.scopeOf {
+		cs.scopeOf, cs.roots = key, cs.scopeRoots(key.rule, key.owner, n)
+	}
+	for _, h := range cs.roots {
 		if cs.m.anyMatchesScoped([]*complexSel{ref.sel}, n, h.root) {
 			add(ref, int32(min(h.hops, int(noProximity)))) //nolint:gosec // hops is clamped to the int32 range
 			return

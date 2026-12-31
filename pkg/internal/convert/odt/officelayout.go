@@ -3,9 +3,11 @@ package odt
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/odf"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // This file holds the mappings of the layout engine's Office fields that
@@ -36,14 +38,18 @@ func applyColumnTracks(st *css.Style, tracks []columnTrack, start, end float64) 
 
 // applyWritingMode turns the content of the frame or table cell styled st
 // whose style:writing-mode is mode (ODF 1.3, Part 3, 20.394): bt-lr reads
-// bottom to top, tb-rl top to bottom, a quarter turn of horizontal lines.
-// Any other value keeps the horizontal lines.
-func applyWritingMode(st *css.Style, mode string) {
+// bottom to top, tb-rl and tb top to bottom, a quarter turn of horizontal
+// lines. Any other value keeps the horizontal lines, with a warning for
+// the other vertical ones: tb-lr, its columns set from the left, and
+// LibreOffice's tb-rl90.
+func (b *builder) applyWritingMode(st *css.Style, mode string) {
 	switch mode {
 	case "bt-lr":
 		st.WritingMode = css.SidewaysLR
-	case "tb-rl":
+	case "tb-rl", "tb":
 		st.WritingMode = css.VerticalRL
+	case "tb-lr", "tb-rl90":
+		b.warnEach("writing-mode", mode, warn.ContentUnsupported, warn.Approximated, "vertical text of writing mode "+mode+" is laid out in horizontal lines")
 	}
 }
 
@@ -104,13 +110,17 @@ type chainLink struct {
 // scanChains maps the name of every frame of a chain of linked text
 // boxes under root (ODF 1.3 Part 3, 19.112 draw:chain-next-name) onto
 // its place in the chain, counted from the frame no other names. A
-// chain closed on itself has no first frame and links none. Two chains
+// chain closed on itself has no first frame and links none. A frame whose
+// text box holds content of its own ends the chain before it and keeps
+// that content: a chain shows the first frame's text alone. Two chains
 // that run into one frame share it from there on, and the frame keeps
 // the place of the chain whose first frame's name sorts first, so the
 // map's order decides nothing.
 func scanChains(root *odf.Element) map[string]chainLink {
 	next := map[string]string{}
 	named := map[string]bool{}
+	// filled are the frames whose text box holds content of its own.
+	filled := map[string]bool{}
 	stack := []*odf.Element{root}
 	for len(stack) > 0 {
 		e := stack[len(stack)-1]
@@ -120,6 +130,9 @@ func scanChains(root *odf.Element) map[string]chainLink {
 		}
 		if e.Is(odf.NSDraw, "frame") {
 			if tb := e.Child(odf.NSDraw, "text-box"); tb != nil {
+				if name := e.A(odf.NSDraw, "name"); name != "" && holdsContent(tb) {
+					filled[name] = true
+				}
 				if name, to := e.A(odf.NSDraw, "name"), tb.A(odf.NSDraw, "chain-next-name"); name != "" && to != "" && to != name {
 					next[name] = to
 					named[to] = true
@@ -133,12 +146,12 @@ func scanChains(root *odf.Element) map[string]chainLink {
 	}
 	out := map[string]chainLink{}
 	for _, head := range slices.Sorted(maps.Keys(next)) {
-		if named[head] {
+		if named[head] || filled[next[head]] {
 			continue
 		}
 		name := head
 		for i := 0; name != ""; i++ {
-			if _, seen := out[name]; seen {
+			if _, seen := out[name]; seen || i > 0 && filled[name] {
 				break
 			}
 			out[name] = chainLink{name: head, index: i}
@@ -146,6 +159,21 @@ func scanChains(root *odf.Element) map[string]chainLink {
 		}
 	}
 	return out
+}
+
+// holdsContent reports a text box that draws something: text, a drawing
+// or a table. The empty paragraph of a linked frame is nothing.
+func holdsContent(tb *odf.Element) bool {
+	stack := slices.Clone(tb.Children)
+	for len(stack) > 0 {
+		e := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if e.IsText() && strings.TrimSpace(e.Text) != "" || e.Name.Space == odf.NSDraw || e.Name.Space == odf.NSTable {
+			return true
+		}
+		stack = append(stack, e.Children...)
+	}
+	return false
 }
 
 // applyChain makes the text box st the link l of its chain

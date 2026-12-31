@@ -35,18 +35,34 @@ func (pc *piece) add(p geom.Point, smooth bool) {
 	pc.smooth = append(pc.smooth, smooth)
 }
 
+// startPiece returns the piece of the point at, with room for the second one a
+// line or a dash goes on to.
+func startPiece(at geom.Point) piece {
+	pc := piece{pts: make([]geom.Point, 0, 2)}
+	pc.add(at, false)
+	return pc
+}
+
 // dedupe drops each point equal to its predecessor, and for a closed piece
 // the last point when it equals the first. A merged point is smooth only when
 // both points were, since a corner that falls on a curve point stays a
-// corner.
+// corner. A piece with no point equal to its predecessor keeps its arrays.
 func (pc piece) dedupe() piece {
-	out := piece{closed: pc.closed, tangent: pc.tangent, degenerate: pc.degenerate}
-	for i, p := range pc.pts {
-		if n := len(out.pts); n > 0 && out.pts[n-1] == p {
-			out.smooth[n-1] = out.smooth[n-1] && pc.smooth[i]
-			continue
+	out := pc
+	i := 1
+	for i < len(pc.pts) && pc.pts[i] != pc.pts[i-1] {
+		i++
+	}
+	// Most pieces repeat no point, and are not copied.
+	if i < len(pc.pts) {
+		out.pts, out.smooth = nil, nil
+		for i, p := range pc.pts {
+			if n := len(out.pts); n > 0 && out.pts[n-1] == p {
+				out.smooth[n-1] = out.smooth[n-1] && pc.smooth[i]
+				continue
+			}
+			out.add(p, pc.smooth[i])
 		}
-		out.add(p, pc.smooth[i])
 	}
 	if out.closed && len(out.pts) > 1 && out.pts[len(out.pts)-1] == out.pts[0] {
 		out.pts = out.pts[:len(out.pts)-1]
@@ -156,16 +172,15 @@ func walk(p geom.Path, to steps) error {
 // pieces is the [steps] of [flatten].
 type pieces struct {
 	tol   float64
-	most  int // the points the flattened path may hold
+	most  int // the segments the flattened path may hold
 	out   []piece
 	cur   piece
-	drawn bool // cur holds a segment or a Close
+	drawn bool // cur holds a segment
 	total int
 }
 
 func (f *pieces) begin(at geom.Point) {
-	f.cur, f.drawn = piece{}, false
-	f.cur.add(at, false)
+	f.cur, f.drawn = startPiece(at), false
 }
 
 func (f *pieces) line(to geom.Point) {
@@ -192,17 +207,18 @@ func (f *pieces) end(closed bool) {
 	}
 }
 
-// stop holds the flattened points to those of the outline: each gives it two or
-// more.
+// stop bounds the flattened segments by the points the outline may hold, which
+// bounds the memory of the flattening. They are counted before coincident points
+// merge and dashes are cut.
 func (f *pieces) stop() error {
 	if f.total > f.most {
-		return fmt.Errorf("flattened path exceeds %d points: %w", f.most, ErrTooComplex)
+		return fmt.Errorf("more than %d points: %w", f.most, ErrTooComplex)
 	}
 	return nil
 }
 
 // flatten splits p into subpaths and flattens their curves to line segments
-// within tol, into no more than most points. Lone MoveTo steps produce no piece
+// within tol, into no more than most segments. Lone MoveTo steps produce no piece
 // (ISO 32000-1, 8.5.3.2 paints a degenerate subpath only when it is closed or
 // holds two or more coincident points).
 func flatten(p geom.Path, tol float64, most int) ([]piece, error) {
@@ -214,9 +230,10 @@ func flatten(p geom.Path, tol float64, most int) ([]piece, error) {
 }
 
 // cubicSteps returns the number of equal parameter steps that keep the chords
-// of the cubic within tol of it. By Wang's bound, a degree-3 Bézier split into
-// n uniform steps deviates from its chords by at most 3/4·M/n², M being the
-// larger norm of the second differences of the control points.
+// of the cubic within tol of it, [maxCurveSegments] at the most. By Wang's
+// bound, a degree-3 Bézier split into n uniform steps deviates from its chords
+// by at most 3/4·M/n², M being the larger norm of the second differences of the
+// control points.
 func cubicSteps(p0, p1, p2, p3 geom.Point, tol float64) int {
 	m := max(
 		detmath.Hypot(p0.X-2*p1.X+p2.X, p0.Y-2*p1.Y+p2.Y),

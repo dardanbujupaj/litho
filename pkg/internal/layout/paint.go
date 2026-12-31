@@ -179,6 +179,9 @@ type painter struct {
 	// fragments that paint before it, nil for none: a decoration line
 	// spanning several runs does not cross them (decoRun).
 	cuts []bool
+	// runs is what the decorations of the line being painted ask of its
+	// glyph runs ([painter.runsOf]).
+	runs lineRuns
 	// joinLine is the line whose joined Office underlines joins holds,
 	// by glyph run ([painter.officeUnderline]).
 	joinLine *lineBox
@@ -194,6 +197,9 @@ type painter struct {
 	// strip is the inline box fragment being painted, laid on the strip
 	// of all its fragments for its border image; nil for none.
 	strip *imageStrip
+	// maskBounds holds, by box with a mask, where its descendants paint
+	// ([painter.boundsBelow]).
+	maskBounds map[*box]maskBounds
 	// broken holds the leaders whose word break is painted
 	// ([painter.leaderBreak]).
 	broken map[*box]bool
@@ -208,6 +214,12 @@ type painter struct {
 	// inline box, which paints it.
 	only  *box
 	leads map[*Node]*box
+	// effects holds, by block container, what it holds of each such
+	// element ([painter.partsOf]).
+	effects map[*box]map[*Node]*effectParts
+	// inks holds how far the glyphs of the lines of an inline box clipped
+	// to its text reach ([painter.lineInk]).
+	inks map[*lineBox][2]float64
 	// maskRef is the inline box fragment whose mask layers are being
 	// drawn ([painter.inlineMask]), nil for a box's own boxes.
 	maskRef *maskRef
@@ -448,9 +460,9 @@ func (p *painter) clipPath(b *box) *typeset.Path {
 		if b.st.Overflow == css.OverflowHidden {
 			// One clip a box: where overflow and clip both apply, the
 			// clip keeps within the border box, its corners square.
-			c, _ = intersect(c, r) // an empty intersection clips everything, which the empty rectangle does
+			c, _ = c.Intersect(r) // an empty intersection clips everything, which the empty rectangle does
 		}
-		return &typeset.Path{Ops: rectOps(c), Fill: &typeset.Fill{}}
+		return &typeset.Path{Ops: typeset.RectOps(c), Fill: &typeset.Fill{}}
 	}
 	cx, cy := b.st.ClipsX(), b.st.ClipsY()
 	if b.clipOpen && !cx && !cy {
@@ -468,7 +480,7 @@ func (p *painter) clipPath(b *box) *typeset.Path {
 		} else {
 			pr.X, pr.Width = pr.X-reach, pr.Width+float64(2*reach)
 		}
-		return &typeset.Path{Ops: rectOps(pr), Fill: &typeset.Fill{}}
+		return &typeset.Path{Ops: typeset.RectOps(pr), Fill: &typeset.Fill{}}
 	}
 	radii := radiiOf(b, r.Width, r.Height)
 	cm := b.st.OverflowClipMargin
@@ -491,7 +503,7 @@ func (p *painter) clipPath(b *box) *typeset.Path {
 	case css.ClipBorderBox:
 	}
 	if m := cm.Margin; m > 0 {
-		pr = typeset.Rect{X: pr.X - m, Y: pr.Y - m, Width: pr.Width + 2*m, Height: pr.Height + 2*m}
+		pr = pr.Grow(m)
 		for c := range pradii {
 			if pradii[c] != [2]float64{} {
 				pradii[c] = [2]float64{pradii[c][0] + m, pradii[c][1] + m}
@@ -519,17 +531,7 @@ func (p *painter) emit(b *box, content bool, frag typeset.Fragment, y0, y1 float
 		}
 	}
 	if p.artifact || inLeader(b) {
-		frag = cloneFragment(frag)
-		switch v := frag.(type) {
-		case *typeset.Text:
-			v.Parent = nil
-		case *typeset.Image:
-			v.Parent = nil
-		case *typeset.Path:
-			v.Parent = nil
-		case *typeset.Group:
-			v.Content = adopt(v.Content, nil, 0)
-		}
+		frag = artifactCopy(frag)
 	}
 	d := &ditem{frag: frag, y0: y0, y1: y1, page: page}
 	c.kids = append(c.kids, d)
@@ -867,7 +869,7 @@ func (p *painter) unit(b *box, own bool) {
 		// Relative offsets apply to the fragments of a box after
 		// fragmentation (CSS Fragmentation 3, 5.5): the box paints where
 		// its column set does, and a group moves what the columns cut.
-		m := typeset.Matrix{A: 1, D: 1, E: p.dx - f.dx, F: p.dy - f.dy}
+		m := typeset.Translate(p.dx-f.dx, p.dy-f.dy)
 		sdx, sdy := p.dx, p.dy
 		p.dx, p.dy = f.dx, f.dy
 		defer func() { p.dx, p.dy = sdx, sdy }()
@@ -905,7 +907,7 @@ func (p *painter) unit(b *box, own bool) {
 					// painter, in the flow: the box, which they do not
 					// move (CSS 2.1, 9.4.3 and 10.1), takes both back.
 					dx, dy := ancestorOffset(t)
-					ix, iy := applyPoint(inv, dx, dy)
+					ix, iy := inv.ApplyXY(dx, dy)
 					sdx, sdy := p.dx, p.dy
 					p.dx, p.dy = float64(p.dx+dx)-ix, float64(p.dy+dy)-iy
 					defer func() { p.dx, p.dy = sdx, sdy }()
@@ -969,7 +971,7 @@ func (p *painter) unit(b *box, own bool) {
 		if c.Width <= 0 || c.Height <= 0 {
 			return
 		}
-		clips = append(clips, &typeset.Path{Ops: rectOps(c), Fill: &typeset.Fill{}})
+		clips = append(clips, &typeset.Path{Ops: typeset.RectOps(c), Fill: &typeset.Fill{}})
 	}
 	if op < 1 || has || blend != typeset.BlendNormal || isolate || len(clips) > 0 || mask != nil {
 		fx := &groupFx{opacity: op, blend: blend, isolate: isolate, mask: mask}
@@ -1115,11 +1117,11 @@ func (p *painter) turnedUnit(b *box) (float64, float64, bool) {
 		if !ok {
 			return 0, 0, false
 		}
-		r = boundsOf(m, r)
+		r = m.Bounds(r)
 		return r.Y, r.Y + r.Height, true
 	case b.abs && innerTurner(b) != nil && innerTurner(b.cbBox) == nil:
 		turn, _ := frameTurn(b)
-		r := boundsOf(turn, typeset.Rect{X: b.x, Y: b.y, Width: b.borderW(), Height: b.borderH()})
+		r := turn.Bounds(typeset.Rect{X: b.x, Y: b.y, Width: b.borderW(), Height: b.borderH()})
 		_, dy := ancestorOffset(b)
 		return r.Y + dy, r.Y + r.Height + dy, true
 	}
@@ -1536,18 +1538,53 @@ func (p *painter) replaced(b *box) {
 	}
 	orderOwned(img, p.orderOf(b), 0)
 	page := p.e.monoPage(box.Y, box.Height)
-	if r == box {
-		p.emit(b, false, img, r.Y, r.Y+r.Height, page)
+	clip := pictureCurve(b, box)
+	if clip == nil && r != box && !b.pictureOverflows() {
+		clip = typeset.RectOps(box)
+	}
+	draw := func() { p.emit(b, false, img, box.Y, box.Y+box.Height, page) }
+	if clip == nil {
+		draw()
 		return
 	}
-	if p.mono >= 0 {
-		page = p.mono
-	}
-	g := &ditem{group: true, fx: &groupFx{opacity: 1, clip: &typeset.Path{Ops: rectOps(box), Fill: &typeset.Fill{}}}}
-	g.kids = append(g.kids, &ditem{frag: img, y0: box.Y, y1: box.Y + box.Height, page: page})
-	c := p.sync(p.chain(b, false))
-	c.kids = append(c.kids, g)
+	p.clipped(b, &typeset.Path{Ops: clip, Fill: &typeset.Fill{}}, draw)
 }
+
+// pictureCurve returns the path of box, the content box of the replaced
+// element b, where the border radius rounds it, which trims its picture (CSS
+// Backgrounds 3, 5.3): the content edge's curve is the border's, its radii
+// less the border and the padding (5.2). It returns nil when no corner of
+// the content box is round, and for a box whose picture overflows
+// ([box.pictureOverflows]).
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium 159 trims to that curve the picture of an img,
+//     a video, an object, an embed, an image button and an element whose
+//     content is an image, an inline svg and the document of an iframe, in
+//     a line, floated, positioned or a flex item, under any object-fit,
+//     inside a border and a padding, and draws the picture square where
+//     the padding is wider than the radius.
+//   - No document of wpt, weasyprint, litho/html, litho/epub or
+//     litho/email rounds a replaced element.
+func pictureCurve(b *box, box typeset.Rect) []typeset.PathOp {
+	if b.st.BorderRadius == [4]css.Radius{} || b.pictureOverflows() {
+		return nil
+	}
+	w, h := b.borderW(), b.borderH()
+	var d [4]float64
+	for i := range d {
+		d[i] = b.bd[i] + b.pd[i]
+	}
+	_, radii := insetRect(typeset.Rect{Width: w, Height: h}, radiiOf(b, w, h), d)
+	if radii == [4][2]float64{} {
+		return nil
+	}
+	return roundedRect(box, radii)
+}
+
+// pictureOverflows reports [Node.PictureOverflows] of the replaced box b.
+func (b *box) pictureOverflows() bool { return b.node != nil && b.node.PictureOverflows }
 
 // objectRect returns where the picture pic lands in the content box box,
 // placed by the object-fit and object-position of st (CSS Images 3, 5.5 and
@@ -1681,7 +1718,7 @@ func symbolPath(st *css.Style, r typeset.Rect) *typeset.Path {
 	case css.DisclosureOpen, css.DisclosureClosed:
 		return &typeset.Path{Ops: disclosureOps(st, r), Fill: &typeset.Fill{Color: col}}
 	case css.Square:
-		return &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: col}}
+		return &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: col}}
 	case css.Circle:
 		sw := min(css.Pt, r.Width/2)
 		return &typeset.Path{Ops: circleOps(r.X+float64(r.Width/2), r.Y+float64(r.Height/2), (r.Width-sw)/2), Stroke: &typeset.Stroke{Color: col, Width: sw}}
@@ -1745,14 +1782,7 @@ func (p *painter) line(l *lineBox, fl *firstLine) {
 	// just before its first item: over the text of earlier siblings, as
 	// Blink paints them. A box with no item on the line paints first.
 	first := map[*box]int{}
-	parent := func(k *box) *box {
-		if fl != nil {
-			if q, ok := fl.parent[k]; ok {
-				return q
-			}
-		}
-		return k.parent
-	}
+	parent := fl.parentOf
 	for i, it := range l.items {
 		for k := it.box; k != nil; k = parent(k) {
 			if _, ok := first[k]; !ok {
@@ -1852,7 +1882,7 @@ func (p *painter) line(l *lineBox, fl *firstLine) {
 			if !s.set {
 				s.rect, s.set = r, true
 			} else {
-				s.rect = union(s.rect, r)
+				s.rect = s.rect.Union(r)
 			}
 		}
 	}
@@ -1939,13 +1969,6 @@ func isInlineLink(lk *link, b *box) bool {
 		}
 	}
 	return false
-}
-
-// union returns the smallest rectangle holding a and b.
-func union(a, b typeset.Rect) typeset.Rect {
-	x0, y0 := min(a.X, b.X), min(a.Y, b.Y)
-	x1, y1 := max(a.X+a.Width, b.X+b.Width), max(a.Y+a.Height, b.Y+b.Height)
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }
 
 // compositing returns the blend mode b composites its stacking context
@@ -2132,17 +2155,22 @@ type decoShadow struct {
 //     overline 1 to 30px thick at 16, 20, 40 and 50px ends one pixel
 //     below the glyphs' top edge.
 func (p *painter) textDecorations(it *lineItem, l *lineBox, page int, which css.TextDecoration, sh *decoShadow) {
-	for _, d := range it.box.decos {
+	if len(it.box.decos) == 0 {
+		return
+	}
+	lr := p.runsOf(l)
+	at := slices.Index(l.items, it)
+	turned, writer := transposed(p.e.frameOf(it.box)), writerInline(it.box)
+	for i, d := range it.box.decos {
 		lines := d.lines & which
 		if lines == 0 {
 			continue
 		}
-		g, ok := p.decoGeom(it, l, d, sh)
+		g, ok := p.decoGeom(it, l, d, sh, turned)
 		if !ok {
 			continue
 		}
-		start := p.decoStart(it, l, d)
-		dl := decoLine{it: it, l: l, page: page, style: d.style, color: g.color, thick: g.thick, x0: start, x: it.x, w: it.w, office: d.office, unit: d.unit}
+		dl := decoLine{it: it, l: l, page: page, style: d.style, color: g.color, thick: g.thick, x: it.x, w: it.w, office: d.office, unit: d.unit}
 		if sh != nil {
 			dl.dx, dl.dy = sh.x, sh.y
 		}
@@ -2151,12 +2179,12 @@ func (p *painter) textDecorations(it *lineItem, l *lineBox, page int, which css.
 				continue
 			}
 			k := decoIndex(line)
-			runs := []*lineItem{it}
+			var runs []*lineItem
 			if sh == nil && p.blink() {
 				// One line spans the runs of the decorating box that
 				// touch: the first run draws an underline or overline under
 				// the glyphs of all, the last a line-through over them.
-				from, to, ok := p.decoRun(it, l, d, k, line == css.LineThrough)
+				from, to, ok := p.decoRun(lr, at, i, k, g, line == css.LineThrough)
 				if !ok {
 					continue
 				}
@@ -2166,8 +2194,10 @@ func (p *painter) textDecorations(it *lineItem, l *lineBox, page int, which css.
 					lo, hi = min(lo, r.x), max(hi, r.x+r.w)
 				}
 				dl.x, dl.w = lo, hi-lo
+			} else {
+				runs = []*lineItem{it}
 			}
-			if writerInline(it.box) {
+			if writer {
 				lo, hi := l.writerDecoBounds()
 				dl.x, dl.w = max(dl.x, lo), min(dl.x+dl.w, hi)-max(dl.x, lo)
 			}
@@ -2176,7 +2206,10 @@ func (p *painter) textDecorations(it *lineItem, l *lineBox, page int, which css.
 			if line == css.LineThrough && g.throughThick > 0 {
 				dl.thick = g.throughThick
 			}
-			dl.x0 = start
+			dl.x0 = it.x
+			if d.style != css.DecorationSolid && d.style != css.DecorationDouble {
+				dl.x0 = p.decoStart(it, lr, d)
+			}
 			if j, ok := p.officeUnderline(it, l, d); ok && dl.under {
 				// One line under the runs it joins, its pattern from the
 				// first run's start.
@@ -2282,16 +2315,17 @@ type decoGeom struct {
 }
 
 // decoGeom returns where decoration d draws on item it of line l, false
-// when it draws nothing.
-func (p *painter) decoGeom(it *lineItem, l *lineBox, d deco, sh *decoShadow) (decoGeom, bool) {
-	if transposed(p.e.frameOf(it.box)) {
+// when it draws nothing. turned reports an item whose line is turned over
+// ([transposed]).
+func (p *painter) decoGeom(it *lineItem, l *lineBox, d deco, sh *decoShadow, turned bool) (decoGeom, bool) {
+	if turned {
 		// The line is turned over across its middle (overRight): each
 		// line is placed as on the line before the turn, then reflected
 		// across the baseline it is measured from.
 		u := *it
 		u.ascent, u.descent = it.descent, it.ascent
 		g, ok := p.flatDecoGeom(&u, l, d, sh)
-		under := decoBaseline(it, l, d)
+		under := p.decoBaseline(it, l, d)
 		g.y[0] = float64(2*under) - g.y[0] - g.thick
 		g.y[1] = float64(2*it.baseline) - g.y[1] - g.thick
 		through := g.thick
@@ -2384,7 +2418,7 @@ func (p *painter) flatDecoGeom(it *lineItem, l *lineBox, d deco, sh *decoShadow)
 	}
 	g.y[0] = it.baseline + pos
 	if p.blink() {
-		g.y[0] = decoBaseline(it, l, d) + pos
+		g.y[0] = p.decoBaseline(it, l, d) + pos
 	}
 	top := it.baseline - it.ascent
 	g.y[1] = top
@@ -2430,98 +2464,6 @@ func blinkLineThrough(baseline, ascent, size, thick float64, auto bool) float64 
 		resolved = size / 10
 	}
 	return baseline - a + roundPx(float64(2*a)/3-float64(resolved/2))
-}
-
-// decoRun returns the first and last indices in l's items of the runs
-// that draw decoration line k of d with item it: it and the runs beside
-// it that d decorates at the same place, in the same colour and moved by
-// the same relative offset. It reports false when another run of them
-// draws the line: the first for an underline or overline, the last for a
-// line-through (last).
-func (p *painter) decoRun(it *lineItem, l *lineBox, d deco, k int, last bool) (int, int, bool) {
-	at := slices.Index(l.items, it)
-	if at < 0 {
-		return 0, -1, false
-	}
-	g, _ := p.decoGeom(it, l, d, nil)
-	ox, oy := inlineOffset(it.box.parent)
-	joins := func(a, b *lineItem) bool {
-		if b.text == nil || b.text.Face == nil || b.box == nil || b.box.hidden {
-			return false
-		}
-		if math.Abs(a.x+a.w-b.x) > metricSlack && math.Abs(b.x+b.w-a.x) > metricSlack {
-			return false
-		}
-		bx, by := inlineOffset(b.box.parent)
-		if bx != ox || by != oy || effectOwner(b.box, parentBox) != effectOwner(it.box, parentBox) {
-			return false
-		}
-		for _, bd := range b.box.decos {
-			if bd != d {
-				continue
-			}
-			bg, ok := p.decoGeom(b, l, bd, nil)
-			return ok && bg.color == g.color && bg.thick == g.thick && bg.y[k] == g.y[k]
-		}
-		return false
-	}
-	cut := func(i int) bool { return i < len(p.cuts) && p.cuts[i] }
-	from, to := at, at
-	for from > 0 && !cut(from) && joins(l.items[from], l.items[from-1]) {
-		if !last {
-			return 0, -1, false
-		}
-		from--
-	}
-	for to+1 < len(l.items) && !cut(to+1) && joins(l.items[to], l.items[to+1]) {
-		if last {
-			return 0, -1, false
-		}
-		to++
-	}
-	return from, to, true
-}
-
-// decoBaseline returns the baseline, below the line top, of the decorating
-// box of d on line l: the line's for a block container, the inline box's
-// own for an inline box, the baseline of item it when the box is not on
-// the line.
-func decoBaseline(it *lineItem, l *lineBox, d deco) float64 {
-	o := d.origin
-	if o == nil {
-		return it.baseline
-	}
-	if o.kind != kindInline {
-		return l.baseline
-	}
-	for _, f := range l.frags {
-		if f.box == o || o.node != nil && f.box.node == o.node {
-			return f.base
-		}
-	}
-	return it.baseline
-}
-
-// decoStart returns the left edge, relative to the line box, of the first
-// glyph run of line l that d decorates: a wavy line keeps its phase from
-// there across the runs of other boxes.
-func (p *painter) decoStart(it *lineItem, l *lineBox, d deco) float64 {
-	x := it.x
-	if d.origin == nil || !p.blink() {
-		return x
-	}
-	for _, o := range l.items {
-		if o.text == nil || o.x >= x {
-			continue
-		}
-		for _, od := range o.box.decos {
-			if od.origin == d.origin {
-				x = o.x
-				break
-			}
-		}
-	}
-	return x
 }
 
 // decoLine is one decoration line of item it of line l to paint: its top
@@ -2622,12 +2564,12 @@ func (p *painter) decoLine(dl decoLine) {
 	// glyph.
 	rect := func(y, h float64) {
 		if keep == nil {
-			emit(&typeset.Path{Ops: rectOps(typeset.Rect{X: x0, Y: y, Width: w, Height: h}), Fill: &typeset.Fill{Color: col}})
+			emit(&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x0, Y: y, Width: w, Height: h}), Fill: &typeset.Fill{Color: col}})
 			return
 		}
 		var ops []typeset.PathOp
 		for _, k := range keep {
-			ops = append(ops, rectOps(typeset.Rect{X: k[0], Y: y, Width: k[1] - k[0], Height: h})...)
+			ops = append(ops, typeset.RectOps(typeset.Rect{X: k[0], Y: y, Width: k[1] - k[0], Height: h})...)
 		}
 		emit(&typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: col}})
 	}
@@ -2641,7 +2583,7 @@ func (p *painter) decoLine(dl decoLine) {
 		}
 		var clip []typeset.PathOp
 		for _, k := range keep {
-			clip = append(clip, rectOps(typeset.Rect{X: k[0], Y: b0 - thick, Width: k[1] - k[0], Height: b1 - b0 + 2*thick})...)
+			clip = append(clip, typeset.RectOps(typeset.Rect{X: k[0], Y: b0 - thick, Width: k[1] - k[0], Height: b1 - b0 + 2*thick})...)
 		}
 		emit(&typeset.Group{Clip: &typeset.Path{Ops: clip}, Content: []typeset.Fragment{path}})
 	}
@@ -2702,7 +2644,7 @@ func (p *painter) decoLine(dl decoLine) {
 			}
 			var clip []typeset.PathOp
 			for _, k := range keep {
-				clip = append(clip, rectOps(typeset.Rect{X: k[0], Y: b0, Width: k[1] - k[0], Height: b1 - b0})...)
+				clip = append(clip, typeset.RectOps(typeset.Rect{X: k[0], Y: b0, Width: k[1] - k[0], Height: b1 - b0})...)
 			}
 			emit(&typeset.Group{Clip: &typeset.Path{Ops: clip}, Content: []typeset.Fragment{path}})
 			return
@@ -2940,7 +2882,7 @@ func (p *painter) officeJoins(l *lineBox) map[*lineItem]officeJoin {
 			if d.lines&css.Underline == 0 || d.line == css.OfficeLineNone {
 				continue
 			}
-			g, ok := p.decoGeom(it, l, d, nil)
+			g, ok := p.decoGeom(it, l, d, nil, false)
 			if !ok {
 				return run{}, false
 			}

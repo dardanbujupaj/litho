@@ -11,12 +11,15 @@ import (
 	"go/parser"
 	"go/token"
 	"image"
+	"image/color"
 	"io"
 	"io/fs"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/gotenberg/litho/internal/cfbtest"
@@ -812,21 +815,168 @@ func TestConvert_SameMetadataInEveryFormat(t *testing.T) {
 	}
 }
 
-// TestConvert_SamePictureOutcomeInEveryFormat converts a BMP picture past
-// MaxImagePixels, which no decoder reads reduced, in every format that
+// TestConvert_SamePictureOutcomeInEveryFormat converts a BMP and a WebP picture
+// past MaxImagePixels, which no decoder reads reduced, in every format that
 // holds pictures: the conversion fails naming the limit that raises it, with
 // or without [WithStrictLimits].
 func TestConvert_SamePictureOutcomeInEveryFormat(t *testing.T) {
 	t.Parallel()
-	data := imagetest.BMP(image.NewGray(image.Rect(0, 0, 40, 30)), 24, 96)
 	lim := models.Limits{MaxImagePixels: 100}
-	for _, opts := range [][]ConvertOption{nil, {WithStrictLimits()}} {
-		for name, conv := range reducedPictureConversions(t, data, lim, opts...) {
-			_, err := conv().WriteTo(t.Context(), io.Discard)
-			var le *LimitError
-			if !errors.Is(err, ErrImageTooLarge) || !errors.Is(err, ErrConvertInputTooLarge) || !errors.As(err, &le) || le.Field != "MaxImagePixels" {
-				t.Errorf("%s, %d options: %v, want ErrImageTooLarge naming MaxImagePixels", name, len(opts), err)
+	for format, data := range map[string][]byte{
+		"BMP":  imagetest.BMP(image.NewGray(image.Rect(0, 0, 40, 30)), 24, 96),
+		"WebP": webpFile(testPicture(40, 30)),
+	} {
+		for _, opts := range [][]ConvertOption{nil, {WithStrictLimits()}} {
+			for name, conv := range reducedPictureConversions(t, data, lim, opts...) {
+				_, err := conv().WriteTo(t.Context(), io.Discard)
+				var le *LimitError
+				if !errors.Is(err, ErrImageTooLarge) || !errors.Is(err, ErrConvertInputTooLarge) || !errors.As(err, &le) || le.Field != "MaxImagePixels" {
+					t.Errorf("%s, %s, %d options: %v, want ErrImageTooLarge naming MaxImagePixels", format, name, len(opts), err)
+				}
 			}
 		}
 	}
+}
+
+// webpFile returns pic as a lossless WebP file.
+func webpFile(pic image.Image) []byte {
+	return imagetest.RIFFWebP(imagetest.Chunk{FourCC: "VP8L", Body: imagetest.VP8L(pic)})
+}
+
+// TestConvert_DrawsWebPInEveryFormat converts a WebP picture, still and
+// animated, in every format that holds pictures: its pixels, those of the first
+// frame, are the page's, without a warning.
+func TestConvert_DrawsWebPInEveryFormat(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(60, 30)
+	for kind, data := range map[string][]byte{"still": webpFile(pic), "animated": imagetest.AnimatedWebP(pic, image.NewGray(pic.Rect))} {
+		cases := reducedPictureConversions(t, data, models.Limits{})
+		fonts := WithConvertFontDirs(convertFontDir(t))
+		cases["rtf"] = func() *Conversion { return FromRTF(bytes.NewReader(jpegPictureRTF(data)), fonts) }
+		cases["markdown"] = func() *Conversion {
+			return FromMarkdown(strings.NewReader("![a](a.webp)"), fonts, WithResources(fstest.MapFS{"a.webp": {Data: data}}))
+		}
+		for name, conv := range cases {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				var out bytes.Buffer
+				rep, err := conv().WriteTo(t.Context(), &out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rep.Warnings) > 0 {
+					t.Errorf("warnings %+v", rep.Warnings)
+				}
+				r, err := Open(t.Context(), bytes.NewReader(out.Bytes()), int64(out.Len()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Close()
+				images, err := r.ExtractImages(t.Context(), 1)
+				if err != nil || len(images) != 1 {
+					t.Fatalf("%d images, %v", len(images), err)
+				}
+				got, err := images[0].Decode(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				samePixels(t, got, pic, 0)
+			})
+		}
+	}
+}
+
+// TestConvert_SameGradientInEveryODF draws the same rectangle of the gradients
+// of ODF (16.42.1 draw:gradient) in a text, a spreadsheet and a presentation:
+// every colour of its stops, its border and its centre show where LibreOffice
+// draws them, without a warning.
+func TestConvert_SameGradientInEveryODF(t *testing.T) {
+	t.Parallel()
+	red, yellow, green, blue, violet := color.RGBA{255, 0, 0, 255}, color.RGBA{255, 255, 0, 255}, color.RGBA{0, 176, 80, 255}, color.RGBA{0, 112, 192, 255}, color.RGBA{112, 48, 160, 255}
+	const stops = `<loext:gradient-stop svg:offset="0" loext:color-value="#ff0000"/><loext:gradient-stop svg:offset="0.25" loext:color-value="#ffff00"/>` +
+		`<loext:gradient-stop svg:offset="0.5" loext:color-value="#00b050"/><loext:gradient-stop svg:offset="0.75" loext:color-value="#0070c0"/>` +
+		`<loext:gradient-stop svg:offset="1" loext:color-value="#7030a0"/>`
+	// at is a place of the 160 by 120 point box, in points.
+	type want struct {
+		at    [2]float64
+		color color.RGBA
+	}
+	gradients := map[string]struct {
+		attrs string
+		want  []want
+	}{
+		"linear": {`draw:style="linear" draw:angle="90deg" draw:border="20%"`, []want{{[2]float64{16, 60}, red}, {[2]float64{64, 60}, yellow}, {[2]float64{96, 60}, green}, {[2]float64{128, 60}, blue}, {[2]float64{158, 60}, violet}}},
+		"axial":  {`draw:style="axial" draw:angle="0deg" draw:border="20%"`, []want{{[2]float64{80, 60}, red}, {[2]float64{80, 48}, yellow}, {[2]float64{80, 36}, green}, {[2]float64{80, 84}, green}, {[2]float64{80, 24}, blue}, {[2]float64{80, 6}, violet}}},
+		// The circle of half the diagonal, 100 points, and its border of 20.
+		"radial": {`draw:style="radial" draw:cx="25%" draw:cy="50%" draw:border="20%"`, []want{{[2]float64{40, 60}, violet}, {[2]float64{60, 60}, blue}, {[2]float64{80, 60}, green}, {[2]float64{40, 20}, green}, {[2]float64{100, 60}, yellow}, {[2]float64{140, 60}, red}}},
+		// The ellipse through the corners, 113 by 85 points.
+		"ellipsoid": {`draw:style="ellipsoid" draw:cx="50%" draw:cy="50%"`, []want{{[2]float64{80, 60}, violet}, {[2]float64{80 + 160/math.Sqrt2/2, 60}, green}, {[2]float64{80, 60 - 120/math.Sqrt2/2}, green}, {[2]float64{0.25, 0.25}, red}}},
+	}
+	const rect = `<draw:rect draw:style-name="g" text:anchor-type="paragraph" svg:x="20pt" svg:y="20pt" svg:width="160pt" svg:height="120pt"/>`
+	layout := pageLayout("p", "10cm", "10cm", "")
+	master := func(name string) string {
+		return `<style:master-page style:name="` + name + `" style:page-layout-name="p"/>`
+	}
+	fonts := WithConvertFontDirs(convertFontDir(t))
+	for kind, conv := range map[string]func(auto string) (doc string, from func(doc string) *Conversion){
+		"text": func(auto string) (string, func(string) *Conversion) {
+			return flatODF("text", auto, master("Standard"), `<office:text><text:p>`+rect+`</text:p></office:text>`), func(doc string) *Conversion { return FromODT(strings.NewReader(doc), fonts) }
+		},
+		"spreadsheet": func(auto string) (string, func(string) *Conversion) {
+			return flatODF("spreadsheet", auto+`<style:style style:name="t" style:family="table" style:master-page-name="Default"/>`, master("Default"),
+					`<office:spreadsheet><table:table table:name="S" table:style-name="t"><table:shapes>`+rect+`</table:shapes><table:table-column/><table:table-row><table:table-cell/></table:table-row></table:table></office:spreadsheet>`),
+				func(doc string) *Conversion { return FromODS(strings.NewReader(doc), fonts) }
+		},
+		"presentation": func(auto string) (string, func(string) *Conversion) {
+			return flatODF("presentation", auto, master("Default"), `<office:presentation><draw:page draw:master-page-name="Default">`+rect+`</draw:page></office:presentation>`), func(doc string) *Conversion { return FromODP(strings.NewReader(doc), fonts) }
+		},
+	} {
+		for name, g := range gradients {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				doc, from := conv(layout + `<style:style style:name="g" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="gradient" draw:fill-gradient-name="g"/></style:style>`)
+				doc = strings.Replace(doc, `<office:automatic-styles>`, `<office:styles><draw:gradient xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" draw:name="g" draw:start-color="#ff0000" draw:end-color="#7030a0" `+g.attrs+`>`+stops+`</draw:gradient></office:styles><office:automatic-styles>`, 1)
+				var out bytes.Buffer
+				rep, err := from(doc).WriteTo(t.Context(), &out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rep.Warnings) > 0 {
+					t.Errorf("warnings %+v", rep.Warnings)
+				}
+				r, err := Open(t.Context(), bytes.NewReader(out.Bytes()), int64(out.Len()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Close()
+				// Four pixels a point, from the corner of what the page shows.
+				img := renderedPage(t, r, 1, 288)
+				box := inkBox(img)
+				if d := box.Size().Sub(image.Pt(640, 480)); max(d.X, -d.X, d.Y, -d.Y) > 2 {
+					t.Fatalf("the shape covers %v, want 640 by 480 pixels", box)
+				}
+				for _, w := range g.want {
+					got := color.RGBAModel.Convert(img.At(box.Min.X+int(4*w.at[0]), box.Min.Y+int(4*w.at[1]))).(color.RGBA)
+					far := func(a, b uint8) bool { return max(a, b)-min(a, b) > 8 }
+					if far(got.R, w.color.R) || far(got.G, w.color.G) || far(got.B, w.color.B) {
+						t.Errorf("at %v: %v, want %v", w.at, got, w.color)
+					}
+				}
+			})
+		}
+	}
+}
+
+// inkBox returns the smallest rectangle of img that holds its pixels that are
+// not white.
+func inkBox(img image.Image) image.Rectangle {
+	var box image.Rectangle
+	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
+		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
+			if r, g, b, _ := img.At(x, y).RGBA(); r+g+b < 3*0xffff {
+				box = box.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	return box
 }

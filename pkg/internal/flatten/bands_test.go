@@ -2,8 +2,11 @@ package flatten
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/render/page"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -106,4 +109,23 @@ func TestFlattenLowersTheResolutionPastTheBudget(t *testing.T) {
 		t.Errorf("%.2f%% of the pixels differ at 72 dpi", 100*d)
 	}
 	assertOpaque(t, out)
+}
+
+// TestFitsFewerPixels checks that a composite past the pixel budget is tried again
+// at a lower resolution, and one whose content takes too much work is not.
+func TestFitsFewerPixels(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"stopped":         {fmt.Errorf("compositing: %w", page.ErrStopped), true},
+		"too many pixels": {limits.Raisable("MaxRenderPixels", page.ErrTooLarge), true},
+		"too much work":   {limits.Raisable("MaxRenderPixels", page.ErrTooMuchWork), false},
+		"another limit":   {limits.Raisable("MaxImagePixels", page.ErrTooLarge), false},
+	} {
+		if got := fitsFewerPixels(tc.err); got != tc.want {
+			t.Errorf("%s: fitsFewerPixels() = %t, want %t", name, got, tc.want)
+		}
+	}
 }

@@ -55,6 +55,9 @@ func (c CFF) Build() []byte {
 			cs = append(cs, dictInt(int32(g.Seac[0]))...)
 			cs = append(cs, dictInt(int32(g.Seac[1]))...)
 		}
+		if g.Lines > 0 {
+			cs = append(cs, lines(g.Lines)...)
+		}
 		cs = append(cs, 14)
 		charStrings = append(charStrings, cs)
 	}

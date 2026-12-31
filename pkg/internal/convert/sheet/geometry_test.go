@@ -312,3 +312,27 @@ func clipBottom(pg *typeset.Page, s string) float64 {
 	walk(pg.Content, typeset.Identity, math.Inf(1))
 	return out
 }
+
+// TestGrid_NextShown finds the row and the column that share a border with
+// those before a run of hidden ones, however long it is.
+func TestGrid_NextShown(t *testing.T) {
+	filtered := &Sheet{Name: "S", Columns: []Column{{First: 2, Last: 700, Hidden: true}, {First: 701, Last: 900, Hidden: true}}}
+	for r := range 1000 {
+		filtered.Rows = append(filtered.Rows, Row{Index: r, Hidden: r > 3 && r < 600})
+	}
+	unlisted := &Sheet{Name: "S", UnlistedRowsHidden: true, Rows: []Row{{Index: 3}, {Index: 4, Hidden: true}, {Index: 600}}}
+	for _, sh := range []*Sheet{filtered, unlisted} {
+		g := newGrid(t.Context(), newDoc(sh), sh)
+		if got := g.nextRow(3); got != 600 {
+			t.Errorf("unlisted rows hidden %t: row %d follows row 3, want 600", sh.UnlistedRowsHidden, got)
+		}
+	}
+	g := newGrid(t.Context(), newDoc(filtered), filtered)
+	if a, b, c := g.nextCol(0), g.nextCol(1), g.nextRow(700); a != 1 || b != 901 || c != 701 {
+		t.Errorf("columns %d and %d follow columns 0 and 1, row %d follows row 700; want 1, 901 and 701", a, b, c)
+	}
+	last := newGrid(t.Context(), newDoc(unlisted), unlisted)
+	if got := last.nextRow(600); got != 601 {
+		t.Errorf("row %d follows the last row shown, want 601", got)
+	}
+}

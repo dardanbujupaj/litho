@@ -22,9 +22,8 @@ import (
 )
 
 // maxShapeSize bounds the size text is shaped at, in points; a larger
-// text is shaped at it and scaled. Overflow guard, not spec-mandated: see
-// text.Style.Size.
-const maxShapeSize = 1000
+// text is shaped at it and scaled.
+const maxShapeSize = text.MaxFontSize
 
 // minShapeSize is the smallest size text is shaped at; a smaller text is
 // shaped at it and scaled.
@@ -54,7 +53,7 @@ type textRun struct {
 
 // utf16Run returns the run of the UTF-16 string s with the spacing dx.
 func utf16Run(s []uint16, dx []float64) textRun {
-	t := textRun{dx: dx}
+	t := textRun{runes: make([]rune, 0, len(s)), unit: make([]int, 0, len(s)), dx: dx}
 	for i := 0; i < len(s); {
 		r := rune(s[i])
 		n := 1
@@ -73,7 +72,7 @@ func utf16Run(s []uint16, dx []float64) textRun {
 // byteRun returns the run of the 8-bit string s in the character set of
 // the font ([MS-WMF] 2.1.1.5), with the spacing dx, an entry a byte.
 func byteRun(s []byte, charset uint8, dx []float64) textRun {
-	t := textRun{dx: dx}
+	t := textRun{runes: make([]rune, 0, len(s)), unit: make([]int, 0, len(s)), dx: dx}
 	if charset == symbolCharset {
 		for i, b := range s {
 			t.runes = append(t.runes, 0xF000+rune(b))
@@ -85,18 +84,27 @@ func byteRun(s []byte, charset uint8, dx []float64) textRun {
 	if enc == nil {
 		enc = charmap.Windows1252
 	}
+	if single, ok := enc.(*charmap.Charmap); ok {
+		for i, b := range s {
+			t.runes = append(t.runes, single.DecodeByte(b))
+			t.unit = append(t.unit, i)
+		}
+		return t
+	}
 	dec := enc.NewDecoder()
+	// buf holds a decoded character: a decoder of its own bytes makes a
+	// buffer for each.
+	var buf [16]byte
 	for i := 0; i < len(s); {
 		n := 1
-		if multiByte(charset) && s[i] >= 0x80 && i+1 < len(s) {
+		if leadByte(charset, s[i]) && i+1 < len(s) {
 			n = 2
 		}
-		out, err := dec.Bytes(s[i : i+n])
+		dec.Reset()
+		wrote, _, err := dec.Transform(buf[:], s[i:i+n], true)
 		r := '�'
 		if err == nil {
-			if c, _ := utf8.DecodeRune(out); c != utf8.RuneError {
-				r = c
-			}
+			r, _ = utf8.DecodeRune(buf[:wrote])
 		}
 		t.runes = append(t.runes, r)
 		t.unit = append(t.unit, i)
@@ -105,12 +113,16 @@ func byteRun(s []byte, charset uint8, dx []float64) textRun {
 	return t
 }
 
-// multiByte reports whether a character set codes characters in one or
-// two bytes, a lead byte at 0x80 or above starting a pair.
-func multiByte(charset uint8) bool {
+// leadByte reports whether b starts a character of two bytes in a character
+// set: in Shift JIS the bytes 0xA1 to 0xDF are katakana of one byte each, in
+// the other sets of the East every byte but 0x80 and 0xFF starts a pair past
+// ASCII.
+func leadByte(charset uint8, b byte) bool {
 	switch charset {
-	case 128, 129, 130, 134, 136:
-		return true
+	case 128:
+		return b >= 0x81 && b <= 0x9F || b >= 0xE0 && b <= 0xFC
+	case 129, 130, 134, 136:
+		return b >= 0x81 && b <= 0xFE
 	}
 	return false
 }
@@ -167,6 +179,9 @@ func (p *player) checkWidth(f *font, st text.Style, unit float64) {
 	f.widthChecked = true
 	para, _, err := p.opts.Fonts.Shape(p.ctx, []text.ParagraphRun{{Text: letters, Style: st}}, text.ParagraphOptions{})
 	if err != nil {
+		// The check only warns. drawText has shaped with the same fonts, so
+		// what fails here is the context's end or a budget refusal, which
+		// both stick and end the conversion.
 		return
 	}
 	defer para.Release()
@@ -386,7 +401,7 @@ func (p *player) drawText(ref pt, t textRun, opts uint32, rect *box) {
 	if len(content) == 0 {
 		return
 	}
-	at := apply(m, ref)
+	at := m.Apply(ref)
 	g := typeset.Matrix{
 		A: float64(kx * dir.X), B: float64(kx * dir.Y),
 		C: -float64(k * dir.Y), D: float64(k * dir.X),
@@ -396,14 +411,14 @@ func (p *player) drawText(ref pt, t textRun, opts uint32, rect *box) {
 		return
 	}
 	for _, c := range [4]pt{{X: x0, Y: y0 - asc}, {X: x0 + width, Y: y0 - asc}, {X: x0 + width, Y: y0 + desc}, {X: x0, Y: y0 + desc}} {
-		p.extend(apply(g, c))
+		p.extend(g.Apply(c))
 	}
 	saved := d.clip
 	if opts&etoClipped != 0 && rect != nil && (m.B != 0 || m.C != 0) {
 		p.approximated("turned text is drawn past its clipping rectangle")
 	}
 	if opts&etoClipped != 0 && rect != nil && m.B == 0 && m.C == 0 {
-		a, b := apply(m, pt{X: rect.x0, Y: rect.y0}), apply(m, pt{X: rect.x1, Y: rect.y1})
+		a, b := m.Apply(pt{X: rect.x0, Y: rect.y0}), m.Apply(pt{X: rect.x1, Y: rect.y1})
 		p.intersectClip([]box{{a.X, a.Y, b.X, b.Y}}, false)
 	}
 	if g.A == 1 && g.B == 0 && g.C == 0 && g.D == 1 {

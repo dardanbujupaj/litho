@@ -222,11 +222,11 @@ func (p *pageWriter) groupBox(ctx context.Context, content []Fragment, clip *Pat
 	box := [4]float64{view.x0, view.y0, view.x1, view.y1}
 	if clip != nil {
 		cb := newBounds()
-		cb.ops(Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y}, clip.Ops, 0)
+		cb.ops(Translate(p.off.X, p.off.Y), clip.Ops, 0)
 		box = intersect(box, cb)
 	}
 	b := newBounds()
-	known, err := p.bounds(ctx, &b, content, Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y})
+	known, err := p.bounds(ctx, &b, content, Translate(p.off.X, p.off.Y))
 	if err != nil {
 		return box, false, err
 	}
@@ -253,15 +253,7 @@ func intersect(box [4]float64, b bounds) [4]float64 {
 // 32000-1, 8.5.2.2).
 func (b *bounds) ops(t Matrix, ops []PathOp, half float64) {
 	for _, op := range ops {
-		n := 0
-		switch op.Kind {
-		case MoveTo, LineTo:
-			n = 1
-		case CurveTo:
-			n = 3
-		case ClosePath:
-		}
-		for _, pt := range op.P[:n] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			b.box(t, pt.X-half, pt.Y-half, pt.X+half, pt.Y+half)
 		}
 	}
@@ -280,7 +272,7 @@ func (b *bounds) ops(t Matrix, ops []PathOp, half float64) {
 //     skew and horizontal scale (9.4.4), grown by half its stroke.
 //   - An image spans its rectangle.
 //   - A group spans what its content spans under its transform, within its
-//     clip.
+//     clip; what a [Late] shows is not measured, and is not known.
 //
 // Validate has bounded the nesting of groups the recursion follows.
 func (p *pageWriter) bounds(ctx context.Context, b *bounds, frags []Fragment, t Matrix) (bool, error) {
@@ -316,11 +308,12 @@ func (p *pageWriter) bounds(ctx context.Context, b *bounds, frags []Fragment, t 
 			}
 			known = known && ok
 		case *Group:
-			m := v.Transform
-			if m == (Matrix{}) {
-				m = Identity
+			if v.Late != nil {
+				known = false
+				continue
 			}
-			inner := multiply(m, t)
+			m := v.Transform.OrIdentity()
+			inner := m.Then(t)
 			gb := newBounds()
 			ok, err := p.bounds(ctx, &gb, v.Content, inner)
 			if err != nil {
@@ -388,12 +381,31 @@ func (p *pageWriter) textBounds(ctx context.Context, b *bounds, v *Text, t Matri
 		// A mirrored run reflects y about each glyph's origin.
 		gy0, gy1 = -gy1, -gy0
 	}
-	for i, g := range v.Glyphs {
-		x, y := v.Origin.X+float64(g.X*hs), v.Origin.Y+v.GlyphY(i)
+	glyph := func(i int) {
+		x, y := v.Origin.X+float64(v.Glyphs[i].X*hs), v.Origin.Y+v.GlyphY(i)
 		if v.Upright {
-			x = v.Origin.X + g.X
+			x = v.Origin.X + v.Glyphs[i].X
 		}
 		b.box(t, x+gx0-half, y+gy0-half, x+gx1+half, y+gy1+half)
 	}
+	if v.ys != nil {
+		for i := range v.Glyphs {
+			glyph(i)
+		}
+		return true, nil
+	}
+	// The boxes of glyphs on one baseline are one box moved along it: the
+	// ones farthest along each way hold the others.
+	first, last := 0, 0
+	for i, g := range v.Glyphs {
+		if g.X < v.Glyphs[first].X {
+			first = i
+		}
+		if g.X > v.Glyphs[last].X {
+			last = i
+		}
+	}
+	glyph(first)
+	glyph(last)
 	return true, nil
 }

@@ -2,7 +2,7 @@ package csv
 
 import (
 	"context"
-	"strings"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -148,8 +148,10 @@ func (s *separators) scanQuoted(text string, q int, add func(rune)) (int, bool, 
 // from there on.
 func parse(ctx context.Context, text string, seps *separators) (out []record, held int64, quotes bool, err error) {
 	var (
+		// cur and field are reused: each record and field is copied out
+		// at its own length.
 		cur   record
-		field strings.Builder
+		field []byte
 		size  int64
 	)
 	mem := limits.BudgetFrom(ctx)
@@ -158,19 +160,19 @@ func parse(ctx context.Context, text string, seps *separators) (out []record, he
 			// A control character draws nothing in Calc's cell.
 			return
 		}
-		field.WriteRune(r)
+		field = utf8.AppendRune(field, r)
 	}
 	endField := func() {
-		cur = append(cur, field.String())
-		size += fieldCost + int64(field.Len())
-		field.Reset()
+		cur = append(cur, string(field))
+		size += fieldCost + int64(len(field))
+		field = field[:0]
 	}
 	endRecord := func() error {
 		endField()
-		out = append(out, cur)
+		out = append(out, slices.Clone(cur))
 		held += size
 		err := mem.Charge(size, "fields")
-		cur, size = nil, 0
+		cur, size = cur[:0], 0
 		return err
 	}
 	i, n := 0, len(text)
@@ -194,7 +196,7 @@ func parse(ctx context.Context, text string, seps *separators) (out []record, he
 			// runs to its separator. When the scan reached the end of the
 			// data, no later quote closes either, which keeps the scan
 			// linear.
-			field.Reset()
+			field = field[:0]
 			unclosed = eof
 			if scanned += end - j; scanned > maxQuoteScan {
 				unclosed, quotes = true, true
@@ -222,7 +224,7 @@ func parse(ctx context.Context, text string, seps *separators) (out []record, he
 			start = false
 		}
 	}
-	if field.Len() > 0 || len(cur) > 0 || !start {
+	if len(field) > 0 || len(cur) > 0 || !start {
 		err = endRecord()
 	}
 	return out, held, quotes, err

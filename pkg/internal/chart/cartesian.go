@@ -64,9 +64,9 @@ type dim struct {
 	loc models.Locale
 	// other is the crossing dimension.
 	other *dim
-	// counted is the front plane whose length Office counts d's labels on
-	// (officeCountLength): inner but for a turned plot before its last
-	// pass.
+	// counted is the rectangle whose length Office counts d's labels on
+	// (officeCountLength): inner, or in a three-dimensional plot the one
+	// its view or box sets in its place.
 	counted typeset.Rect
 	// roomBack counts d's labels with the whole room the category labels
 	// take given back (officeCountLength).
@@ -311,6 +311,18 @@ func (d *dim) atHighEnd() bool {
 	return d.other.ax != nil && d.other.ax.Reverse && d.other.category
 }
 
+// slotWidth returns the length of the slot a category takes along d, a
+// category axis: a day, a month or a year on a date axis.
+func (d *dim) slotWidth() float64 {
+	if d.time == nil {
+		return d.slotOn(d.length())
+	}
+	if n := d.time.slots; !d.between && n > 1 {
+		return d.length() / float64(n-1)
+	}
+	return d.length() / float64(d.time.slots)
+}
+
 // tickPositions returns the fractions along d of its major ticks.
 func (d *dim) tickPositions() []float64 {
 	var out []float64
@@ -331,8 +343,16 @@ func (d *dim) tickPositions() []float64 {
 			step = d.ax.TickSkip
 		}
 		if d.between {
+			at := func(i int) float64 { return float64(i) / float64(max(d.n, 1)) }
+			if d.ax != nil && d.ax.Reverse {
+				// The first category lies at the end.
+				for i := d.n - d.n%step; i >= 0; i -= step {
+					out = append(out, at(d.n-i))
+				}
+				return out
+			}
 			for i := 0; i <= d.n; i += step {
-				out = append(out, float64(i)/float64(max(d.n, 1)))
+				out = append(out, at(i))
 			}
 		} else {
 			for i := 0; i < d.n; i += step {
@@ -347,7 +367,16 @@ func (d *dim) tickPositions() []float64 {
 	return out
 }
 
-// cartesian draws the groups of a plot area with axes into avail.
+// cartesian draws the groups of a plot area with axes into avail. Rows of
+// category labels of several levels that leave no plot area give way to
+// the innermost one.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/xlsx: v2FxTestFiles/spreadsheet/RelationalPivotA2.xlsx:
+//     Excel prints the seven levels of 92 categories over each other and
+//     past the chart's bottom edge, under a plot area 6 pt high in which no
+//     bar can be read.
 func (rd *renderer) cartesian(avail typeset.Rect) {
 	c := rd.c
 	g0 := c.Groups[0]
@@ -480,13 +509,6 @@ func (rd *renderer) cartesian(avail typeset.Rect) {
 		if !settle(avail) && len(x.levels) > 0 {
 			// Rows of labels that leave no plot area give way to the
 			// innermost one.
-			//
-			// # Corpus evidence
-			//
-			//   - openxmlsdk/xlsx: v2FxTestFiles/spreadsheet/RelationalPivotA2.xlsx:
-			//     Excel prints the seven levels of 92 categories over each
-			//     other and past the chart's bottom edge, under a plot area
-			//     6 pt high in which no bar can be read.
 			x.levels, x.seps = nil, nil
 			settle(avail)
 		}
@@ -615,7 +637,7 @@ func labelBounds(inner typeset.Rect, dims []*dim) typeset.Rect {
 			if right := inner.X + inner.Width; l.spill && r.X+r.Width > right {
 				r.Width = math.Max(0, right-r.X)
 			}
-			bb = union(bb, r)
+			bb = bb.Union(r)
 		}
 	}
 	return bb
@@ -628,13 +650,6 @@ func compatible(g0, g *Group) bool {
 		return false
 	}
 	return g0.Horizontal == g.Horizontal || g.Kind != Bar
-}
-
-// union returns the smallest rectangle holding a and b.
-func union(a, b typeset.Rect) typeset.Rect {
-	x0, y0 := math.Min(a.X, b.X), math.Min(a.Y, b.Y)
-	x1, y1 := math.Max(a.X+a.Width, b.X+b.Width), math.Max(a.Y+a.Height, b.Y+b.Height)
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }
 
 // axisAt returns axis i of the chart, nil when out of range.
@@ -923,7 +938,15 @@ func xValues(cats Data) func(i int) (float64, bool) {
 // file held no cache.
 func (rd *renderer) data(d Data) Data {
 	if d.Values == nil && !d.Cached && d.Ref != "" && rd.c.Resolver != nil {
-		d.Values = rd.c.Resolver(d.Ref)
+		vals, ok := rd.resolved[d.Ref]
+		if !ok {
+			vals = rd.c.Resolver(d.Ref)
+			if rd.resolved == nil {
+				rd.resolved = map[string][]Value{}
+			}
+			rd.resolved[d.Ref] = vals
+		}
+		d.Values = vals
 	}
 	return d
 }
@@ -993,7 +1016,14 @@ func trimScale(sc scale, ax *Axis, lo, hi float64) scale {
 }
 
 // fitScale resolves d's scale for its current length, with as many major
-// intervals as its labels leave room for.
+// intervals as its labels leave room for. LibreOffice takes fewer intervals
+// where neighbouring ticks format alike; Office repeats those labels.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/xlsx: O12_templates/FitnessWomen_TP10193648.xltx's axis
+//     from 25.45 to 25.90 by 0.05 in a format of one decimal is labelled
+//     25.9, 25.9, 25.8, 25.8 and so on in Excel.
 func (rd *renderer) fitScale(d *dim) {
 	if d.category {
 		if d.time != nil {
@@ -1018,12 +1048,6 @@ func (rd *renderer) fitScale(d *dim) {
 	// Ticks whose labels format alike are fewer intervals than they look:
 	// LibreOffice caps the count so no label repeats (tdf#48041). Office
 	// repeats them.
-	//
-	// # Corpus evidence
-	//
-	//   - openxmlsdk/xlsx: O12_templates/FitnessWomen_TP10193648.xltx's axis
-	//     from 25.45 to 25.90 by 0.05 in a format of one decimal is labelled
-	//     25.9, 25.9, 25.8, 25.8 and so on in Excel.
 	same, run, prev := 0, 0, ""
 	for i, v := range ticks {
 		t := d.tickText(v)
@@ -1048,7 +1072,13 @@ func (rd *renderer) fitScale(d *dim) {
 		}
 	}
 	if d.officeScale {
-		if b := rd.measure(d.tickText(ticks[0]), d.style(), 0); b != nil {
+		// A unit longer than the axis may leave no tick on it: the label of
+		// its start is as high.
+		first := d.sc.min
+		if len(ticks) > 0 {
+			first = ticks[0]
+		}
+		if b := rd.measure(d.tickText(first), d.style(), 0); b != nil {
 			lineH := faceLineHeight(b.lines[0], b.style.Size)
 			switch {
 			case d.vertical:
@@ -1439,7 +1469,9 @@ func (d *dim) labelStride() int {
 }
 
 // maxLabelsPerPoint bounds the category labels laid out for each point of
-// an axis (labelStride).
+// an axis (labelStride). Anti-DoS guard, not spec-mandated: it is safe for
+// real documents, as labels that close print over each other and thin drops
+// those between.
 const maxLabelsPerPoint = 64
 
 // officeCut shortens the labels of d, a category axis under the plot
@@ -1633,10 +1665,11 @@ const officeTurnedPitch = 0.79
 
 // powerPointTruncate returns s, a turned label, cut to its longest start
 // that fits room points with an ellipsis after it, and its layout through
-// measure; c is nil when s fits whole. A label under a plot area the file
-// places loses its end so in PowerPoint, in the room from the label gap
-// (officeLabelGap) to the chart's bottom edge, where chart2 cuts by an
-// average character (truncateLabel).
+// measure; the layout is nil when s is returned whole, fitting or of one
+// character at most. A label under a plot area the file places loses its
+// end so in PowerPoint, in the room from the label gap (officeLabelGap) to
+// the chart's bottom edge, where chart2 cuts by an average character
+// (truncateLabel).
 //
 // A turned label of one line is never shorter for a longer start, so the
 // search finds the longest that fits ([longestStart]). A label that wraps in
@@ -1696,7 +1729,7 @@ func truncateLabel(s string, w, excess float64) string {
 		return s
 	}
 	avg := w / float64(len(r))
-	remove := int(math.Max(-1, excess/avg)) + 1
+	remove := numeric.ClampInt(excess/avg, -1, len(r)) + 1
 	if remove <= 0 {
 		return s
 	}

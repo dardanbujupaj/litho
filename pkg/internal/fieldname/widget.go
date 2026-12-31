@@ -76,6 +76,26 @@ func Climb(widgetObj ast.PdfObject, widget ast.PdfDict, resolve func(ast.PdfObje
 	return c
 }
 
+// Inherit calls read with the dictionary of a widget or field and then with
+// each field up its /Parent chain, the nearest first, until read returns true:
+// most entries of a field are inheritable (ISO 32000-1, 12.7.3.1). It climbs as
+// far as [Climb] does, resolve as for it. It returns false when the chain goes
+// on past that: what read looked for may lie further up.
+func Inherit(dict ast.PdfDict, resolve func(ast.PdfObject) (ast.PdfDict, error), read func(ast.PdfDict) bool) bool {
+	seen := make(map[int]bool)
+	for hops := 0; !read(dict); hops++ {
+		_, parent, ok := document.ResolveFieldParentWith(dict, seen, resolve)
+		if !ok {
+			return true
+		}
+		if hops == MaxTreeDepth {
+			return false
+		}
+		dict = parent
+	}
+	return true
+}
+
 // FieldNode reports whether dict, reached up a widget's /Parent chain, is a
 // node of the field tree: it states a partial name, a field type or kids
 // (ISO 32000-1, 12.7.3.1, Table 220). A non-terminal field without a name

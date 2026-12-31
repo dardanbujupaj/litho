@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync/atomic"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // DefaultMaxSamples bounds the samples an image holds, summed over its
@@ -67,11 +69,21 @@ type Image struct {
 	Colours []Colour
 	header  *fileHeader
 	cs      *codestream
+	// cut reports data that stops before its codestream does.
+	cut bool
 	// x0, y0, x1 and y1 bound the image area on the reference grid (B.2).
 	x0, y0, x1, y1 int
 	// maxSamples is the cap [Describe] was given, which [Image.Render]
 	// applies to its grid too.
 	maxSamples int64
+}
+
+// Cut reports whether the data stops before the codestream's end: in a
+// tile-part, before the EOC marker (T.800, A.4.4), or before the end of the box
+// that holds it. The samples may be whole all the same, which
+// [Image.RenderChecked] tells.
+func (img *Image) Cut() bool {
+	return img.cut
 }
 
 // Component is one decoded component (T.800, B.2): Width x Height samples in
@@ -103,7 +115,7 @@ func Decode(ctx context.Context, data []byte, maxSamples int64) (*Image, error) 
 		c := &img.Components[i]
 		c.Samples = make([]int32, c.Width*c.Height) // fits int: w*h <= maxSamples (<= MaxInt), checked by newImage
 	}
-	err = img.decodeTiles(ctx, func(c int, tc *tileComponent) error {
+	_, err = img.decodeTiles(ctx, func(c int, tc *tileComponent) error {
 		img.Components[c].place(tc)
 		return nil
 	})
@@ -127,7 +139,7 @@ func Decode(ctx context.Context, data []byte, maxSamples int64) (*Image, error) 
 // Malformed data fails with [ErrMalformed], and a construct this package does
 // not implement with [ErrUnsupported].
 func Describe(data []byte, maxSamples int64) (*Image, error) {
-	stream, hdr, err := readFile(data)
+	stream, hdr, cut, err := readFile(data)
 	if err != nil {
 		return nil, err
 	}
@@ -139,9 +151,9 @@ func Describe(data []byte, maxSamples int64) (*Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	img.header, img.cs = hdr, cs
+	img.header, img.cs, img.cut = hdr, cs, cut || cs.cut
 	if hdr != nil {
-		img.Colours = rankColours(hdr.colours)
+		img.Colours = hdr.colours
 	}
 	return img, nil
 }
@@ -177,29 +189,43 @@ func newImage(cs *codestream, maxSamples int64) (*Image, error) {
 // decodes them on several workers (see [Image.tileShare]), a tile on one
 // worker each; emit must then accept tiles in any order and at once. The error
 // is that of the first tile in tile order that fails, as in the serial loop.
-func (img *Image) decodeTiles(ctx context.Context, emit func(c int, tc *tileComponent) error) error {
+//
+// partial counts the tiles that decoded without all of their coded data (see
+// [ErrPartial]), those no tile-part carries among them.
+func (img *Image) decodeTiles(ctx context.Context, emit func(c int, tc *tileComponent) error) (partial int, err error) {
 	if tiles, starts, nw := img.tileShare(); nw > 1 {
-		return forEach(ctx, len(tiles), nw, func(_, i int) error {
+		var short atomic.Int64
+		err := forEach(ctx, len(tiles), nw, func(_, i int) error {
 			t := tiles[i]
-			if err := decodeTile(ctx, img.cs, t, &blockBudget{used: starts[i]}, emit); err != nil {
+			whole, err := decodeTile(ctx, img.cs, t, img.newBlockBudget(starts[i]), emit)
+			if err != nil {
 				return fmt.Errorf("tile %d: %w", t.index, err)
+			}
+			if !whole {
+				short.Add(1)
 			}
 			return nil
 		})
+		return len(img.cs.tiles) - len(tiles) + int(short.Load()), err // fits int: at most maxTiles
 	}
-	budget := &blockBudget{}
+	budget := img.newBlockBudget(0)
 	for _, t := range img.cs.tiles {
 		if t == nil {
+			partial++
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return partial, err
 		}
-		if err := decodeTile(ctx, img.cs, t, budget, emit); err != nil {
-			return fmt.Errorf("tile %d: %w", t.index, err)
+		whole, err := decodeTile(ctx, img.cs, t, budget, emit)
+		if err != nil {
+			return partial, fmt.Errorf("tile %d: %w", t.index, err)
+		}
+		if !whole {
+			partial++
 		}
 	}
-	return nil
+	return partial, nil
 }
 
 // maxTileSamplesInFlight bounds the coefficients of the tiles decoded at once
@@ -232,7 +258,7 @@ func (img *Image) tileShare() (tiles []*tile, starts []int, nw int) {
 	if len(img.cs.tiles) < 2 || workersFor(len(img.cs.tiles), samples) < 2 {
 		return nil, nil, 1
 	}
-	budget := &blockBudget{}
+	budget := img.newBlockBudget(0)
 	var largest int64
 	for _, t := range img.cs.tiles {
 		if t == nil {
@@ -257,35 +283,37 @@ func (img *Image) tileShare() (tiles []*tile, starts []int, nw int) {
 	return tiles, starts, nw
 }
 
-// decodeTile decodes one tile and hands its components to emit.
-func decodeTile(ctx context.Context, cs *codestream, t *tile, budget *blockBudget, emit func(c int, tc *tileComponent) error) error {
+// decodeTile decodes one tile and hands its components to emit. whole is false
+// for a tile whose coded data falls short: it ends before the last packet, or
+// a code-block's segmentation symbols show corrupt data (T.800, D.5).
+func decodeTile(ctx context.Context, cs *codestream, t *tile, budget *blockBudget, emit func(c int, tc *tileComponent) error) (whole bool, err error) {
 	d, err := cs.newTileDecoder(t, budget)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := d.decodePackets(ctx, cs); err != nil {
-		return err
+		return false, err
 	}
 	if err := d.decodeBlocks(ctx, cs); err != nil {
-		return err
+		return false, err
 	}
 	for c := range d.comps {
 		if err := d.comps[c].inverseTransform(ctx); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if d.transformed {
 		if err := inverseMCT(cs, d); err != nil {
-			return err
+			return false, err
 		}
 	}
 	for c := range d.comps {
 		if err := emit(c, &d.comps[c]); err != nil {
-			return err
+			return false, err
 		}
 		d.comps[c].coeffs = plane{}
 	}
-	return nil
+	return !d.truncated && !d.corrupt, nil
 }
 
 // inverseMCT undoes the multiple component transformation on components 0, 1
@@ -360,8 +388,9 @@ func (c *Component) sampler() sampler {
 
 // row sets dst[i] to coefficient j+i of p as a sample: rounded, level shifted
 // back if unsigned (T.800, G.1.2) and clipped to the component's range, the
-// typical answer G.1.2 NOTE gives to values quantization pushed outside it.
-// It takes a row at a time to choose between the planes once.
+// typical answer G.1.2 NOTE gives to values quantization pushed outside it. A
+// coefficient of damaged data that is not a number is the lowest sample. It
+// takes a row at a time to choose between the planes once.
 func (s sampler) row(dst []int32, p *plane, j int) {
 	if p.ints != nil {
 		for i, v := range p.ints[j : j+len(dst)] {
@@ -369,8 +398,10 @@ func (s sampler) row(dst []int32, p *plane, j int) {
 		}
 		return
 	}
+	shift := int(s.shift)                          // fits int: within maxSampleBits
+	lo, hi := int(s.lo-s.shift), int(s.hi-s.shift) // fits int: within maxSampleBits
 	for i, v := range p.floats[j : j+len(dst)] {
-		dst[i] = s.clip(int64(math.Round(float64(v))))
+		dst[i] = int32(numeric.ClampInt(math.Round(float64(v)), lo, hi) + shift) //nolint:gosec // the value lies in [lo, hi], within maxSampleBits.
 	}
 }
 

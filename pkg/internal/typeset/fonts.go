@@ -86,9 +86,11 @@ func (w *docWriter) type0Ref(fe *fontEntry) ast.PdfIndirectRef {
 
 // verticalRef returns the object of fe's Type 0 font of the vertical
 // writing mode, allocating it on first use: a document without a column of
-// upright glyphs writes none.
+// upright glyphs writes none. The two fonts are written together, so it
+// allocates the horizontal one too.
 func (w *docWriter) verticalRef(fe *fontEntry) ast.PdfIndirectRef {
 	if fe.vref.ObjectNum == 0 {
+		w.type0Ref(fe)
 		fe.vref = w.alloc.Alloc(ast.PdfNull{})
 	}
 	return fe.vref
@@ -96,8 +98,9 @@ func (w *docWriter) verticalRef(fe *fontEntry) ast.PdfIndirectRef {
 
 // font returns the entry of face, loading its program on first use. Two
 // faces with one Key share the entry of the first: the model makes the key
-// the identity of the program. The Type0 font is written once per entry,
-// after every page, so its subset holds every glyph the document draws.
+// the identity of the program. The Type0 font is written at most once per
+// entry, after every page, so its subset holds every glyph the document
+// draws.
 func (w *docWriter) font(ctx context.Context, face *Face) (*fontEntry, error) {
 	if fe, ok := w.fonts[face.Key]; ok {
 		return fe, nil

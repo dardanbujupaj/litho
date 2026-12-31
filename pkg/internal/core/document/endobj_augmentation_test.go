@@ -80,7 +80,7 @@ func (m misplacedObject) augment(t *testing.T) {
 // the check reports on object 1, which come from its endobj scan alone.
 func objectOneFindings(t *testing.T, m misplacedObject) []string {
 	t.Helper()
-	return headerMessages(t, m.doc.ValidateObjectHeaderFormat(m.off1, 1))
+	return headerMessages(t, m.doc.ValidateObjectHeaderFormat(t.Context(), m.off1, 1))
 }
 
 // headerMessages returns the messages of the object header findings among
@@ -115,13 +115,13 @@ func TestValidateEndobjFormat_IndependentOfAugmentation(t *testing.T) {
 		if !slices.Equal(before, []string{wantObjectOne}) {
 			t.Fatalf("before the augmentation: object 1 reports %q, want %q", before, wantObjectOne)
 		}
-		objectTwo := headerMessages(t, m.doc.ValidateObjectHeaderFormat(m.off2, 2))
+		objectTwo := headerMessages(t, m.doc.ValidateObjectHeaderFormat(t.Context(), m.off2, 2))
 
 		m.augment(t)
 		if after := objectOneFindings(t, m); !slices.Equal(after, before) {
 			t.Errorf("after the augmentation: object 1 reports %q, before it %q", after, before)
 		}
-		if after := headerMessages(t, m.doc.ValidateObjectHeaderFormat(m.off2, 2)); !slices.Equal(after, objectTwo) {
+		if after := headerMessages(t, m.doc.ValidateObjectHeaderFormat(t.Context(), m.off2, 2)); !slices.Equal(after, objectTwo) {
 			t.Errorf("after the augmentation: object 2 reports %q, before it %q", after, objectTwo)
 		}
 	})
@@ -181,7 +181,7 @@ func TestValidateEndobjFormat_ConcurrentAugmentation(t *testing.T) {
 					_, _ = d.Resolve(ctx, ast.PdfIndirectRef{ObjectNum: 2}) // Only the augmentation it runs matters here.
 					continue
 				}
-				if got := headerMessages(t, d.ValidateObjectHeaderFormat(m.off1, 1)); !slices.Equal(got, []string{wantObjectOne}) {
+				if got := headerMessages(t, d.ValidateObjectHeaderFormat(t.Context(), m.off1, 1)); !slices.Equal(got, []string{wantObjectOne}) {
 					t.Errorf("object 1 reports %q, want %q", got, wantObjectOne)
 				}
 			}

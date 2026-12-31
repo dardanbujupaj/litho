@@ -31,30 +31,18 @@ func TestTreeWalks_SharedKidsArrayFanOut(t *testing.T) {
 		{"collectNameTreeSpecRefs", func(t *testing.T) error {
 			doc, _ := objsDocPDF(t, objs...)
 			specs := make(map[int]bool)
-			collectNameTreeSpecRefs(context.Background(), doc, root, specs, make(map[int]bool), 0)
+			collectNameTreeSpecRefs(context.Background(), doc, root, specs)
 			if !specs[6] {
 				return fmt.Errorf("specs = %v, want 6", specs)
 			}
 			return nil
 		}},
-		{"numberTreeLookup", func(t *testing.T) error {
+		{"parentTreeValue", func(t *testing.T) error {
 			doc, _ := objsDocPDF(t, objs...)
-			node := ast.PdfDict{"Kids": ast.PdfIndirectRef{ObjectNum: 5}}
-			if _, complete := numberTreeLookup(context.Background(), doc, node, 1, 0, make(map[int]bool)); !complete {
+			if _, complete := parentTreeValue(context.Background(), doc, root, 1); !complete {
 				return fmt.Errorf("absent key read incomplete")
 			}
-			if got, _ := numberTreeLookup(context.Background(), doc, node, 0, 0, make(map[int]bool)); len(got) != 1 {
-				return fmt.Errorf("key 0 = %v, want [6 0 R]", got)
-			}
-			return nil
-		}},
-		{"numberTreeValue", func(t *testing.T) error {
-			doc, _ := objsDocPDF(t, objs...)
-			node := ast.PdfDict{"Kids": ast.PdfIndirectRef{ObjectNum: 5}}
-			if _, complete := numberTreeValue(context.Background(), doc, node, 1, 0, make(map[int]bool)); !complete {
-				return fmt.Errorf("absent key read incomplete")
-			}
-			if got, _ := numberTreeValue(context.Background(), doc, node, 0, 0, make(map[int]bool)); got == nil {
+			if got, _ := parentTreeValue(context.Background(), doc, root, 0); got == nil {
 				return fmt.Errorf("key 0 not found")
 			}
 			return nil

@@ -229,21 +229,38 @@ func TestFormula_ArraysReadOnce(t *testing.T) {
 	}
 }
 
-// TestFormula_ArraysPastTheirBounds computes no array past [maxArrayElements],
-// nor a matrix product past [maxFormulaCells], and says so.
+// TestFormula_ArraysPastTheirBounds keeps the result the file holds for a
+// formula that computes an array past [maxArrayElements], or a matrix product
+// past [maxFormulaCells], and says why; one without a result is computed.
 func TestFormula_ArraysPastTheirBounds(t *testing.T) {
 	t.Parallel()
 	doc := arraysDoc()
 	doc.ExcelRules = true
-	doc.Sheets[0].Rows = append(doc.Sheets[0].Rows, Row{Index: 2000, Cells: []Cell{numCell(0, 1, nil)}})
-	for formula, why := range map[string]string{
-		"SUMPRODUCT(A1:XFD2001*1)":                     "it computes an array of more than 1048576 elements",
-		"SUMPRODUCT(A1:A2000*TRANSPOSE(A1:A2000))":     "it computes an array of more than 1048576 elements",
-		"SUMPRODUCT(MMULT(G1:ALR1000+0,G1:ALR1000+0))": "it adds more than 10000000 products",
-	} {
-		e := newFormulaEval(t.Context(), doc)
-		if got := computed(e, formula); got != "refused" || e.why != why {
-			t.Errorf("%s = %s, %q, want refused, %q", formula, got, e.why, why)
+	cells := []Cell{numCell(0, 1, nil)}
+	formulas := []struct {
+		formula, why string
+		want         float64
+	}{
+		{"SUMPRODUCT(ABA1:ABC350000+1)", "it computes more than 1048576 elements of an array", 1_050_000},
+		{"SUM(MMULT(A5001:PD5240+1,A5001:PD5420+1))", "it computes more than 10000000 products", 240 * 420 * 420},
+	}
+	for i, f := range formulas {
+		for _, none := range []bool{false, true} {
+			c := Cell{Column: 20 + len(cells), Formula: f.formula, NoResult: none, Array: true}
+			if !none {
+				c.Value = Value{Kind: Number, Number: float64(i)}
+			}
+			cells = append(cells, c)
+		}
+	}
+	doc.Sheets[0].Rows = append(doc.Sheets[0].Rows, Row{Index: 349_999, Cells: cells})
+	for i, f := range formulas {
+		for k, want := range []float64{float64(i), f.want} {
+			e := newFormulaEval(t.Context(), doc)
+			v, ok := e.compute([3]int{0, 349_999, cells[1+2*i+k].Column})
+			if v.v.Number != want || ok != (k == 1) || k == 0 && e.why != f.why {
+				t.Errorf("%s, without a result %t: %v, computed %t, %q; want %v", f.formula, k == 1, v.v, ok, e.why, want)
+			}
 		}
 	}
 }

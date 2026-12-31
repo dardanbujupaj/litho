@@ -102,7 +102,7 @@ func drawnPicture(t *testing.T, data []byte) ([]byte, []image.Rectangle) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	xobjects, err := document.ResolveDict(ctx, r.doc, pages[0].Resources["XObject"])
+	xobjects, err := document.ResolveDict(ctx, r.doc, pages[0].DrawResources["XObject"])
 	if err != nil {
 		t.Fatal(err)
 	}

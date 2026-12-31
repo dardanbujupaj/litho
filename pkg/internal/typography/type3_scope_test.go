@@ -44,7 +44,11 @@ func scopedType3PDF() []byte {
 
 // scopedType3Elements extracts the elements of scopedType3PDF's page.
 func scopedType3Elements(doc *document.Document) ([]models.TextElement, error) {
-	ctx := context.Background()
+	return pageElements(context.Background(), doc)
+}
+
+// pageElements extracts the elements of the first page of doc.
+func pageElements(ctx context.Context, doc *document.Document) ([]models.TextElement, error) {
 	catalog, err := document.ResolveCatalog(ctx, doc)
 	if err != nil {
 		return nil, err

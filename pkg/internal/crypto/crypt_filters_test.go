@@ -94,6 +94,7 @@ func TestHandler_DecryptsEachClassUnderItsOwnCryptFilter(t *testing.T) {
 		{"a stream under /StmF AES-128", ast.PdfDict{}, aesData},
 		{"an embedded file under /EFF RC4", ast.PdfDict{"Type": ast.PdfName("EmbeddedFile")}, rc4Data},
 		{"metadata under /EncryptMetadata false", ast.PdfDict{"Type": ast.PdfName("Metadata")}, nil},
+		{"a cross-reference stream", ast.PdfDict{"Type": ast.PdfName("XRef")}, nil},
 		{"a stream's own crypt filter", crypt("RC"), rc4Data},
 		{"its own Identity crypt filter", crypt("Identity"), nil},
 		{"its own /None crypt filter", crypt("Own"), nil},
@@ -110,7 +111,7 @@ func TestHandler_DecryptsEachClassUnderItsOwnCryptFilter(t *testing.T) {
 			t.Errorf("%s: stored in the clear, want decrypted", tc.name)
 			continue
 		}
-		if got, err := fn(bytes.Clone(tc.data)); err != nil || !bytes.Equal(got, plain) {
+		if got, err := fn(bytes.Clone(tc.data), len(tc.data)); err != nil || !bytes.Equal(got, plain) {
 			t.Errorf("%s: reads %q, %v", tc.name, got, err)
 		}
 		enc := &Encryptor{handler: h, kept: true}
@@ -118,7 +119,7 @@ func TestHandler_DecryptsEachClassUnderItsOwnCryptFilter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if back, err := fn(out); err != nil || !bytes.Equal(back, plain) {
+		if back, err := fn(out, len(out)); err != nil || !bytes.Equal(back, plain) {
 			t.Errorf("%s: what Encryptor writes reads %q, %v", tc.name, back, err)
 		}
 	}

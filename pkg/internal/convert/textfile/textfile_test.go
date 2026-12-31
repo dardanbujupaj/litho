@@ -3,6 +3,7 @@ package textfile_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -58,6 +59,14 @@ func TestEncodings(t *testing.T) {
 		{name: "UTF-16 LE", data: "\xff\xfec\x00\xe9\x00\x3d\xd8\x00\xde", want: "cé😀"},
 		{name: "UTF-16 BE", data: "\xfe\xff\x00c\x00\xe9", want: "cé"},
 		{name: "UTF-16 cut", data: "\xff\xfec\x00\xe9", want: "c\uFFFD"},
+		{name: "UTF-16 LE without a mark", data: "c\x00\xe9\x00 \x00\x1f\x04@\x04\n\x00", want: "cé Пр\n", guessed: "names no encoding, and is read as UTF-16"},
+		{name: "UTF-16 BE without a mark", data: "\x04\x1f\x04@\x048\x00\n", want: "При\n", guessed: "read as UTF-16"},
+		{name: "UTF-16 without a mark, cut", data: "a\x00b\x00\n\x00c", want: "ab\n\uFFFD", guessed: "read as UTF-16"},
+		{name: "ASCII with a zero", data: "one two\x00\n", want: "one two\x00\n"},
+		{name: "zeros at the end", data: "a line\n\x00\x00\x00\x00\x00\x00\x00", want: "a line\n\x00\x00\x00\x00\x00\x00\x00"},
+		{name: "UTF-8 with a byte of another encoding", data: "naïve café \xe9", want: "naïve café \uFFFD", guessed: "UTF-8, but 1 of its bytes"},
+		{name: "UTF-8 cut, of another locale", data: "Привет, ми\xd1", locale: models.LocaleRuRU, want: "Привет, ми\uFFFD", guessed: "UTF-8, but 1 of its bytes"},
+		{name: "UTF-8 mark with bytes of another encoding", data: "\xef\xbb\xbfa\xe9\xe8", want: "a\uFFFD\uFFFD", guessed: "UTF-8, but 2 of its bytes"},
 		{name: "Windows-1252", data: "caf\xe9 \x80", want: "café €", guessed: "if some characters are wrong"},
 		{name: "Windows-1252 at the last byte", data: strings.Repeat("a", 200<<10) + "\xe9", want: strings.Repeat("a", 200<<10) + "é", guessed: "if some characters are wrong"},
 		{name: "French locale", data: "caf\xe9", locale: models.LocaleFrFR, want: "café", guessed: "if some characters are wrong"},
@@ -135,6 +144,62 @@ func TestOpen_Spools(t *testing.T) {
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Errorf("%d temp files left, %v", len(files), err)
+	}
+}
+
+// cutSource is a seekable source whose reads fail, from the pass after good
+// ones on, with an error that wraps io.EOF once half its bytes are read. A
+// lost one ends there instead, as a file cut short between two passes does.
+type cutSource struct {
+	*strings.Reader
+	good int
+	lost bool
+}
+
+func (c *cutSource) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekStart {
+		c.good--
+	}
+	return c.Reader.Seek(offset, whence)
+}
+
+func (c *cutSource) Read(p []byte) (int, error) {
+	at := c.Size() - int64(c.Len())
+	if c.good >= 0 {
+		return c.Reader.Read(p)
+	}
+	if left := c.Size()/2 - at; left > 0 {
+		return c.Reader.Read(p[:min(int64(len(p)), left)])
+	}
+	if c.lost {
+		return 0, io.EOF
+	}
+	return 0, fmt.Errorf("the disk was removed: %w", io.EOF)
+}
+
+// TestOpen_FailsOnASourceThatStopsEarly checks that no pass over a source
+// takes a read error that wraps io.EOF, or a file that lost bytes since the
+// pass before, for the end of the text.
+func TestOpen_FailsOnASourceThatStopsEarly(t *testing.T) {
+	t.Parallel()
+	read := func(src io.Reader) error {
+		text, err := textfile.Open(context.Background(), src, "", office.SourceOptions{})
+		if err != nil {
+			return err
+		}
+		_, err = io.ReadAll(text)
+		return err
+	}
+	for _, s := range []string{"ab", strings.Repeat("a", 3000), strings.Repeat("a", 3000) + "\xe9"} {
+		for good := range 4 {
+			c := &cutSource{Reader: strings.NewReader(s), good: good}
+			if err := read(c); c.good < 0 && !errors.Is(err, io.EOF) {
+				t.Errorf("%d bytes, %d good passes: error %v, want that of the read", len(s), good, err)
+			}
+		}
+		if err := read(&cutSource{Reader: strings.NewReader(s), good: 1, lost: true}); len(s) < 3001 && !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("%d bytes cut before the last pass: error %v, want io.ErrUnexpectedEOF", len(s), err)
+		}
 	}
 }
 

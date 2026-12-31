@@ -211,7 +211,7 @@ func LuminanceToAlphaMatrix() Matrix {
 // GrayscaleMatrix returns the matrix of the CSS grayscale(amount) of
 // Filter Effects 1, 13.1, amount clamped to [0, 1].
 func GrayscaleMatrix(amount float64) Matrix {
-	k := 1 - unit(amount)
+	k := 1 - numeric.Unit(amount)
 	return Matrix{
 		0.2126 + mul(0.7874, k), 0.7152 - mul(0.7152, k), 0.0722 - mul(0.0722, k), 0, 0,
 		0.2126 - mul(0.2126, k), 0.7152 + mul(0.2848, k), 0.0722 - mul(0.0722, k), 0, 0,
@@ -223,21 +223,13 @@ func GrayscaleMatrix(amount float64) Matrix {
 // SepiaMatrix returns the matrix of the CSS sepia(amount) of Filter
 // Effects 1, 13.1, amount clamped to [0, 1].
 func SepiaMatrix(amount float64) Matrix {
-	k := 1 - unit(amount)
+	k := 1 - numeric.Unit(amount)
 	return Matrix{
 		0.393 + mul(0.607, k), 0.769 - mul(0.769, k), 0.189 - mul(0.189, k), 0, 0,
 		0.349 - mul(0.349, k), 0.686 + mul(0.314, k), 0.168 - mul(0.168, k), 0, 0,
 		0.272 - mul(0.272, k), 0.534 - mul(0.534, k), 0.131 + mul(0.869, k), 0, 0,
 		0, 0, 0, 1, 0,
 	}
-}
-
-// unit clamps v to [0, 1], NaN to 0.
-func unit(v float64) float64 {
-	if !(v > 0) {
-		return 0
-	}
-	return min(v, 1)
 }
 
 // TransferKind is the type of a transfer function of Filter Effects 1,
@@ -346,12 +338,12 @@ func ContrastTransfer(k float64) TransferFunc {
 // InvertTransfer returns the CSS invert(amount) of Filter Effects 1, 13.1,
 // amount clamped to [0, 1].
 func InvertTransfer(amount float64) TransferFunc {
-	k := unit(amount)
+	k := numeric.Unit(amount)
 	return TransferFunc{Kind: TransferTable, Values: []float64{k, 1 - k}}
 }
 
 // OpacityTransfer returns the CSS opacity(amount) of Filter Effects 1,
 // 13 for the alpha channel, amount clamped to [0, 1].
 func OpacityTransfer(amount float64) TransferFunc {
-	return TransferFunc{Kind: TransferTable, Values: []float64{0, unit(amount)}}
+	return TransferFunc{Kind: TransferTable, Values: []float64{0, numeric.Unit(amount)}}
 }

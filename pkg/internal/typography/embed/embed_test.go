@@ -464,12 +464,30 @@ func TestSubsetCapsTheCodes(t *testing.T) {
 
 func TestToUnicodeWritesSurrogatePairs(t *testing.T) {
 	t.Parallel()
-	data, err := toUnicodeCMap(map[uint16]string{1: "😀", 2: "", 0: "A"}).Bytes(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := toUnicodeText(map[uint16]string{1: "😀", 2: "", 0: "A"})
 	if !strings.Contains(string(data), "1 beginbfchar\n<0001> <D83DDE00>\n") {
 		t.Errorf("ToUnicode = %s, want U+1F600 as a surrogate pair and nothing for codes 0 and 2", data)
+	}
+}
+
+// TestShorterStream compresses a ToUnicode CMap, one of a single code too, and
+// leaves data the filter makes no shorter as it is.
+func TestShorterStream(t *testing.T) {
+	t.Parallel()
+	d := new(writer.Deflater)
+	long := make(map[uint16]string)
+	for i := range uint16(200) {
+		long[i+1] = string(rune('a' + i))
+	}
+	for name, texts := range map[string]map[uint16]string{"one code": {1: "A"}, "200 codes": long} {
+		if s, plain := toUnicodeCMap(d, texts), toUnicodeText(texts); s.Dict["Filter"] != ast.PdfName("FlateDecode") || s.DataSize() >= int64(len(plain)) {
+			t.Errorf("%s: filter %v, %d bytes of %d", name, s.Dict["Filter"], s.DataSize(), len(plain))
+		}
+	}
+	short := []byte("too short to compress")
+	s := shorterStream(d, short)
+	if data, err := s.Bytes(t.Context()); err != nil || !bytes.Equal(data, short) || len(s.Dict) != 0 {
+		t.Errorf("%q is written as %q, %v, %v", short, data, s.Dict, err)
 	}
 }
 
@@ -484,15 +502,21 @@ func TestClampText(t *testing.T) {
 	}
 }
 
-// TestWriteIdentityKeepsGlyphIDs pins the text stamp's shape: codes are
+// TestIdentitySubsetKeepsGlyphIDs pins the text stamp's shape: codes are
 // glyph IDs through CIDToGIDMap Identity, the BaseFont carries no subset
-// tag, and the program is written uncompressed.
-func TestWriteIdentityKeepsGlyphIDs(t *testing.T) {
+// tag, and the /W array and the ToUnicode CMap list the glyphs drawn alone.
+func TestIdentitySubsetKeepsGlyphIDs(t *testing.T) {
 	t.Parallel()
 	f := mustLoad(t, testTrueType())
 	alloc := writer.NewObjAllocator(0)
 	ref := alloc.Alloc(ast.PdfNull{})
-	f.WriteIdentity(alloc, nil, ref, []uint16{2})
+	s := f.NewIdentitySubset()
+	if code := s.Code(2, "B"); code != 2 {
+		t.Errorf("glyph 2 has code %d, want its glyph ID", code)
+	}
+	if err := s.Write(t.Context(), alloc, nil, nil, ref, ast.PdfIndirectRef{}); err != nil {
+		t.Fatal(err)
+	}
 	font, _ := alloc.Pending()[ref.ObjectNum].(ast.PdfDict)
 	if font["BaseFont"] != ast.PdfName("TestSans") || font["Encoding"] != ast.PdfName("Identity-H") {
 		t.Errorf("font = %v, want TestSans over Identity-H", font)
@@ -503,11 +527,6 @@ func TestWriteIdentityKeepsGlyphIDs(t *testing.T) {
 		t.Errorf("CIDToGIDMap = %v, want Identity", desc["CIDToGIDMap"])
 	}
 	fd := pendingDict(t, alloc, desc["FontDescriptor"])
-	ffRef, _ := fd["FontFile2"].(ast.PdfIndirectRef)
-	ff, _ := alloc.Pending()[ffRef.ObjectNum].(ast.PdfStream)
-	if _, compressed := ff.Dict["Filter"]; compressed {
-		t.Error("the program is compressed")
-	}
 	program := pendingBytes(t, alloc, fd["FontFile2"])
 	if _, err := Load(t.Context(), program); err != nil {
 		t.Errorf("the written program does not load: %v", err)
@@ -516,8 +535,58 @@ func TestWriteIdentityKeepsGlyphIDs(t *testing.T) {
 		t.Errorf("the written program holds %d glyphs (%v), want every glyph ID kept", n, err)
 	}
 	cmap := string(pendingBytes(t, alloc, font["ToUnicode"]))
-	if !strings.Contains(cmap, "<0001> <0041>\n<0002> <0042>\n") {
-		t.Errorf("ToUnicode does not name every mapped glyph by its ID:\n%s", cmap)
+	if !strings.Contains(cmap, "1 beginbfchar\n<0002> <0042>\nendbfchar") {
+		t.Errorf("ToUnicode does not name glyph 2 alone, by its ID:\n%s", cmap)
+	}
+	if w, _ := desc["W"].(ast.PdfArray); len(w) != 4 || w[0] != ast.PdfInt(0) || w[2] != ast.PdfInt(2) {
+		t.Errorf("/W = %v, want glyphs 0 and 2 alone", w)
+	}
+}
+
+// TestReserveKeepsAFontsNumbers checks that a font written twice, more glyphs
+// recorded in between, is written at the numbers Reserve took both times, and
+// at the numbers one Write without Reserve gives it.
+func TestReserveKeepsAFontsNumbers(t *testing.T) {
+	t.Parallel()
+	for name, font := range map[string]*Font{"TrueType": mustLoad(t, testTrueType()), "CFF": mustLoad(t, testOpenTypeCFF(t))} {
+		for shape, s := range map[string]*Subset{"subset": font.NewSubset(), "identity": font.NewIdentitySubset()} {
+			if name == "CFF" && shape == "identity" {
+				continue // The shape takes glyf outlines.
+			}
+			write := func(alloc *writer.ObjAllocator, ref ast.PdfIndirectRef) {
+				if err := s.Write(t.Context(), alloc, nil, nil, ref, ast.PdfIndirectRef{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reserved := writer.NewObjAllocator(0)
+			ref := reserved.Alloc(ast.PdfNull{})
+			s.Reserve(reserved)
+			n := len(reserved.Pending())
+			s.Code(1, "A")
+			write(reserved, ref)
+			s.Code(2, "B")
+			write(reserved, ref)
+			if got := len(reserved.Pending()); got != n {
+				t.Errorf("%s %s: %d objects, want the %d reserved", name, shape, got, n)
+			}
+			s.reserved = nil
+			fresh := writer.NewObjAllocator(0)
+			write(fresh, fresh.Alloc(ast.PdfNull{}))
+			for num, obj := range fresh.Pending() {
+				got, want := reserved.Pending()[num], obj
+				if stream, isStream := obj.(ast.PdfStream); isStream {
+					ref := ast.PdfIndirectRef{ObjectNum: num}
+					if !bytes.Equal(pendingBytes(t, reserved, ref), pendingBytes(t, fresh, ref)) {
+						t.Errorf("%s %s: the data of object %d differs", name, shape, num)
+					}
+					other, _ := got.(ast.PdfStream)
+					got, want = other.Dict, stream.Dict
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s %s: object %d is %v, and %v without Reserve", name, shape, num, got, want)
+				}
+			}
+		}
 	}
 }
 

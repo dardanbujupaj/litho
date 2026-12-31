@@ -103,7 +103,8 @@
   },
   "hostile-note-references": {
     "result": "ErrConvertInputTooLarge",
-    "why": "5,000 references to one footnote of 2,000 words: each reference prints the note again, 10,000,000 words, which pass the default memory budget."
+    "max_rss_mib": 1536,
+    "why": "5,000 references to one footnote of 2,000 words: each reference prints the note again, 10,000,000 words, which pass the default memory budget. Each line is charged once, so the budget refuses the document with about 860 MiB alive and the process near 1.2 GiB."
   },
   "hostile-numbering-cycle": {
     "result": "pdf",
@@ -205,8 +206,8 @@
     "why": "The main part is flagged as PKWARE-encrypted but holds plain deflate: a reader may refuse the flag or read the data. Any end but a crash."
   },
   "hostile-zip-entry-flood": {
-    "result": "ErrConvertInputTooLarge",
-    "why": "70,000 empty entries, past the entries a package may have."
+    "result": "pdf",
+    "why": "70,000 empty entries: the memory limit counts them, and they fit in it."
   },
   "hostile-zip-lying-size": {
     "result": "ErrConvertMalformed",

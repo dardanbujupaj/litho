@@ -3,6 +3,8 @@ package imagefile
 import (
 	"bytes"
 	"encoding/binary"
+
+	"golang.org/x/text/encoding/unicode"
 )
 
 // Format is the format of an image file, read from its first bytes.
@@ -66,6 +68,11 @@ const maxTagNameBytes = 256
 // more markup than that is told as none this package knows.
 const svgSubsetBytes = 16 << 20
 
+// utf16SniffBytes is how much of an SVG file in UTF-16 is decoded to find its
+// root: past the licence comment some open with, short of a file of text. It is
+// a sniff, not a parse.
+const utf16SniffBytes = 256 << 10
+
 // jp2Signature is the JPEG 2000 Signature box every JP2 file starts with
 // (ITU-T T.800, I.5.1).
 var jp2Signature = []byte{0, 0, 0, 0x0C, 'j', 'P', ' ', ' ', 0x0D, 0x0A, 0x87, 0x0A}
@@ -114,8 +121,17 @@ func Sniff(data []byte) Format {
 // declaration, is svg, its name prefixed or not ([isSVGRoot]). Each of
 // these, and the root, must start within [svgHeadBytes] of where the one
 // before ends; each may run to [svgSubsetBytes], as a licence comment or
-// an internal subset that declares entities does.
+// an internal subset that declares entities does. A text in UTF-16 opens
+// with its byte order mark (XML 1.0, 4.3.3), and is read as far as
+// [utf16SniffBytes].
 func isSVG(data []byte) bool {
+	if bytes.HasPrefix(data, []byte("\xff\xfe")) || bytes.HasPrefix(data, []byte("\xfe\xff")) {
+		out, err := unicode.UTF16(unicode.BigEndian, unicode.ExpectBOM).NewDecoder().Bytes(data[:min(len(data), utf16SniffBytes)])
+		if err != nil {
+			return false
+		}
+		data = out
+	}
 	data = data[:min(len(data), svgSubsetBytes)]
 	i := 0
 	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) {

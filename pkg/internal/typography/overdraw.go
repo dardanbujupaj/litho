@@ -274,11 +274,19 @@ func overdrawCopies(ctx context.Context, elements []models.TextElement) (dropped
 	}
 	seen := newOverdrawIndex(len(elements))
 	found := false
+	// run is the first of the elements up to j, one after the other, that show
+	// j's character. Carried along, it tells two glyphs of one run without
+	// reading those between them, which would cost the square of the copies of a
+	// glyph drawn thousands of times in one place.
+	run := 0
 	for j := range elements {
 		if j%1000 == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
+		}
+		if elements[j].Text != elements[run].Text {
+			run = j
 		}
 		key, ok := overdrawKey(elements[j])
 		if !ok {
@@ -290,7 +298,7 @@ func overdrawCopies(ctx context.Context, elements []models.TextElement) (dropped
 				c := key
 				c.x, c.y = c.x+dx, c.y+dy
 				for i := seen.first(c); i >= 0; i = seen.next[i] {
-					if overdraws(elements, piece, i, j) && copiedInContext(elements, piece, i, j) {
+					if overdraws(elements, piece, i, j) && copiedInContext(elements, piece, run, i, j) {
 						original[j] = i
 						found = true
 						break search
@@ -470,16 +478,10 @@ const overdrawChain = 3
 // drawn before and after i and j are paired rank by rank while each pair is a
 // copy by the same shift, and it holds when [overdrawChain] pairs or more
 // chain so, or when the chain spans every glyph of the piece of text j
-// belongs to, a short word or a lone bullet drawn twice.
-func copiedInContext(elements []models.TextElement, piece []int, i, j int) bool {
-	run := true
-	for k := i + 1; k < j; k++ {
-		if elements[k].Text != elements[j].Text {
-			run = false
-			break
-		}
-	}
-	if run {
+// belongs to, a short word or a lone bullet drawn twice. run is the
+// first of the elements in a row up to j that show its character.
+func copiedInContext(elements []models.TextElement, piece []int, run, i, j int) bool {
+	if run <= i+1 {
 		return true
 	}
 	em := math.Abs(elements[j].FontSize)

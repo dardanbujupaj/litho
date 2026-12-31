@@ -404,24 +404,61 @@ func (b *builder) outlineLabel(level int) (label, follow string) {
 	return item.label, "\t"
 }
 
+// indentKey names what a [listIndent] is read from: a paragraph style, the
+// scope its name is looked up in, and a list style.
+type indentKey struct {
+	scope      odf.Scope
+	name, list string
+}
+
+// listIndent is what decides the indents of the paragraphs of a style in
+// the items of a list style: whether the list level's apply
+// ([levelIndents]), and the fo:margin-left and fo:text-indent the
+// paragraph's automatic style sets itself.
+type listIndent struct {
+	level             bool
+	left, first       float64
+	hasLeft, hasFirst bool
+}
+
+// listIndent returns the [listIndent] of the paragraph style name in the
+// list style list, read once: a function of the two alone.
+func (b *builder) listIndent(name, list string) listIndent {
+	k := indentKey{scope: b.scope, name: name, list: list}
+	if li, ok := b.listIndents[k]; ok {
+		return li
+	}
+	chain := b.styles.Chain(b.scope, odf.FamilyParagraph, name)
+	li := listIndent{level: levelIndents(chain, list)}
+	if n := len(chain); n > 0 && chain[n-1].Auto {
+		own := chain[n-1].El.Child(odf.NSStyle, "paragraph-properties")
+		li.left, li.hasLeft = odf.Length(own.A(odf.NSFO, "margin-left"))
+		li.first, li.hasFirst = odf.Length(own.A(odf.NSFO, "text-indent"))
+	}
+	if len(b.listIndents) < maxParaStyles {
+		if b.listIndents == nil {
+			b.listIndents = map[indentKey]listIndent{}
+		}
+		b.listIndents[k] = li
+	}
+	return li
+}
+
 // indent lays the item's level indentation over the paragraph
-// properties p of a paragraph of the item, whose style chain is chain,
-// its own style last: Writer applies the list level's indent, then the
+// properties p of a paragraph of the item, of the paragraph style name:
+// Writer applies the list level's indent, then the
 // paragraph's automatic style's own indent when it sets one. A paragraph
 // whose list style comes from its common style keeps the indent of that
 // style, or of a style it derives from, set at or below the style that
 // names the list style ([levelIndents]).
-func (item *itemCtx) indent(p paraState, chain []*odf.Style) paraState {
+func (item *itemCtx) indent(b *builder, p paraState, name string) paraState {
 	if item == nil || item.lvl == nil {
 		return p
 	}
-	var own *odf.Style
-	if len(chain) > 0 {
-		own = chain[len(chain)-1]
-	}
+	style := b.listIndent(name, item.style)
 	lp := item.lvl.Props
 	switch {
-	case !levelIndents(chain, item.style):
+	case !style.level:
 		// The paragraph style's indent stands.
 	case lp.Get("text:list-level-position-and-space-mode") == "label-alignment":
 		if ml, ok := odf.Length(lp.Get("fo:margin-left")); ok {
@@ -435,14 +472,11 @@ func (item *itemCtx) indent(p paraState, chain []*odf.Style) paraState {
 		mlw, _ := odf.Length(lp.Get("text:min-label-width"))
 		p.margin[css.Left] += sb + mlw
 	}
-	if own != nil && own.Auto {
-		pp := own.Props(odf.ParagraphProps)
-		if v, ok := odf.Length(pp.Get("fo:margin-left")); ok {
-			p.margin[css.Left] = v
-		}
-		if v, ok := odf.Length(pp.Get("fo:text-indent")); ok {
-			p.indent = v
-		}
+	if style.hasLeft {
+		p.margin[css.Left] = style.left
+	}
+	if style.hasFirst {
+		p.indent = style.first
 	}
 	if item.placed || item.header {
 		// An item's later paragraphs and a list header start at the

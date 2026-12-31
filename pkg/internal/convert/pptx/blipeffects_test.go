@@ -160,7 +160,7 @@ func TestStretched(t *testing.T) {
 	var drawn typeset.Rect
 	pic := &layout.Picture{Width: 10, Height: 10, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 		drawn = r
-		return []typeset.Fragment{ooxml.RectPath(r)}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(r)}}
 	}}
 	out := stretched(pic).Vector(context.Background(), typeset.Rect{X: 5, Y: 7, Width: 40, Height: 20})
 	g, ok := out[0].(*typeset.Group)

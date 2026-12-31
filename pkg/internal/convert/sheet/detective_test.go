@@ -152,3 +152,21 @@ func TestTraceState_VisitsTheCellsOfTheFile(t *testing.T) {
 		t.Errorf("%d cells visited", ts.visits)
 	}
 }
+
+// TestTracedFormulas_Canceled reads no formula of the book once the
+// conversion's context has ended.
+func TestTracedFormulas_Canceled(t *testing.T) {
+	doc := newDoc(&Sheet{Name: "S", Rows: []Row{{Cells: []Cell{{Formula: "[.B1]+1"}}}}})
+	ctx, cancel := context.WithCancel(context.Background())
+	read := func() int {
+		b := &builder{ctx: ctx, doc: doc, traces: &traceIndex{}}
+		return len(b.tracedFormulas())
+	}
+	if n := read(); n != 1 {
+		t.Fatalf("%d formulas, want 1", n)
+	}
+	cancel()
+	if n := read(); n != 0 {
+		t.Errorf("%d formulas after the end of the context, want none", n)
+	}
+}

@@ -1,17 +1,14 @@
 package symbolfont
 
-import (
-	"strings"
-	"unicode"
-)
+import "unicode"
 
 // Unicode returns the character Unicode has for the symbol the code of the
-// symbol font family draws: code is a code from 0x20 to 0xFF, or that code in
+// symbol font family draws: r is a code from 0x20 to 0xFF, or that code in
 // the private use area at U+F000. It is false for a code the font has no symbol
 // at.
 func Unicode(family string, r rune) (rune, bool) {
-	c := code(r)
-	t := unicodeSymbols[strings.ReplaceAll(strings.ToLower(strings.TrimSpace(family)), " ", "")]
+	c := symbolCode(r)
+	t := unicodeSymbols[familyKey(family)]
 	if c < 0 || t == nil || t[c-0x20] == 0 {
 		return 0, false
 	}

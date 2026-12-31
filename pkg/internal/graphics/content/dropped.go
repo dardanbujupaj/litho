@@ -47,10 +47,8 @@ var droppedPartReasons = []struct {
 }{
 	{errPartNotAStream, "/Contents element is not a stream"},
 	{errPartPastUndecodableFilter, errPartPastUndecodableFilter.Error()},
-	{document.ErrObjectTooLarge, document.ErrObjectTooLarge.Error()},
 	{document.ErrCircularRef, document.ErrCircularRef.Error()},
 	{document.ErrObjectNotFound, document.ErrObjectNotFound.Error()},
-	{filter.ErrDecompressionBomb, filter.ErrDecompressionBomb.Error()},
 	{filter.ErrUnsupportedFilter, filter.ErrUnsupportedFilter.Error()},
 }
 

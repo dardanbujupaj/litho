@@ -193,7 +193,7 @@ func TestRelease_LaterPassesKeepOutput(t *testing.T) {
 		Page: page(20, 24),
 		MarginContent: func(_ PageInfo, pages int) []typeset.Fragment {
 			// A bar as long as the page count, the count a header prints.
-			return []typeset.Fragment{&typeset.Path{Ops: rectOps(typeset.Rect{Width: px(float64(pages)) / 4, Height: 1}), Fill: &typeset.Fill{Color: typeset.Black}}}
+			return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: px(float64(pages)) / 4, Height: 1}), Fill: &typeset.Fill{Color: typeset.Black}}}
 		},
 	}
 	res, err := Layout(context.Background(), root, ahem(t), o)

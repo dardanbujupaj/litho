@@ -47,7 +47,7 @@ func (d *document) canvas(s *story, c *ooxml.Element, st *css.Style, w, h float6
 	} else {
 		bg.Children = append(bg.Children, &ooxml.Element{Space: ooxml.NSA, Local: "ln", Children: []*ooxml.Element{{Space: ooxml.NSA, Local: "noFill"}}})
 	}
-	if ss := ooxml.ParseShapeStyle(bg, nil, d.theme); ss.Fill != nil || ss.Gradient != nil || ss.Line != nil {
+	if ss := d.shapeStyle(bg, nil); ss.Fill != nil || ss.Gradient != nil || ss.Line != nil {
 		n.Children = append(n.Children, absolute(d.vectorShape(st, nil, ss, w, h), 0, 0))
 	}
 	for _, k := range c.Kids() {
@@ -211,7 +211,7 @@ func (d *document) canvasTree(s *story, g *ooxml.Element, st *css.Style, c canva
 			}
 			g := ooxml.ParseGeometry(spPr)
 			d.checkGeometry(g)
-			ss := ooxml.ParseShapeStyle(spPr, k.Child(ooxml.NSA, "style"), d.theme)
+			ss := d.shapeStyle(spPr, k.Child(ooxml.NSA, "style"))
 			var v *layout.Node
 			if sc := d.scene3D(spPr, k.Child(ooxml.NSA, "style")); sc != nil {
 				v = d.solidShape(st, g, ss, sc, spPr, bw, bh, rot, fh, fv)

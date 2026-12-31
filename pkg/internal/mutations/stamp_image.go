@@ -2,8 +2,8 @@ package mutations
 
 import (
 	"bytes"
-	"compress/zlib"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -14,6 +14,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/filter"
 	"github.com/gotenberg/litho/pkg/internal/filter/dct"
 	pdfimage "github.com/gotenberg/litho/pkg/internal/graphics/image"
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
@@ -22,7 +23,7 @@ import (
 )
 
 // ImageStampOptions describes a single image overlay applied by
-// [StampImage]. It is the internal form of the public ImageStamp API.
+// [EditRun.StampImage]. It is the internal form of the public ImageStamp API.
 type ImageStampOptions struct {
 	// Data is the raw image file bytes. Supported formats are JPEG
 	// (pass-through via /DCTDecode) and PNG (decoded and re-compressed
@@ -51,7 +52,7 @@ type ImageStampOptions struct {
 // as an image of mimeType: a JPEG whose markers name no frame of one, three or
 // four components, or a PNG whose header does not decode. It reads the headers
 // alone, so a caller checks a stamp before it is applied. A PNG whose pixel
-// data is damaged passes, and fails with the same error when [StampImage]
+// data is damaged passes, and fails with the same error when [EditRun.StampImage]
 // decodes it.
 func CheckStampImage(data []byte, mimeType string) error {
 	switch mimeType {
@@ -88,8 +89,53 @@ func jpegFrame(data []byte) (size [2]int, colorSpace ast.PdfName, err error) {
 	return [2]int{w, h}, colorSpace, nil
 }
 
-// StampImage draws an image overlay on each selected page.
-func StampImage(
+// stampImage names the image of a stamp by its content.
+type stampImage struct {
+	mimeType string
+	sum      [sha256.Size]byte
+}
+
+// stampImageObject is the image XObject a run drew a [stampImage] with, and its
+// size in pixels.
+type stampImageObject struct {
+	ref           ast.PdfIndirectRef
+	width, height int
+}
+
+// stampImage returns the image XObject of data, which the first stamp of the
+// run that draws the image builds.
+func (r *EditRun) stampImage(alloc *writer.ObjAllocator, doc *document.Document, data []byte, mimeType string) (stampImageObject, error) {
+	key := stampImage{mimeType: mimeType, sum: sha256.Sum256(data)}
+	if built, drawn := r.images[key]; drawn {
+		return built, nil
+	}
+	var (
+		stream ast.PdfStream
+		built  stampImageObject
+		err    error
+	)
+	switch mimeType {
+	case "image/jpeg":
+		stream, built.width, built.height, err = buildJPEGXObject(data)
+	case "image/png":
+		if err := checkStampPixels(data, limits.WithDefaults(doc.Limits()).MaxImagePixels); err != nil {
+			return stampImageObject{}, err
+		}
+		stream, built.width, built.height, err = buildPNGXObject(alloc, data)
+	default:
+		return stampImageObject{}, fmt.Errorf("unsupported image mime type %q", mimeType)
+	}
+	if err != nil {
+		return stampImageObject{}, fmt.Errorf("building image XObject: %w", err)
+	}
+	built.ref = alloc.Alloc(stream)
+	r.images[key] = built
+	return built, nil
+}
+
+// StampImage draws an image overlay on each selected page. The stamps of a run
+// that draw one image share it.
+func (r *EditRun) StampImage(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
 	doc *document.Document,
@@ -111,38 +157,21 @@ func StampImage(
 		return err
 	}
 
-	var (
-		imgStream ast.PdfStream
-		pxW, pxH  int
-		err       error
-	)
-	switch opts.MimeType {
-	case "image/jpeg":
-		imgStream, pxW, pxH, err = buildJPEGXObject(opts.Data)
-	case "image/png":
-		if err := checkStampPixels(opts.Data, limits.WithDefaults(doc.Limits()).MaxImagePixels); err != nil {
-			return err
-		}
-		imgStream, pxW, pxH, err = buildPNGXObject(alloc, opts.Data)
-	default:
-		return fmt.Errorf("unsupported image mime type %q", opts.MimeType)
-	}
+	img, err := r.stampImage(alloc, doc, opts.Data, opts.MimeType)
 	if err != nil {
-		return fmt.Errorf("building image XObject: %w", err)
+		return err
 	}
-
-	imgRef := alloc.Alloc(imgStream)
-	imgResName := ast.PdfName(fmt.Sprintf("StampImg%d", imgRef.ObjectNum))
+	imgResName := ast.PdfName(fmt.Sprintf("StampImg%d", img.ref.ObjectNum))
 
 	w, h := opts.Width, opts.Height
 	switch {
 	case w == 0 && h == 0:
-		w = float64(pxW)
-		h = float64(pxH)
+		w = float64(img.width)
+		h = float64(img.height)
 	case w == 0:
-		w = h * float64(pxW) / float64(pxH)
+		w = h * float64(img.width) / float64(img.height)
 	case h == 0:
-		h = w * float64(pxH) / float64(pxW)
+		h = w * float64(img.height) / float64(img.width)
 	}
 
 	extGSName, extGSRef := buildExtGState(alloc, opts.Opacity)
@@ -157,7 +186,7 @@ func StampImage(
 	fmt.Fprintf(&ops, "/%s Do Q", string(imgResName))
 
 	resources := []stampResource{
-		{category: "XObject", name: imgResName, ref: imgRef},
+		{category: "XObject", name: imgResName, ref: img.ref},
 	}
 	if extGSName != "" {
 		resources = append(resources, stampResource{
@@ -165,7 +194,7 @@ func StampImage(
 		})
 	}
 
-	return applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
+	return r.applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
 }
 
 // buildJPEGXObject wraps JPEG bytes as an Image XObject stream. The bytes
@@ -337,13 +366,6 @@ func buildPNGXObject(alloc *writer.ObjAllocator, data []byte) (ast.PdfStream, in
 // flateCompress returns a zlib-compressed copy of data, matching the PDF
 // /FlateDecode filter format.
 func flateCompress(data []byte) ([]byte, error) {
-	var buf bytes.Buffer
-	w := zlib.NewWriter(&buf)
-	if _, err := w.Write(data); err != nil {
-		return nil, err
-	}
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	out, _, err := filter.CompressFlate(data, -1)
+	return out, err
 }

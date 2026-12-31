@@ -21,6 +21,10 @@ type localeReader struct {
 	info numfmt.LocaleInfo
 	// months reads the dates with a month name.
 	months *monthNamer
+	// patterns are the date acceptance patterns, split once.
+	patterns []datePattern
+	// am and pm are the time markers in lower case, lowered once.
+	am, pm string
 	// formats are the formats of the kinds, parsed once.
 	formats [kTimeFraction + 1]*numfmt.Format
 }
@@ -35,7 +39,12 @@ func newLocaleReader(loc models.Locale) *localeReader {
 	if !ok {
 		return nil
 	}
-	r := &localeReader{loc: loc, info: info}
+	r := &localeReader{loc: loc, info: info, am: strings.ToLower(info.AM), pm: strings.ToLower(info.PM)}
+	for _, p := range info.Acceptance {
+		if letters, seps, ok := splitPattern(p); ok {
+			r.patterns = append(r.patterns, datePattern{letters: letters, seps: seps})
+		}
+	}
 	lang, _, _ := strings.Cut(string(loc), "-")
 	r.months = newMonthNamer(lang, &r.info.Months, r.info.Genitive, r.info.Partitive,
 		info.Order, info.LongOrder, info.DateSep, info.Decimal, info.LongDaySep)
@@ -104,6 +113,10 @@ func (r *localeReader) detect(field string, year int) detected {
 	case strings.EqualFold(s, r.info.False):
 		return detected{kind: kBool, value: 0}
 	}
+	// A number, a date and a time all hold a digit, as in [detect].
+	if !strings.ContainsAny(s, digits) {
+		return detected{}
+	}
 	if d, ok := r.number(s); ok {
 		return d
 	}
@@ -169,7 +182,7 @@ func (r *localeReader) number(s string) (detected, bool) {
 		}
 		k = kScientific
 		e := strings.TrimPrefix(strings.TrimPrefix(exp, "+"), "-")
-		if e == "" || strings.Trim(e, "0123456789") != "" {
+		if e == "" || strings.Trim(e, digits) != "" {
 			return detected{}, false
 		}
 	}
@@ -177,7 +190,7 @@ func (r *localeReader) number(s string) (detected, bool) {
 	if !hasFrac && r.info.DecimalAlt != "" {
 		intPart, frac, hasFrac = strings.Cut(mant, r.info.DecimalAlt)
 	}
-	if hasFrac && strings.Trim(frac, "0123456789") != "" || intPart == "" && frac == "" {
+	if hasFrac && strings.Trim(frac, digits) != "" || intPart == "" && frac == "" {
 		return detected{}, false
 	}
 	digits, ok := r.ungroup(intPart, hasExp)
@@ -221,11 +234,16 @@ func cutExponent(s string) (string, string, bool) {
 // before the last in a locale that groups so (zforfind.cxx,
 // GetThousandSep).
 func (r *localeReader) ungroup(intPart string, hasExp bool) (string, bool) {
+	// Digits alone are one group, which most integer parts are.
+	if strings.Trim(intPart, digits) == "" {
+		return intPart, true
+	}
 	seps := []string{r.info.Group}
 	if r.spaceGroup() {
 		seps = append(seps, " ")
 	}
-	var groups []string
+	var buf [8]string
+	groups := buf[:0]
 	rest := intPart
 	for {
 		i, n := -1, 0
@@ -252,7 +270,7 @@ func (r *localeReader) ungroup(intPart string, hasExp bool) (string, bool) {
 		}
 	}
 	d := strings.Join(groups, "")
-	if strings.Trim(d, "0123456789") != "" {
+	if strings.Trim(d, digits) != "" {
 		return "", false
 	}
 	return d, true
@@ -303,14 +321,15 @@ func (r *localeReader) dateTime(s string, year int) (detected, bool) {
 // a pattern of two numbers, behind the locale's date separator, in the
 // locale's own date order ("D.M." takes 1.2.2026 in de-DE).
 func (r *localeReader) numericDate(s string, year int, day *float64) bool {
-	nums, seps, ok := splitNumbers(s)
+	var numBuf, sepBuf [4]string
+	nums, seps, ok := splitNumbers(s, numBuf[:0], sepBuf[:0])
 	if !ok || len(nums) < 2 || len(nums) > 3 {
 		return false
 	}
 	order := ""
-	for _, p := range r.info.Acceptance {
-		pk, ps, ok := splitPattern(p)
-		if !ok || seps[0] != ps[0] {
+	for _, p := range r.patterns {
+		pk, ps := p.letters, p.seps
+		if seps[0] != ps[0] {
 			continue
 		}
 		switch {
@@ -360,9 +379,9 @@ func (r *localeReader) numericDate(s string, year int, day *float64) bool {
 }
 
 // splitNumbers splits a date of numbers into its numbers and the
-// separators between them; a trailing separator is kept.
-func splitNumbers(s string) ([]string, []string, bool) {
-	var nums, seps []string
+// separators between them, appended to nums and seps; a trailing separator
+// is kept.
+func splitNumbers(s string, nums, seps []string) ([]string, []string, bool) {
 	i := 0
 	for i < len(s) {
 		j := i
@@ -384,6 +403,13 @@ func splitNumbers(s string) ([]string, []string, bool) {
 		i = k
 	}
 	return nums, seps, len(nums) > 0
+}
+
+// datePattern is a date acceptance pattern: its letters in order and the
+// separators after them.
+type datePattern struct {
+	letters string
+	seps    []string
 }
 
 // splitPattern splits an acceptance pattern into its letters and its
@@ -416,15 +442,15 @@ func splitPattern(p string) (string, []string, bool) {
 func (r *localeReader) time(s string) (float64, kind, bool) {
 	ampm := ""
 	lower := strings.ToLower(s)
-	for _, m := range []struct{ word, tag string }{{r.info.AM, "a"}, {r.info.PM, "p"}} {
-		w := strings.ToLower(m.word)
+	for _, m := range []struct{ word, tag string }{{r.am, "a"}, {r.pm, "p"}} {
+		w := m.word
 		if w != "" && strings.HasSuffix(lower, w) {
 			ampm, s = m.tag, strings.TrimSpace(s[:len(s)-len(w)])
 			break
 		}
 	}
-	f := strings.Split(s, r.info.TimeSep)
-	if len(f) < 2 || len(f) > 3 {
+	f, n := split3(s, r.info.TimeSep)
+	if n < 2 {
 		return 0, 0, false
 	}
 	h, ok1 := atoi(f[0], 4)
@@ -433,7 +459,7 @@ func (r *localeReader) time(s string) (float64, kind, bool) {
 		return 0, 0, false
 	}
 	sec, frac := 0.0, false
-	if len(f) == 3 {
+	if n == 3 {
 		whole, fr, hasFr := strings.Cut(f[2], r.info.Time100Sep)
 		if !hasFr && r.info.DecimalAlt != "" {
 			whole, fr, hasFr = strings.Cut(f[2], r.info.DecimalAlt)
@@ -444,7 +470,7 @@ func (r *localeReader) time(s string) (float64, kind, bool) {
 		}
 		sec = float64(sv)
 		if hasFr {
-			if fr == "" || strings.Trim(fr, "0123456789") != "" || len(fr) > 9 {
+			if fr == "" || strings.Trim(fr, digits) != "" || len(fr) > 9 {
 				return 0, 0, false
 			}
 			v, err := strconv.ParseFloat("0."+fr, 64)
@@ -476,6 +502,7 @@ func (r *localeReader) time(s string) (float64, kind, bool) {
 // hasYear reports a date field that names its year: three numbers, or a
 // month name and two.
 func (r *localeReader) hasYear(f string) bool {
-	nums, _, ok := splitNumbers(strings.TrimSpace(f))
+	var numBuf, sepBuf [4]string
+	nums, _, ok := splitNumbers(strings.TrimSpace(f), numBuf[:0], sepBuf[:0])
 	return !ok || len(nums) != 2
 }

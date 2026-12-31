@@ -298,3 +298,25 @@ func TestConvert_OutlineLabelOnItsOwnLine(t *testing.T) {
 		}
 	}
 }
+
+// TestConvert_ElementsWithoutContent reads the elements whose content the
+// document leaves out as empty.
+func TestConvert_ElementsWithoutContent(t *testing.T) {
+	body := `<text:p>a<text:ruby><text:ruby-text>x</text:ruby-text></text:ruby>b</text:p>` +
+		`<text:table-of-content/><text:alphabetical-index/><text:bibliography/><text:object-index/><text:user-index/><text:illustration-index/><text:table-index/><text:p>c</text:p>`
+	for _, update := range []bool{false, true} {
+		d := convertDoc(t, doc{body: body}.pack(t), office.Options{UpdateIndexes: update})
+		if got := docText(d); !strings.HasPrefix(got, "ab\n") || !strings.HasSuffix(got, "c") {
+			t.Errorf("update %v: text = %q, want ab and c", update, got)
+		}
+	}
+}
+
+// TestConvert_HiddenLineBreak breaks no line at a break of hidden text.
+func TestConvert_HiddenLineBreak(t *testing.T) {
+	auto := `<style:style style:name="h" style:family="text"><style:text-properties text:display="none"/></style:style>`
+	body := `<text:p>a<text:span text:style-name="h">x<text:line-break/>y</text:span>b</text:p>`
+	if got := docText(convertDoc(t, doc{contentAuto: auto, body: body}.pack(t), office.Options{})); got != "ab" {
+		t.Errorf("text = %q, want ab on one line", got)
+	}
+}

@@ -64,28 +64,31 @@ func (r *reader) textBody(container *odf.Element, ss *shapeStyle, pc *pageCtx) *
 // the shape's fill, else the slide's background, else white; a gradient
 // stands for its first stop.
 func (r *reader) backdrop(ss *shapeStyle, pc *pageCtx) css.Color {
-	white := css.Color{R: 1, G: 1, B: 1, A: 1}
-	of := func(f slides.Fill) (css.Color, bool) {
-		switch f.Kind {
-		case slides.FillSolid:
-			return f.Color, f.Color.A > 0
-		case slides.FillGradient:
-			if f.Gradient != nil && len(f.Gradient.Stops) > 0 {
-				return f.Gradient.Stops[0].Color, true
-			}
-		case slides.FillPattern:
-			return f.Background, f.Background.A > 0
-		case slides.FillNone, slides.FillPicture:
+	if c, ok := oneColor(r.fill(ss.graphic, "solid")); ok {
+		return c
+	}
+	if c, ok := oneColor(pc.background); ok {
+		return c
+	}
+	return css.Color{R: 1, G: 1, B: 1, A: 1}
+}
+
+// oneColor returns the color that stands for the fill f behind a text: a
+// solid fill's, a gradient's first stop, a pattern's background; false for a
+// picture, a transparent color or none.
+func oneColor(f slides.Fill) (css.Color, bool) {
+	switch f.Kind {
+	case slides.FillSolid:
+		return f.Color, f.Color.A > 0
+	case slides.FillGradient:
+		if f.Gradient != nil && len(f.Gradient.Stops) > 0 {
+			return f.Gradient.Stops[0].Color, true
 		}
-		return css.Color{}, false
+	case slides.FillPattern:
+		return f.Background, f.Background.A > 0
+	case slides.FillNone, slides.FillPicture:
 	}
-	if c, ok := of(r.fill(ss.graphic, "solid")); ok {
-		return c
-	}
-	if c, ok := of(pc.background); ok {
-		return c
-	}
-	return white
+	return css.Color{}, false
 }
 
 // listCtx is where a paragraph sits in lists: the list style in force,
@@ -155,7 +158,7 @@ type paraState struct {
 	atLeast                  float64
 	before, after            float64
 	rtl                      bool
-	tabs                     []float64
+	tabs                     []css.TabStop
 	defaultTab               float64
 }
 
@@ -244,20 +247,20 @@ func (r *reader) applyPara(ps *paraState, p odf.Props, direction bool) {
 	}
 }
 
-// tabStops returns the positions of the tab stops ts lists, read once for
-// every shape and level that inherits them. No reader writes through them.
-func (r *reader) tabStops(ts *odf.Element) []float64 {
+// tabStops returns the tab stops ts lists, read once for every shape and
+// level that inherits them. No reader writes through them.
+func (r *reader) tabStops(ts *odf.Element) []css.TabStop {
 	if tabs, ok := r.tabs[ts]; ok {
 		return tabs
 	}
-	var tabs []float64
+	var tabs []css.TabStop
 	for _, t := range ts.All(odf.NSStyle, "tab-stop") {
-		if v, ok := odf.Length(t.A(odf.NSStyle, "position")); ok {
-			tabs = append(tabs, v)
+		if stop, ok := odf.TabStop(t, r.warn); ok {
+			tabs = append(tabs, stop)
 		}
 	}
 	if r.tabs == nil {
-		r.tabs = map[*odf.Element][]float64{}
+		r.tabs = map[*odf.Element][]css.TabStop{}
 	}
 	r.tabs[ts] = tabs
 	return tabs
@@ -424,7 +427,7 @@ func (r *reader) applyText(rs *runState, p odf.Props) {
 		rs.style.Strike = false
 	}
 	if c, ok := odf.ParseColor(p.Get("fo:color")); ok {
-		rs.style.Color, rs.auto = cssColor(c), false
+		rs.style.Color, rs.auto = c.CSS(), false
 	}
 	if p.Get("style:use-window-font-color") == "true" {
 		rs.auto = true
@@ -470,7 +473,7 @@ func (r *reader) applyText(rs *runState, p odf.Props) {
 		// transparent clears a highlight inherited.
 		rs.style.Highlight = css.Color{}
 		if c, ok := odf.ParseColor(v); ok {
-			rs.style.Highlight = cssColor(c)
+			rs.style.Highlight = c.CSS()
 		}
 	}
 }
@@ -643,7 +646,8 @@ func (r *reader) paragraph(p *odf.Element, tc *textCtx, lc listCtx) slides.Parag
 		return out
 	}
 	for _, t := range ps.tabs {
-		out.TabStops = append(out.TabStops, out.MarginLeft+t)
+		t.Pos += out.MarginLeft
+		out.TabStops = append(out.TabStops, t)
 	}
 	w := newRunWriter(r)
 	r.inline(p, tc, rs, "", w, 0)
@@ -996,8 +1000,13 @@ func (r *reader) inline(el *odf.Element, tc *textCtx, rs runState, href string, 
 			w.raw(slides.Run{Text: cmp.Or(editor, k.TextContent()), Style: st, Href: href})
 		case "ruby":
 			r.inline(k.Child(odf.NSText, "ruby-base"), tc, rs, href, w, depth+1)
+			if strings.TrimSpace(k.Child(odf.NSText, "ruby-text").TextContent()) != "" {
+				r.warn("ruby", warn.ContentUnsupported, warn.Omitted, "ruby text over its base is not drawn")
+			}
+		case "note":
+			r.warn("text-note", warn.ContentUnsupported, warn.Omitted, "footnotes and endnotes in a presentation's text are not printed")
 		case "soft-page-break", "bookmark", "bookmark-start", "bookmark-end", "reference-mark", "reference-mark-start",
-			"reference-mark-end", "change", "change-start", "change-end", "note", "ruby-text":
+			"reference-mark-end", "change", "change-start", "change-end", "ruby-text":
 		default:
 			r.inline(k, tc, rs, href, w, depth+1)
 		}

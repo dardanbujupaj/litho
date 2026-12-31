@@ -26,27 +26,54 @@ import (
 // pixels.
 func TestSVGSize(t *testing.T) {
 	t.Parallel()
-	view := svgRoot{viewW: 400, viewH: 200}
 	for _, tc := range []struct {
-		name string
-		s    svg.Size
-		root svgRoot
-		w, h float64
+		name, attrs string
+		w, h        float64
 	}{
-		{"both", svg.Size{Width: 72, Height: 36, HasWidth: true, HasHeight: true}, view, 72, 36},
-		{"width and ratio", svg.Size{Width: 90, HasWidth: true, Ratio: 2}, view, 90, 45},
-		{"view box", svg.Size{Ratio: 2}, view, 300, 150},
-		{"nothing", svg.Size{}, svgRoot{}, 225, 112.5},
+		{"both", `width="96" height="48" viewBox="0 0 400 200"`, 72, 36},
+		{"width and ratio", `width="120" viewBox="0 0 400 200"`, 90, 45},
+		{"view box", `viewBox="0,0 , 400 200"`, 300, 150},
+		{"negative view box", `viewBox="0 0 -1 20"`, 225, 112.5},
+		{"nothing", "", 225, 112.5},
 	} {
-		if w, h := svgSize(tc.s, tc.root); w != tc.w || h != tc.h {
+		doc, err := svg.Parse(t.Context(), []byte("<svg xmlns='http://www.w3.org/2000/svg' "+tc.attrs+"/>"), svg.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, h := svgSize(doc); w != tc.w || h != tc.h {
 			t.Errorf("%s: %v by %v, want %v by %v", tc.name, w, h, tc.w, tc.h)
 		}
 	}
-	if w, h := viewBoxSize("0,0 , 30 20"); w != 30 || h != 20 {
-		t.Errorf("view box: %v by %v", w, h)
+}
+
+// TestSVGTitle checks that a drawing's title and description are read
+// wherever they stand among the root's children, in the encoding of the
+// file: the title names the document, and one of them describes the figure.
+func TestSVGTitle(t *testing.T) {
+	t.Parallel()
+	const root = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">`
+	rects := strings.Repeat(`<rect width="9" height="9"/>`, 3000)
+	utf16 := func(s string) string {
+		out := []byte("\xff\xfe")
+		for _, c := range []byte(s) {
+			out = append(out, c, 0)
+		}
+		return string(out)
 	}
-	if w, h := viewBoxSize("0 0 -1 20"); w != 0 || h != 0 {
-		t.Errorf("negative view box: %v by %v", w, h)
+	for _, tc := range []struct{ name, src, title, alt string }{
+		{"after many elements", root + rects + "<title>A \n title</title></svg>", "A title", "A title"},
+		{"a description alone", root + rects + "<desc>What it shows</desc></svg>", "", "What it shows"},
+		{"of a child", root + "<g><title>Not it</title></g></svg>", "", ""},
+		{"in utf-16", utf16(`<?xml version="1.0" encoding="UTF-16"?>` + root + "<title>A title</title></svg>"), "A title", "A title"},
+	} {
+		doc, err := convert([]byte(tc.src), Options{})
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if doc.Metadata.Title != tc.title || doc.Structure.Kids[0].Alt != tc.alt {
+			t.Errorf("%s: title %q, figure %q, want %q and %q", tc.name, doc.Metadata.Title, doc.Structure.Kids[0].Alt, tc.title, tc.alt)
+		}
 	}
 }
 

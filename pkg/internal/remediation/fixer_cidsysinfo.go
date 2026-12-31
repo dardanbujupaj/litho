@@ -96,10 +96,10 @@ func fixCIDSystemInfo(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 		if !ok {
 			continue
 		}
-		if typ, _ := fontDict["Type"].(ast.PdfName); typ != "Font" {
+		if typ, _ := liveValue(ctx, alloc, doc, fontDict["Type"]).(ast.PdfName); typ != "Font" {
 			continue
 		}
-		if subtype, _ := fontDict["Subtype"].(ast.PdfName); subtype != "Type0" {
+		if subtype, _ := liveValue(ctx, alloc, doc, fontDict["Subtype"]).(ast.PdfName); subtype != "Type0" {
 			continue
 		}
 

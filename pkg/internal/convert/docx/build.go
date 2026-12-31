@@ -49,7 +49,7 @@ type story struct {
 	noteRef          bool
 	// noteTexts collects the text nodes of the note's number its
 	// footnoteRef runs draw, which a footnote numbered per page rewrites
-	// ([document.renumberNotes]).
+	// ([office.PageNotes.Renumber]).
 	noteTexts []*layout.Node
 }
 
@@ -62,6 +62,8 @@ type story struct {
 type fieldValues struct {
 	page, pages, sheet, sectionPages int
 	format                           string
+	// read is set once a field shows one of them.
+	read bool
 }
 
 // cond is what a table style's conditional formatting adds to the
@@ -130,8 +132,8 @@ type blockNode struct {
 }
 
 // blocks builds the block-level content of a container element (w:body,
-// w:tc, w:hdr, w:txbxContent, w:footnote...): paragraphs, tables and the
-// content controls and revisions wrapping them.
+// w:tc, w:hdr, w:txbxContent, w:footnote...): paragraphs, tables, equations
+// and the content controls and revisions wrapping them.
 func (d *document) blocks(s *story, c *cond, parent *ooxml.Element, depth int) []blockNode {
 	var out []blockNode
 	d.blocksInto(s, c, parent, depth, &out)
@@ -175,6 +177,11 @@ func (d *document) blocksInto(s *story, c *cond, parent *ooxml.Element, depth in
 		d.markCaptions(kids)
 	}
 	for i, e := range kids {
+		if e.Is(ooxml.NSM, "oMath") || e.Is(ooxml.NSM, "oMathPara") {
+			// The schema allows an equation where a paragraph stands
+			// (17.13.5.18, 22.1.2.78): it takes one of its own.
+			e = &ooxml.Element{Space: w, Local: "p", Children: []*ooxml.Element{e}}
+		}
 		if e.Space != w || d.ctx.Err() != nil {
 			continue
 		}
@@ -782,7 +789,8 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 		// counts it all the same, as Word leaves such items to start a
 		// list at the number it continues.
 		if rp.num != nil {
-			rp.num.next(rp.ilvl)
+			d.keepCounts(rp.num)
+			rp.num.advance(rp.ilvl)
 		}
 		return nil
 	}
@@ -830,6 +838,13 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 		}
 	}
 	numbered = max(numbered, 0)
+	var placed map[*layout.Node]bool
+	if len(fromPara) > 0 {
+		placed = make(map[*layout.Node]bool, len(fromPara))
+		for _, n := range fromPara {
+			placed[n] = true
+		}
+	}
 	for i, seg := range segs {
 		// opened marks the text of a paragraph a break opens.
 		opened := i > 0 && i == numbered
@@ -933,7 +948,7 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 		if d.framePlaced(pp.framePr) {
 			info.frame, info.textDir = pp.framePr, pp.textDir
 		}
-		info.fromPara = holding(seg.nodes, fromPara)
+		info.fromPara = holding(seg.nodes, placed)
 		info.breakLine = i == 0 && len(segs) > 1 && len(seg.nodes) == 0 && seg.id == "" && (rp.num == nil || i != numbered)
 		info.opening, info.opened = i < numbered, opened
 		if hardBreak && !opened {
@@ -1023,7 +1038,7 @@ func (d *document) measureFromTop(ns []*layout.Node, before float64) {
 }
 
 // holding returns the nodes of set found in the trees ns.
-func holding(ns, set []*layout.Node) []*layout.Node {
+func holding(ns []*layout.Node, set map[*layout.Node]bool) []*layout.Node {
 	if len(set) == 0 {
 		return nil
 	}
@@ -1032,7 +1047,7 @@ func holding(ns, set []*layout.Node) []*layout.Node {
 	for len(stack) > 0 && len(out) < len(set) {
 		n := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if slices.Contains(set, n) {
+		if set[n] {
 			out = append(out, n)
 			continue
 		}
@@ -1173,6 +1188,11 @@ func hasLine(nodes []*layout.Node) bool {
 	return false
 }
 
+// maxLineMultiple is the most single lines a proportional line spacing
+// (17.3.1.33 line, lineRule auto) counts, Word's own: 31,680 240ths of a
+// line ([MS-DOC], LSPD, dyaLine).
+const maxLineMultiple = 132
+
 // paraStyle returns the style of a paragraph block from its resolved
 // properties and the run properties of its mark, and the proportional line
 // spacing its runs scale (0 for none). In a right-to-left paragraph
@@ -1216,7 +1236,7 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 		default:
 			// 240ths of a line (17.18.48, ST_LineSpacingRule auto).
 			if m := *pp.line / 240; m > 0 && math.Abs(m-1) > 0.001 {
-				lineMult = min(m, 10)
+				lineMult = min(m, maxLineMultiple)
 				rule = css.LineRuleMultiple
 			}
 		}
@@ -1362,7 +1382,8 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 	// lays its tabs out the Office way.
 	// The default stops count from the margin too (17.15.1.25).
 	st.TabOrigin = -left
-	stops := make([]css.TabStop, 0, len(pp.tabs)+1)
+	hanging := pp.firstLine != nil && *pp.firstLine < 0
+	stops := make([]css.TabStop, 0, len(pp.tabs)+boolInt(hanging))
 	first := 0.0
 	if pp.firstLine != nil {
 		first = min(first, *pp.firstLine)
@@ -1375,7 +1396,7 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 		}
 		stops = append(stops, s)
 	}
-	if pp.firstLine != nil && *pp.firstLine < 0 {
+	if hanging {
 		stops = append(stops, css.TabStop{Indent: len(pp.tabs) > 0})
 	}
 	stops, err := d.tabStops.Sort(d.mem, stops)
@@ -1397,6 +1418,8 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 // the indent; it draws no picture bullet. Without a hanging indent an
 // empty label takes no room.
 //
+// pst is the style n takes, st the paragraph's: number writes pst.
+//
 // # Corpus evidence
 //
 //   - libreoffice/docx: ooxmlimport/tdf101626.docx, a U+00AD bullet, prints "-".
@@ -1407,9 +1430,16 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 //   - libreoffice/docx ooxmlexport/decimal-numbering-no-leveltext.docx:
 //     an empty lvlText of no indent prints its item's text at the
 //     paragraph's start.
-//
-// pst is the style n takes, st the paragraph's: number writes pst.
+//   - litho/docx numbering-suffix-alignment, numbering-headings and
+//     sections-page-numbers (compatibilityMode 15) and libreoffice/docx
+//     ooxmlexport/chtoutline (14): every space after a label prints in Arial
+//     or Arial Bold, 0.278 em wide, after labels of Calibri, Cambria Bold
+//     and PMingLiU.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/bookmark/bookmark.docx
+//     (no compatibilityMode): the space prints in the label's Times New
+//     Roman.
 func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *css.Style) {
+	d.keepCounts(rp.num)
 	label, ordinal := rp.num.next(rp.ilvl)
 	lv := rp.num.levelOf(rp.ilvl)
 	hang := 0.0
@@ -1423,6 +1453,10 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 	// bullet made of one: a label never breaks, so the hyphen is not
 	// optional there.
 	label = strings.ReplaceAll(label, "\u00ad", "-")
+	// The level's text is stated once and copied into every label.
+	if d.holdNodes(int64(len(label))); d.err != nil {
+		return
+	}
 	mr := rp.mark
 	mr.underline = nil
 	mr = mr.merge(lv.rpr)
@@ -1434,6 +1468,10 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 	// a label of a symbol face keeps the mark's faces.
 	var slots runSlots
 	symbolIn := ""
+	// heard is what a reader hears for a label of a symbol font's code, whose
+	// text nodes are drawn as one label: the marker carries it (ISO 19005-2,
+	// 6.2.11.7.3).
+	heard := ""
 	if fam := d.families(mr); len(fam) > 0 {
 		if d.symbolLabel(label, fam[0]) {
 			symbolIn = fam[0]
@@ -1509,6 +1547,7 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 		}
 		sym := &layout.Node{Kind: layout.Text, Style: &own, Text: label}
 		office.SymbolNode(sym, d.fonts, symbolfont.RuleWord, d.symbols)
+		heard = sym.ActualText
 		ms.FontFamilies = d.families(rp.mark)
 		ms.FaceAscent, _, _ = symbolfont.OfficeLine(symbolIn)
 		labelKids = func(shared *css.Style, text string) []*layout.Node {
@@ -1547,7 +1586,7 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 			}
 		}
 		shared := d.share(ms)
-		n.Marker = &layout.Node{Kind: layout.Element, Style: shared, Children: labelKids(shared, label)}
+		n.Marker = &layout.Node{Kind: layout.Element, Style: shared, Alt: heard, Children: labelKids(shared, label)}
 		return
 	}
 	suffix := "\t"
@@ -1559,25 +1598,13 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 	}
 	pst.ListStylePosition = css.Inside
 	shared := d.share(ms)
-	d.holdNodes(int64(len(label)))
 	kids := labelKids(shared, label+suffix)
 	if suffix == " " && d.settings.compat >= 14 {
 		// Word 2010 and later set the space after a label in Arial, in
 		// the label's size, weight and slant, whatever its typeface.
-		//
-		// # Corpus evidence
-		//
-		//   - litho/docx numbering-suffix-alignment, numbering-headings and
-		//     sections-page-numbers (compatibilityMode 15) and
-		//     libreoffice/docx ooxmlexport/chtoutline (14): every space
-		//     after a label prints in Arial or Arial Bold, 0.278 em wide,
-		//     after labels of Calibri, Cambria Bold and PMingLiU.
-		//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/bookmark/bookmark.docx
-		//     (no compatibilityMode): the space prints in the label's Times
-		//     New Roman.
 		kids = append(labelKids(shared, label), &layout.Node{Kind: layout.Text, Style: d.slotStyle(shared, "Arial"), Text: suffix})
 	}
-	n.Marker = &layout.Node{Kind: layout.Element, Style: shared, Children: kids}
+	n.Marker = &layout.Node{Kind: layout.Element, Style: shared, Alt: heard, Children: kids}
 }
 
 // symbolLabel reports whether label, a list's bullet in the face family, is
@@ -1769,7 +1796,11 @@ func (d *document) textWidth(s string, st *css.Style) float64 {
 		ts.Settings = &text.FontSettings{Emoji: text.EmojiText}
 	}
 	p, _, err := d.fonts.Unrecorded().Shape(d.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{})
-	if err != nil || p.Len() == 0 {
+	if err != nil {
+		d.stop(err)
+		return 0
+	}
+	if p.Len() == 0 {
 		return 0
 	}
 	return p.Line(0, p.Len(), false).Width
@@ -1795,8 +1826,8 @@ type inlineSink struct {
 	// para is the style of the paragraph the nodes are collected for,
 	// which a comment range's element takes ([inlineSink.addComment]).
 	para *css.Style
-	// hold charges the element of a comment range, nil charges nothing: a
-	// range makes one in every paragraph it covers.
+	// hold charges an element [inlineSink.wrap] adds, nil charges nothing: a
+	// comment range makes one in every paragraph it covers.
 	hold func(cost int64)
 	// mem is charged the text a linked box is described by
 	// ([office.LinkedBox]).
@@ -1895,6 +1926,18 @@ func (k *inlineSink) anchor(id string) bool {
 		return true
 	}
 	return false
+}
+
+// openFieldLink starts collecting the hyperlink a field makes. A field that
+// never ends holds the ones after it, so links may nest deeper than the
+// elements of the source do: they count as its elements
+// ([models.Limits.MaxConvertDepth]).
+func (d *document) openFieldLink(k *inlineSink, href string) {
+	if limit := d.mem.Limits().MaxConvertDepth; len(k.links) >= limit {
+		d.stop(limits.TooDeep(limit))
+		return
+	}
+	k.openLink(href)
 }
 
 // openLink starts collecting a hyperlink.
@@ -2066,8 +2109,8 @@ func (k *inlineSink) addComment(f *linkFrame) {
 	flush()
 }
 
-// finish closes the open hyperlinks and returns the segments, at least
-// one.
+// finish closes the open hyperlinks and comment ranges and returns the
+// segments, at least one.
 func (k *inlineSink) finish() []*segment {
 	if call := k.markCall; call != nil {
 		k.markCall = nil
@@ -2087,6 +2130,7 @@ func (d *document) inlines(s *story, rp resolvedPara, ps *css.Style, lineMult fl
 		return
 	}
 	kids := parent.Kids()
+	var group combineGroup
 	for i := 0; i < len(kids); i++ {
 		if d.err != nil || d.stop(d.ctx.Err()) {
 			return
@@ -2096,13 +2140,15 @@ func (d *document) inlines(s *story, rp resolvedPara, ps *css.Style, lineMult fl
 		case e.Is(w, "r"):
 			was := sink.changed
 			sink.changed = was || d.revisions.changed(e)
-			n := combinedRuns(kids[i:])
-			d.combineWith, d.combined = kids[i+1:i+n], false
+			if i >= group.end {
+				group = combineGroupOf(kids, i)
+			}
+			d.combineWith, d.combineApart, d.combined = kids[i+1:group.end], !group.combines(i), false
 			d.run(s, rp, ps, lineMult, e, sink, depth)
 			if d.combined {
-				i += n - 1
+				i = group.end - 1
 			}
-			d.combineWith, d.combined = nil, false
+			d.combineWith, d.combineApart, d.combined = nil, false, false
 			sink.changed = was
 		case e.Is(w, "hyperlink"):
 			href := d.hyperlink(s, e)
@@ -2163,6 +2209,12 @@ func (d *document) hyperlink(s *story, e *ooxml.Element) string {
 
 // run builds a w:r (17.3.2.25): its text, tabs, breaks, symbols, fields,
 // note references and drawings, in the run's style.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 247/247738.rtf: the first paragraph of the document, a
+//     frame that opens with a page break, prints on the first page, and so
+//     does a drop cap after a page break below the picture before it.
 func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float64, r *ooxml.Element, sink *inlineSink, depth int) {
 	d.runSeq++
 	d.holdNodes(runNodeCost)
@@ -2250,14 +2302,22 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 	flush := func() {
 		flushAs(func(tn *layout.Node) { office.SymbolNode(tn, d.fonts, symbolfont.RuleWord, d.symbols) })
 	}
-	emit := func() {
+	// place adds what the run shows so far to the line; emit goes on with a
+	// box of its own for the rest.
+	place := func() bool {
 		flush()
-		if len(el.Children) > 0 {
-			if charStyle != "" {
-				d.recordRunRef(s, el, charStyle, sink)
-			}
-			sink.markRun(el, props, ps)
-			sink.add(el)
+		if len(el.Children) == 0 {
+			return false
+		}
+		if charStyle != "" {
+			d.recordRunRef(s, el, charStyle, sink)
+		}
+		sink.markRun(el, props, ps)
+		sink.add(el)
+		return true
+	}
+	emit := func() {
+		if place() {
 			el = &layout.Node{Kind: layout.Element, Style: st}
 		}
 	}
@@ -2332,11 +2392,7 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 			case "page", "column":
 				if d.framePlaced(rp.pp.framePr) || dropCap(rp.pp.framePr) {
 					// Word moves nothing at a break inside a text frame of
-					// the body or a drop cap (govdocs/rtf 247/247738.rtf:
-					// the first paragraph of the document, a frame that
-					// opens with a page break, prints on the first page,
-					// and so does a drop cap after a page break below the
-					// picture before it).
+					// the body or a drop cap.
 					continue
 				}
 				if d.inFloating > 0 && attrOr(c, "type") == "page" {
@@ -2466,7 +2522,7 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 		flush()
 		st = spread
 	}
-	emit()
+	place()
 }
 
 // runPropsOf returns the properties of the run r in a paragraph of the
@@ -2518,6 +2574,59 @@ func combinedRuns(kids []*ooxml.Element) int {
 		n++
 	}
 	return n
+}
+
+// combineGroup is the runs of a parent [combinedRuns] counts together, up to
+// end. The group read from one of them on is set as two lines in one from the
+// run first to the run last, and as plain runs from any other.
+type combineGroup struct {
+	end, first, last int
+}
+
+// combineGroupOf returns the group the run kids[i] opens, a group of one run
+// left to [document.twoLines] to read. Its runs are read once, however many of
+// them open no two lines in one.
+func combineGroupOf(kids []*ooxml.Element, i int) combineGroup {
+	g := combineGroup{end: i + combinedRuns(kids[i:]), first: i, last: i}
+	if g.end == i+1 {
+		return g
+	}
+	// Two lines in one take two characters or more, and nothing but text.
+	g.last = i - 1
+	chars := 0
+	for k := g.end - 1; k >= i; k-- {
+		text, ok := combinedText(kids[k])
+		if !ok {
+			g.first = k + 1
+			break
+		}
+		if chars < 2 {
+			if chars += len(text); chars >= 2 {
+				g.last = k
+			}
+		}
+	}
+	return g
+}
+
+// combines reports whether the group read from its run i on is set as two
+// lines in one.
+func (g combineGroup) combines(i int) bool { return i >= g.first && i <= g.last }
+
+// combinedText returns the characters of the run r, which two lines in one
+// hold alone; ok is false for a run of anything else.
+func combinedText(r *ooxml.Element) (runes []rune, ok bool) {
+	var text strings.Builder
+	for _, c := range r.Kids() {
+		switch {
+		case c.Is(w, "rPr"):
+		case c.Is(w, "t"):
+			text.WriteString(wordText(c))
+		default:
+			return nil, false
+		}
+	}
+	return []rune(strings.ToValidUTF8(text.String(), "\uFFFD")), true
 }
 
 // combineID returns the w:id of the run e's own eastAsianLayout when it
@@ -2598,7 +2707,8 @@ var twoLinesBrackets = map[string][2]string{
 // the run's style. The runs after it that share its layout
 // ([document.combineWith]) join it, each piece in its own style; it
 // reports taking them in [document.combined]. It reports false, building
-// nothing, for a run of anything but text or of a single character.
+// nothing, for a run of anything but text or of a single character, and for
+// one its group leaves plain ([document.combineApart]).
 func (d *document) twoLines(s *story, rp resolvedPara, r *ooxml.Element, props runProps, ps *css.Style, lineMult float64, st *css.Style, lang string, sink *inlineSink) bool {
 	// Each run of the layout gives its text, at half its own size in its
 	// own style.
@@ -2606,19 +2716,16 @@ func (d *document) twoLines(s *story, rp resolvedPara, r *ooxml.Element, props r
 		runes []rune
 		style *css.Style
 	}
+	if d.combineApart {
+		return false
+	}
 	var pieces []piece
 	total := 0
 	var hs css.Style
 	for k, run := range append([]*ooxml.Element{r}, d.combineWith...) {
-		var text strings.Builder
-		for _, c := range run.Kids() {
-			switch {
-			case c.Is(w, "rPr"):
-			case c.Is(w, "t"):
-				text.WriteString(wordText(c))
-			default:
-				return false
-			}
+		runes, ok := combinedText(run)
+		if !ok {
+			return false
 		}
 		half := props
 		if k > 0 {
@@ -2632,7 +2739,6 @@ func (d *document) twoLines(s *story, rp resolvedPara, r *ooxml.Element, props r
 		if k == 0 {
 			hs = own
 		}
-		runes := []rune(strings.ToValidUTF8(text.String(), "�"))
 		pieces = append(pieces, piece{runes: runes, style: d.share(&own)})
 		total += len(runes)
 	}
@@ -2799,7 +2905,7 @@ func (d *document) ruby(s *story, rp resolvedPara, ps *css.Style, lineMult float
 	pr := c.Child(w, "rubyPr")
 	outer := d.rubySize
 	if v, ok := ooxml.Measure(attrOr(pr.Child(w, "hps"), "val"), 0.5); ok && v > 0 {
-		d.rubySize = new(min(v, maxFontSize))
+		d.rubySize = new(v)
 	}
 	annot := collect(c.Child(w, "rt"))
 	d.rubySize = outer

@@ -44,7 +44,14 @@ type SampleColor struct {
 	// lab reads a sample in CIELAB, before sRGB clips it, for a space an
 	// ICC transform converts; nil for every other space.
 	lab func(samples []byte) (l, a, b float64)
+	// held is what [SampleColor.Size] returns besides the ranges.
+	held int64
 }
+
+// Size returns about how many bytes the converter holds for a cache that bounds
+// what it keeps: its tint transform or its colour table. An ICC transform is the
+// document's, which counts it.
+func (sc *SampleColor) Size() int64 { return int64(len(sc.ranges))*8 + sc.held }
 
 // NewSampleColor returns the converter of the colour space csObj, a family
 // name or a colour space array, painted with the resource dictionary
@@ -66,6 +73,7 @@ func NewSampleColor(ctx context.Context, doc *document.Document, csObj ast.PdfOb
 			ranges:  []float64{0, 255},
 			index:   true,
 			top:     float64(min(pal.entries, maxPaletteEntries) - 1),
+			held:    int64(len(pal.lookup)),
 			convert: func(s []byte) (color.RGBA, error) { return pal.rgb(s[0]), nil },
 		}, nil
 	}
@@ -86,7 +94,7 @@ func NewSampleColor(ctx context.Context, doc *document.Document, csObj ast.PdfOb
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s space: %w", ErrUnsupportedColorSpace, family, err)
 		}
-		sc.convert = tc.rgb
+		sc.convert, sc.held = tc.rgb, tc.tint.Size()
 		return sc, nil
 	}
 
@@ -190,6 +198,16 @@ func iccRanges(ctx context.Context, doc *document.Document, csObj ast.PdfObject,
 
 // Components returns the number of components a colour in the space has.
 func (sc *SampleColor) Components() int { return len(sc.ranges) / 2 }
+
+// PaintsNothing reports whether csObj, the /ColorSpace of an image, is a space
+// [SampleColor.PaintsNothing] reports, resources and page being those
+// [NewSampleColor] takes. It reads the names of the colorants alone, not the tint
+// transform, whose table can be as large as a stream.
+func PaintsNothing(ctx context.Context, doc *document.Document, csObj ast.PdfObject, resources, page ast.PdfDict) bool {
+	cc := colorContext{resources: resources, page: page}
+	arr, family, colorants, ok := tintedColorSpace(ctx, doc, cc.effectiveSpaces(ctx, doc, ast.PdfDict{"ColorSpace": csObj}))
+	return ok && colorants <= maxSampleColorants && paintsNothing(ctx, doc, arr, family)
+}
 
 // PaintsNothing reports a Separation or DeviceN space over the colorant None
 // only, which never marks the page (ISO 32000-1, 8.6.6.4 and 8.6.6.5).

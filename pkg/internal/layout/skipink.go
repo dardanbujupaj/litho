@@ -53,7 +53,12 @@ func (p *painter) inkGaps(runs []*lineItem, l *lineBox, dx, dy, top, bottom floa
 			if mode == css.SkipInkAuto && ideographic(t.GlyphText(i)) {
 				continue
 			}
-			ops = appendGlyph(ops[:0], f, g.GID, x0+float64(g.X*hs), y0+t.GlyphY(i), k, hs, t.Skew)
+			y := y0 + t.GlyphY(i)
+			if o := f.outline(g.GID); y-float64(o.yMin*k) <= top || y-float64(o.yMax*k) >= bottom {
+				// Most letters end above the line under them.
+				continue
+			}
+			ops = appendGlyph(ops[:0], f, g.GID, x0+float64(g.X*hs), y, k, hs, t.Skew)
 			if lo, hi, ok := crossing(ops, top, bottom); ok {
 				gaps = append(gaps, [2]float64{lo - widen, hi + widen})
 			}

@@ -13,113 +13,67 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/filter"
 )
 
-// maxAttachmentTreeDepth caps EmbeddedFiles name-tree recursion in
-// [CollectEmbeddedFileEntries]. Anti-DoS guard, not spec-mandated: real
-// trees nest two or three levels; 64 mirrors maxNameTreeDepth in
-// internal/core/document.
-const maxAttachmentTreeDepth = 64
-
 // EFEntry is one key-value pair of the EmbeddedFiles name tree.
 type EFEntry struct {
 	Name string
 	Ref  ast.PdfObject
 }
 
-// CollectEmbeddedFileEntries flattens the EmbeddedFiles name tree rooted
-// at nodeObj into key-value pairs, following /Kids intermediate nodes.
-// Pending allocator versions take precedence so repeated mutations see
-// each other's edits.
-// It reports whether the walk stopped at [maxAttachmentTreeDepth] with part of
-// the tree unread. A caller that REBUILDS the tree from out must refuse on a
-// truncated read, because the entries it never reached would be dropped. A
-// caller that only SEARCHES out may ignore it: a missed entry is a search that
-// finds nothing, not a tree that loses something.
-func CollectEmbeddedFileEntries(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, nodeObj ast.PdfObject, depth int, out *[]EFEntry) (truncated bool) {
-	collectEmbeddedFileEntriesAt(ctx, alloc, doc, nodeObj, depth, make(map[int]bool), out, &truncated)
-	return truncated
-}
-
-// collectEmbeddedFileEntriesAt is [CollectEmbeddedFileEntries] carrying the set
-// of nodes already walked.
+// CollectEmbeddedFileEntries flattens the EmbeddedFiles name tree rooted at
+// nodeObj into key-value pairs, following /Kids intermediate nodes. Objects are
+// read from alloc first, so repeated mutations see each other's edits, and from
+// doc alone when alloc is nil. It reports whether ctx ended the walk with part
+// of the tree unread. A caller that REBUILDS the tree from out must refuse on a
+// truncated read, because the entries it never reached would be dropped.
 //
-// seen visits each node once, as [document.LookupNameTree] does for the same
-// structure: a name tree is a strict tree (ISO 32000-1, 7.9.6), so a /Kids entry
-// reached twice is malformed. [maxAttachmentTreeDepth] does not contain that on
-// its own, because this walk fans out: a node whose /Kids names the same child
-// twice costs 2^depth, which at 64 is a denial of service rather than a slow
-// walk.
-//
-// The guard also keeps the answer right, which is why it is not merely a
-// limit. What this collects is written back as a rebuilt tree, so walking one
-// leaf twice appends it twice, and [uniqueEFName] then renames the second copy
-// to "name (2)": a file would gain an attachment it never carried.
+// Each node is visited once ([document.VisitedBefore]), which keeps the answer
+// right and is not merely a limit. What this collects is written back as a
+// rebuilt tree, so walking one leaf twice appends it twice, and [uniqueEFName]
+// then renames the second copy to "name (2)": a file would gain an attachment
+// it never carried.
 //
 // # Corpus evidence
 //
 //   - pdfjs issue18444.pdf: a name-tree key is an indirect reference, and
 //     before keys were resolved the file lost quitecommands.xml the moment
 //     anything else was attached.
-func collectEmbeddedFileEntriesAt(
-	ctx context.Context,
-	alloc *writer.ObjAllocator,
-	doc *document.Document,
-	nodeObj ast.PdfObject,
-	depth int,
-	seen map[int]bool,
-	out *[]EFEntry,
-	truncated *bool,
-) {
-	// Everything below this point goes uncollected, and every caller that
-	// rebuilds the tree from out would write it back without those entries.
-	if depth > maxAttachmentTreeDepth {
-		*truncated = true
-		return
-	}
-	var node ast.PdfDict
-	if ref, ok := nodeObj.(ast.PdfIndirectRef); ok {
-		if seen[ref.ObjectNum] {
-			return
+func CollectEmbeddedFileEntries(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, nodeObj ast.PdfObject, out *[]EFEntry) (truncated bool) {
+	seen := make(map[int]bool)
+	err := document.Descend(ctx, ast.PdfArray{nodeObj}, struct{}{}, func(obj ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		if document.VisitedBefore(obj, seen) {
+			return nil, down, nil
 		}
-		seen[ref.ObjectNum] = true
-		node = ResolveFromAllocOrDoc(ctx, alloc, doc, ref)
-	}
-	if node == nil {
-		node, _ = document.ResolveDict(ctx, doc, nodeObj) // Best-effort: nil node ends the branch.
-	}
-	if node == nil {
-		return
-	}
-	if kidsObj, ok := node["Kids"]; ok {
-		if document.VisitedBefore(kidsObj, seen) {
-			return
+		node, _ := resolveDictAllocFirst(ctx, alloc, doc, obj) // Best-effort: nil node ends the branch.
+		if node == nil {
+			return nil, down, nil
 		}
-		if kids := liveArray(ctx, alloc, doc, kidsObj); kids != nil {
-			for _, kid := range kids {
-				collectEmbeddedFileEntriesAt(ctx, alloc, doc, kid, depth+1, seen, out, truncated)
+		if kidsObj, ok := node["Kids"]; ok {
+			if document.VisitedBefore(kidsObj, seen) {
+				return nil, down, nil
 			}
-			return
+			if kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj); err == nil && kids != nil {
+				return kids, down, nil
+			}
 		}
-	}
-	namesObj, ok := node["Names"]
-	if !ok {
-		return
-	}
-	arr := liveArray(ctx, alloc, doc, namesObj)
-	for i := 0; i+1 < len(arr); i += 2 {
-		// A name-tree key may be an indirect reference like any other object.
-		// Asserting the type directly skipped those entries, and since the
-		// collected set is what gets rewritten, attaching a new file DELETED
-		// every attachment whose key was indirect.
-		s, err := document.ResolveString(ctx, doc, arr[i])
-		if err != nil {
-			doc.Logger.Debug("resolving embedded file name", slog.Any("err", err))
-			continue
+		arr, _ := resolveArrayAllocFirst(ctx, alloc, doc, node["Names"]) // Best-effort: no array holds no entry.
+		for i := 0; i+1 < len(arr); i += 2 {
+			// A name-tree key may be an indirect reference like any other object.
+			// Asserting the type directly skipped those entries, and since the
+			// collected set is what gets rewritten, attaching a new file DELETED
+			// every attachment whose key was indirect.
+			s, err := document.ResolveString(ctx, doc, arr[i])
+			if err != nil {
+				doc.Logger.Debug("resolving embedded file name", slog.Any("err", err))
+				continue
+			}
+			// Decode: a key written by another producer may be UTF-16BE, and
+			// carrying its raw bytes through made the name unusable for matching
+			// and put mojibake in front of the caller.
+			*out = append(*out, EFEntry{Name: document.DecodePdfString(s), Ref: arr[i+1]})
 		}
-		// Decode: a key written by another producer may be UTF-16BE, and
-		// carrying its raw bytes through made the name unusable for matching
-		// and put mojibake in front of the caller.
-		*out = append(*out, EFEntry{Name: document.DecodePdfString(s), Ref: arr[i+1]})
-	}
+		return nil, down, ctx.Err()
+	})
+	return err != nil
 }
 
 // EmbeddedFilesArray emits the flattened entries as a single-level
@@ -276,10 +230,10 @@ func AddAttachmentWithOptions(ctx context.Context, alloc *writer.ObjAllocator, d
 	var entries []EFEntry
 	if efObj, ok := namesDict["EmbeddedFiles"]; ok {
 		// The tree below is rebuilt from entries, so a truncated read would
-		// write back a tree missing everything past the bound: adding one
+		// write back a tree missing what it did not reach: adding one
 		// attachment would destroy the others.
-		if CollectEmbeddedFileEntries(ctx, alloc, doc, efObj, 0, &entries) {
-			return fmt.Errorf("reading the existing attachments: %w", ErrAttachmentTreeIncomplete)
+		if CollectEmbeddedFileEntries(ctx, alloc, doc, efObj, &entries) {
+			return fmt.Errorf("reading the existing attachments: %w", ctx.Err())
 		}
 	}
 	var replacedRef ast.PdfObject
@@ -564,10 +518,10 @@ func removeAttachmentFromNameTree(ctx context.Context, alloc *writer.ObjAllocato
 	// loses the now-dangling associated-file pointers too.
 	var entries []EFEntry
 	// A truncated read has two failure modes here, both silent: the rebuilt
-	// tree loses every entry past the bound, and a target sitting past it
+	// tree loses every entry it did not reach, and a target among those
 	// matches nothing so the removal reports success having removed nothing.
-	if CollectEmbeddedFileEntries(ctx, alloc, doc, efObj, 0, &entries) {
-		return fmt.Errorf("reading the attachments: %w", ErrAttachmentTreeIncomplete)
+	if CollectEmbeddedFileEntries(ctx, alloc, doc, efObj, &entries) {
+		return fmt.Errorf("reading the attachments: %w", ctx.Err())
 	}
 	var kept []EFEntry
 	removedRefs := make(map[ast.PdfIndirectRef]bool)

@@ -7,13 +7,18 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
 // ExtractMeasurements scans a page for 2D rectilinear measurement scales.
 // It checks the /VP (Viewport) array and Line/PolyLine annotations for
-// /Measure dictionaries with /Subtype /RL.
-func ExtractMeasurements(ctx context.Context, doc *document.Document, page *document.Page) ([]models.Measurement, error) {
+// /Measure dictionaries with /Subtype /RL. It skips what the file damages, and
+// fails on what a limit refuses ([limits.Whole]).
+func ExtractMeasurements(ctx context.Context, doc *document.Document, page *document.Page) (_ []models.Measurement, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	var results []models.Measurement
 
 	// Check page-level /VP (Viewport) array.

@@ -2,6 +2,7 @@ package remediation
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"errors"
 	"fmt"
@@ -17,17 +18,24 @@ import (
 // fixer refuses a page whose /Contents parts sum past
 // [limits.MaxPageContentBytes] with [limits.ErrPageContentTooLarge]:
 // two 20 KiB parts pass a quarter of a 64 KiB stream budget, and read whole
-// under the default one.
+// under the default one. A part past the whole budget, 16 KiB, is not skipped as
+// one the file damages.
 func TestResolveContentBytes_RefusesPastTheBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
 	part := bytes.Repeat([]byte(" "), 20<<10)
+	var packed bytes.Buffer
+	zw := zlib.NewWriter(&packed)
+	_, _ = zw.Write(part)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	objs := []string{
 		"<< /Type /Catalog /Pages 2 0 R >>",
 		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
 		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] >>",
-		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(part), part),
+		fmt.Sprintf("<< /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream", packed.Len(), packed.Bytes()),
 		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(part), part),
 	}
 	var b bytes.Buffer
@@ -46,12 +54,13 @@ func TestResolveContentBytes_RefusesPastTheBound(t *testing.T) {
 	data := b.Bytes()
 
 	for _, tc := range []struct {
-		name    string
-		l       models.Limits
-		refused bool
+		name string
+		l    models.Limits
+		want error
 	}{
-		{"default", models.Limits{}, false},
-		{"64 KiB", models.Limits{MaxStreamBytes: 64 << 10}, true},
+		{"default", models.Limits{}, nil},
+		{"64 KiB", models.Limits{MaxStreamBytes: 64 << 10}, limits.ErrPageContentTooLarge},
+		{"16 KiB", models.Limits{MaxStreamBytes: 16 << 10}, limits.ErrStreamTooLarge},
 	} {
 		doc, err := document.NewDocument(ctx, bytes.NewReader(data), int64(len(data)), nil, document.WithLimits(tc.l))
 		if err != nil {
@@ -62,8 +71,8 @@ func TestResolveContentBytes_RefusesPastTheBound(t *testing.T) {
 			t.Fatalf("%s: resolving the page: %v", tc.name, err)
 		}
 		content, err := resolveContentBytes(ctx, nil, doc, page["Contents"])
-		if tc.refused != errors.Is(err, limits.ErrPageContentTooLarge) || (!tc.refused && (err != nil || len(content) < 2*len(part))) {
-			t.Errorf("%s: resolveContentBytes = %d bytes, %v; want the page refused %v", tc.name, len(content), err, tc.refused)
+		if !errors.Is(err, tc.want) || (tc.want == nil && len(content) < 2*len(part)) {
+			t.Errorf("%s: resolveContentBytes = %d bytes, %v; want %v", tc.name, len(content), err, tc.want)
 		}
 	}
 }

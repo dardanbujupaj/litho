@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"math"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -254,6 +256,53 @@ func TestCoalesceElements_MergesSameRun(t *testing.T) {
 	}
 	if got[0].Width != 25 {
 		t.Errorf("width: got %v, want 25", got[0].Width)
+	}
+}
+
+// TestCoalesceElements_InPlace pins that runs of several lengths keep the text
+// and extent of their glyphs when they take the place of the glyphs, and that
+// they do: a page's glyphs are not held twice.
+func TestCoalesceElements_InPlace(t *testing.T) {
+	t.Parallel()
+	words := []string{"a", "bcd", "e", "f", "ghij", " ", "kl"}
+	var in []models.TextElement
+	for line, w := range words {
+		for i, r := range w {
+			in = append(in, models.TextElement{Text: string(r), X: float64(5 * i), Y: float64(-20 * line), Width: 5, FontSize: 12, SpaceWidth: 4})
+		}
+	}
+	got := CoalesceElements(t.Context(), in)
+	want := slices.DeleteFunc(slices.Clone(words), func(w string) bool { return w == " " })
+	if len(got) != len(want) {
+		t.Fatalf("got %d runs, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		if got[i].Text != w || got[i].Width != float64(5*len(w)) {
+			t.Errorf("run %d: %q of width %v, want %q of %d", i, got[i].Text, got[i].Width, w, 5*len(w))
+		}
+	}
+	if &got[0] != &in[0] {
+		t.Error("the runs are written in an array of their own")
+	}
+}
+
+// TestCoalesceElements_LongRun pins that a run of many glyphs keeps the text of
+// each, at a cost that follows their number.
+func TestCoalesceElements_LongRun(t *testing.T) {
+	const glyphs = 20000
+	in := make([]models.TextElement, glyphs)
+	for i := range in {
+		in[i] = models.TextElement{Text: string(rune('a' + i%3)), X: 6 * float64(i), Width: 6, FontSize: 12, SpaceWidth: 4}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := CoalesceElements(t.Context(), in)
+	runtime.ReadMemStats(&after)
+	if len(got) != 1 || len(got[0].Text) != glyphs || got[0].Text[:6] != "abcabc" {
+		t.Errorf("got %d runs, want one of %d glyphs", len(got), glyphs)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > glyphs*1024 {
+		t.Errorf("%d glyphs took %d bytes", glyphs, took)
 	}
 }
 

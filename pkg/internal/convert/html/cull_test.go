@@ -38,7 +38,7 @@ func TestCullPage_DropsWhatClipsHide(t *testing.T) {
 		return t
 	}
 	clipTo := func(x, y, w, h float64, kids ...typeset.Fragment) *typeset.Group {
-		return &typeset.Group{Clip: &typeset.Path{Ops: rectPath(typeset.Rect{X: x, Y: y, Width: w, Height: h})}, Opacity: 1, Content: kids}
+		return &typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x, Y: y, Width: w, Height: h})}, Opacity: 1, Content: kids}
 	}
 	tests := []struct {
 		name    string
@@ -53,7 +53,7 @@ func TestCullPage_DropsWhatClipsHide(t *testing.T) {
 		{"past the clip", []typeset.Fragment{clipTo(0, 0, 50, 50, run(10, 20), run(10, 150))}, 1, true},
 		{"clip wholly hidden", []typeset.Fragment{clipTo(0, 0, 50, 50, clipTo(100, 100, 10, 10, run(105, 105)))}, 0, true},
 		{"transformed clip", []typeset.Fragment{&typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, F: 150}, Opacity: 1, Content: []typeset.Fragment{clipTo(0, 0, 50, 20, run(10, 15), run(10, 100))}}}, 1, true},
-		{"stroke reaching in", []typeset.Fragment{clipTo(0, 0, 50, 50, &typeset.Path{Ops: rectPath(typeset.Rect{X: 52, Y: 10, Width: 10, Height: 10}), Stroke: &typeset.Stroke{Color: typeset.Black, Width: 6}})}, 1, false},
+		{"stroke reaching in", []typeset.Fragment{clipTo(0, 0, 50, 50, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 52, Y: 10, Width: 10, Height: 10}), Stroke: &typeset.Stroke{Color: typeset.Black, Width: 6}})}, 1, false},
 		{"empty group kept", []typeset.Fragment{clipTo(0, 0, 50, 50)}, 0, false},
 	}
 	for _, tt := range tests {

@@ -17,6 +17,14 @@ func PositiveFinite(v float64) bool { return v > 0 && !math.IsInf(v, 1) }
 // NonNegative reports whether v is zero or greater. It is false for NaN.
 func NonNegative(v float64) bool { return v >= 0 }
 
+// Unit returns v held to [0, 1], 0 for NaN.
+func Unit(v float64) float64 {
+	if !(v > 0) {
+		return 0
+	}
+	return min(v, 1)
+}
+
 // ClampInt returns v truncated toward zero as an int held to [lo, hi]: lo
 // for a v below lo, the negative infinity and NaN among them, hi for one
 // past hi, the positive infinity among them. It bounds the float before it

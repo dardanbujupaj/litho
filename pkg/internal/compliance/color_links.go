@@ -3,6 +3,7 @@ package compliance
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -16,8 +17,14 @@ import (
 // guard, not spec-mandated: ISO 32000-1, 8.6.6 nests at most an /Indexed base
 // over a DeviceN whose /Colorants hold Separations over an alternate, four
 // levels, so eight leaves every conformant space whole while a crafted chain
-// of direct arrays stops.
+// of direct arrays stops. A space past the bound is noted unchecked.
 const maxColorSpaceNesting = 8
+
+// noteColorSpaceNesting records that the color spaces held past
+// [maxColorSpaceNesting] were not checked.
+func noteColorSpaceNesting(ctx context.Context) {
+	noteUnchecked(ctx, fmt.Sprintf("color spaces nested more than %d levels deep not checked", maxColorSpaceNesting))
+}
 
 // maxColorSpaceNameLinks bounds how many /ColorSpace entry names one link's
 // walk of a colour space follows (see [colorLinkWalk.judgeFamilyName]). Two
@@ -549,16 +556,16 @@ func (w *colorLinkWalk) walkAppearance(ctx context.Context, obj ast.PdfObject, p
 		w.doc.Logger.Debug("compliance.color: cannot resolve appearance stream", "object", ref.ObjectNum, "error", err)
 		return
 	}
-	w.walkForm(ctx, stream, page, initialState, 0)
+	w.walkForm(ctx, ref, stream, page, initialState, 0)
 }
 
-// walkForm walks the content of a form XObject or an appearance stream parent
-// reaches, from the state entry gives it, then judges its transparency group
+// walkForm walks the content of stream, a form XObject or an appearance obj
+// holds and parent reaches, from the state entry gives it, then judges its transparency group
 // in the space parent blends in. Under PDF/A-4 an isolated group's blending
 // space covers the stream's own device families (see
 // [formGroupICCColorSpace]). depth is the level of parent below its root
 // content stream.
-func (w *colorLinkWalk) walkForm(ctx context.Context, stream ast.PdfStream, parent *linkStream, entry func(*linkStream) csPaintState, depth int) {
+func (w *colorLinkWalk) walkForm(ctx context.Context, obj ast.PdfObject, stream ast.PdfStream, parent *linkStream, entry func(*linkStream) csPaintState, depth int) {
 	res, err := document.ResolveDict(ctx, w.doc, stream.Dict["Resources"])
 	if err != nil {
 		w.doc.Logger.Debug("compliance.color: cannot resolve form resources", "error", err)
@@ -568,7 +575,7 @@ func (w *colorLinkWalk) walkForm(ctx context.Context, stream ast.PdfStream, pare
 	if w.part == 4 {
 		s.blendCover = formGroupICCColorSpace(ctx, w.doc, stream)
 	}
-	if ops, ok := w.parse(ctx, stream); ok {
+	if ops, ok := w.parse(ctx, obj, stream); ok {
 		w.walkStream(ctx, ops, s, entry(s), depth+1)
 	}
 	site := *s
@@ -604,19 +611,18 @@ func (w *colorLinkWalk) judgeGroup(ctx context.Context, dict ast.PdfDict, s *lin
 	w.judgeSpace(ctx, csObj, s, s.defaults, false, 0)
 }
 
-// parse decodes and parses stream, logging why it cannot. A stream veraPDF
+// parse decodes and parses stream, which obj holds, logging why it cannot. A stream veraPDF
 // reads no operator from reads as none ([decodeContentStream]).
-func (w *colorLinkWalk) parse(ctx context.Context, stream ast.PdfStream) ([]content.Operation, bool) {
-	data, reads := decodeContentStream(ctx, w.doc, stream)
+func (w *colorLinkWalk) parse(ctx context.Context, obj ast.PdfObject, stream ast.PdfStream) ([]content.Operation, bool) {
+	reading, reads, err := readContentStream(ctx, w.doc, obj, stream)
 	if !reads {
 		return nil, false
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		w.doc.Logger.Debug("compliance.color: cannot parse content stream", "error", err)
 		return nil, false
 	}
-	return ops, true
+	return reading.ops, true
 }
 
 // walkStream walks the operations of s from the state entry. depth is the
@@ -968,7 +974,11 @@ func (w *colorLinkWalk) judgeSpaceUnder(ctx context.Context, obj ast.PdfObject, 
 //     19005-2, 6.2.4.3 t4 8311 times, where litho judged the object once and
 //     failed them 8310 times.
 func (w *colorLinkWalk) judgeSpaceAs(ctx context.Context, obj ast.PdfObject, s *linkStream, defaults defaultCS, unknown bool, nesting int, mode overprintMode) {
-	if obj == nil || nesting > maxColorSpaceNesting || ctx.Err() != nil {
+	if obj == nil || ctx.Err() != nil {
+		return
+	}
+	if nesting > maxColorSpaceNesting {
+		noteColorSpaceNesting(ctx)
 		return
 	}
 	if nesting == 0 {
@@ -1105,8 +1115,7 @@ func (w *colorLinkWalk) judgeSpaceAs(ctx context.Context, obj ast.PdfObject, s *
 //     nothing.
 //   - A name that reaches itself again, [/Indexed /CS1 ...] as /CS1 or /CS1
 //     naming itself, is a cycle veraPDF never finishes reading: it runs out
-//     of time, heap or stack. litho reads it as a space it cannot read, as it
-//     reads a name past [maxColorSpaceNameLinks].
+//     of time, heap or stack. litho reads it as a space it cannot read.
 //
 // # Corpus evidence
 //
@@ -1122,8 +1131,12 @@ func (w *colorLinkWalk) judgeFamilyName(ctx context.Context, name string, s *lin
 		}
 	case name == "Pattern":
 	case defaults.colorSpaces[ast.PdfName(name)] != nil:
-		if w.naming[name] || w.nameLinks >= maxColorSpaceNameLinks {
+		if w.naming[name] {
 			unreadable()
+			return
+		}
+		if w.nameLinks >= maxColorSpaceNameLinks {
+			noteUnchecked(ctx, fmt.Sprintf("color spaces reached through more than %d names not checked", maxColorSpaceNameLinks))
 			return
 		}
 		w.naming[name] = true
@@ -1138,10 +1151,11 @@ func (w *colorLinkWalk) judgeFamilyName(ctx context.Context, name string, s *lin
 // resolveColorSpaceName returns the object obj reads as when it is the name of
 // an entry of the /ColorSpace dictionary colorSpaces, following a chain of
 // such names as veraPDF does (see [colorLinkWalk.judgeFamilyName]), and obj
-// itself when it is no such name. A chain longer than [maxColorSpaceNesting],
-// which a cycle of names is, returns nil.
+// itself when it is no such name. A cycle of names returns nil, and so does a
+// chain longer than [maxColorSpaceNesting], which is noted unchecked.
 func resolveColorSpaceName(ctx context.Context, doc *document.Document, obj ast.PdfObject, colorSpaces ast.PdfDict) ast.PdfObject {
-	for range maxColorSpaceNesting {
+	var names [maxColorSpaceNesting]ast.PdfName
+	for i := range names {
 		name, err := document.ResolveName(ctx, doc, obj)
 		if err != nil || name == "Pattern" || deviceFamily(string(name)) == string(name) {
 			return obj
@@ -1150,8 +1164,13 @@ func resolveColorSpaceName(ctx context.Context, doc *document.Document, obj ast.
 		if !ok {
 			return obj
 		}
+		if slices.Contains(names[:i], name) {
+			return nil
+		}
+		names[i] = name
 		obj = entry
 	}
+	noteColorSpaceNesting(ctx)
 	return nil
 }
 
@@ -1229,7 +1248,7 @@ func (w *colorLinkWalk) paintXObject(ctx context.Context, obj ast.PdfObject, st 
 		if formTooDeep(ctx, w.doc, depth+1) {
 			return
 		}
-		w.walkForm(ctx, stream, s, func(*linkStream) csPaintState { return st }, depth)
+		w.walkForm(ctx, ref, stream, s, func(*linkStream) csPaintState { return st }, depth)
 	}
 }
 
@@ -1323,7 +1342,7 @@ func (w *colorLinkWalk) judgePattern(ctx context.Context, obj ast.PdfObject, s *
 	}
 	res, _ := document.ResolveDict(ctx, w.doc, stream.Dict["Resources"]) // Best-effort: no /Resources defines nothing.
 	cell := w.newStream(ctx, res, s)
-	if ops, ok := w.parse(ctx, stream); ok {
+	if ops, ok := w.parse(ctx, obj, stream); ok {
 		w.walkStream(ctx, ops, cell, w.cellEntry(ctx, s), depth+1)
 	}
 }
@@ -1373,7 +1392,7 @@ func (w *colorLinkWalk) walkType3(ctx context.Context, obj ast.PdfObject, st csP
 			w.doc.Logger.Debug("compliance.color: cannot resolve glyph description", "glyph", name, "error", err)
 			continue
 		}
-		ops, ok := w.parse(ctx, stream)
+		ops, ok := w.parse(ctx, procObj, stream)
 		if !ok {
 			continue
 		}

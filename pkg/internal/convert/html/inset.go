@@ -149,7 +149,7 @@ func (p *prepared) insetFirst(pg *typeset.Page) {
 	if p.o.SinglePage {
 		box.Height = pg.Height/p.setup.factor - 2*box.Bleed
 	}
-	_, height := areaOf(box)
+	_, height := box.Area()
 	*p.o.area = Area{Height: height, Grown: grown}
 	if p.o.inset.Top > 0 {
 		clipBelow(pg, (box.Bleed+box.Margin[css.Top])*p.setup.factor, p.firstMargin)
@@ -166,7 +166,7 @@ func (e *bandEnv) guest(ctx context.Context) {
 	r.svg.fonts, r.svg.foreignImage = e.res.svg.fonts, e.res.svg.foreignImage
 	e.res = r
 	e.scan = &scan{lang: e.scan.lang, resourceBase: documentURL, docURL: documentURL}
-	e.c = &collector{res: r, base: documentURL, logger: e.o.Logger}
+	e.c = &collector{res: r, base: documentURL, logger: e.o.Logger, svg: bandsDraw(e.o.Bands)}
 	e.sheets = e.c.stylesheets(ctx, e.o.UserStylesheets, nil, nil)
 	// The document's own parse of them reports what they hold.
 	e.c.warnings = nil

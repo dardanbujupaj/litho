@@ -66,7 +66,7 @@ func (r *reader) shape(el *odf.Element, pc *pageCtx, depth int, href string) []*
 	case el.Is(odf.NSDraw, "a"):
 		var out []*slides.Shape
 		for _, k := range el.Children {
-			if !k.IsText() {
+			if !k.IsText() && r.tick() {
 				out = append(out, r.shape(k, pc, depth+1, r.pkg.LinkTarget(el.A(odf.NSXLink, "href")))...)
 			}
 		}
@@ -79,8 +79,11 @@ func (r *reader) shape(el *odf.Element, pc *pageCtx, depth int, href string) []*
 		r.warn("3d-scene", warn.ContentUnsupported, warn.Omitted, "3D scenes other than one sphere are not drawn")
 		return nil
 	case el.Is(odf.NSOffice, "annotation"), el.Is(odf.NSOfficeOOO, "annotation"):
-		if !r.annotate {
+		switch {
+		case !r.annotate:
 			r.warn("comments", warn.ContentUnsupported, warn.Omitted, "comments are not printed")
+		case pc.master || depth > 0:
+			r.warn("comments", warn.ContentUnsupported, warn.Omitted, "comments of a master page or in a group are not written")
 		}
 		return nil
 	case el.Is(odf.NSDraw, "control"):
@@ -220,13 +223,12 @@ func (r *reader) placementOf(el *odf.Element, def *typeset.Rect) placement {
 	if tr == "" {
 		return placement{box: typeset.Rect{X: x, Y: y, Width: w, Height: h}}
 	}
-	m, _, ok := parseTransform(tr)
+	m, ok := odf.ParseTransform(tr)
 	if !ok {
 		r.warn("transform", warn.ContentUnsupported, warn.Approximated, "a draw:transform that does not parse is not applied")
 		return placement{box: typeset.Rect{X: x, Y: y, Width: w, Height: h}}
 	}
-	m = m.mul(translation(x, y))
-	return m.place(w, h)
+	return place(typeset.Translate(x, y).Then(m), w, h)
 }
 
 // frame reads a draw:frame (ODF 1.3, Part 3, 10.4.2) from the first of
@@ -247,7 +249,9 @@ func (r *reader) frame(el *odf.Element, pc *pageCtx) *slides.Shape {
 	ss := r.shapeStyle(el, pc)
 	s := &slides.Shape{Box: pl.box, Rotation: pl.rotation, FlipH: pl.flipH, FlipV: pl.flipV, SkewX: pl.skew}
 	s.Alt, s.Decorative = odf.Describe(el), odf.Decorative(ss.graphic)
-	media := false
+	// object is set from an embedded object that is not drawn itself until the
+	// picture that stands in for it is.
+	media, object := false, false
 	var pdfErr error
 	defer func() {
 		if pdfErr != nil && s.Picture == nil {
@@ -276,15 +280,19 @@ func (r *reader) frame(el *odf.Element, pc *pageCtx) *slides.Shape {
 				if err := r.pdfFailure(k); err != nil && pdfErr == nil {
 					pdfErr = err
 				}
+				object = false
 				continue
 			}
 			if pdfErr != nil {
 				r.warn("picture-pdf", warn.PictureUnreadable, warn.Approximated, fmt.Sprintf("an embedded PDF page is drawn as its frame's replacement picture: the PDF does not read (%v)", pdfErr))
 			}
 			s.Kind = slides.KindPicture
-			s.Picture = r.cropped(odf.AdjustPicture(r.ctx, &r.adjusted, pic, ss.graphic), ss.graphic.Get("fo:clip"))
+			s.Picture = odf.CropPicture(odf.AdjustPicture(r.ctx, &r.adjusted, pic, ss.graphic), ss.graphic.Get("fo:clip"))
 			if msg := r.adjusted.Cut(); msg != "" {
 				r.warn("picture-adjust", warn.LimitReached, warn.Approximated, msg)
+			}
+			if msg := r.adjusted.Unread(); msg != "" {
+				r.warn("picture-adjust-unread", warn.PictureUnreadable, warn.Approximated, msg)
 			}
 			if v, ok := odf.Percent(ss.graphic.Get("draw:image-opacity")); ok && v < 1 {
 				s.Picture = translucent(s.Picture, max(v, 0))
@@ -322,8 +330,10 @@ func (r *reader) frame(el *odf.Element, pc *pageCtx) *slides.Shape {
 				s.Chart = c
 				return s
 			}
+			object = true
 		case k.Is(odf.NSDraw, "object-ole"):
 			r.warn("ole-object", warn.ContentUnsupported, warn.Approximated, "embedded OLE objects are drawn as their replacement picture")
+			object = true
 		case k.Is(odf.NSTable, "table"):
 			if t := r.table(k, s.Box, pc); t != nil {
 				s.Kind = slides.KindTable
@@ -343,6 +353,9 @@ func (r *reader) frame(el *odf.Element, pc *pageCtx) *slides.Shape {
 		s.Kind = slides.KindGeometry
 		s.Fill = slides.Fill{Kind: slides.FillSolid, Color: css.Color{R: 0x43 / 255.0, G: 0x43 / 255.0, B: 0x43 / 255.0, A: 1}}
 		return s
+	}
+	if object {
+		r.warn("object-missing", warn.ContentUnsupported, warn.Omitted, "an embedded object without a picture of it is left out")
 	}
 	return nil
 }

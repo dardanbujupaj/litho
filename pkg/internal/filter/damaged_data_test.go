@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"image"
+	"image/jpeg"
 	"io"
 	"slices"
 	"testing"
@@ -383,4 +385,72 @@ func TestDecodeStreamReport_CCITTUncompressedModeAfterTheFirstRow(t *testing.T) 
 	if got, err := io.ReadAll(rc); err != nil || !bytes.Equal(got, firstRow) {
 		t.Errorf("checked reader = %08b, %v; want the first row", got, err)
 	}
+}
+
+// TestDecodeStreamReport_PartialImages pins that an image codec which decodes
+// an image without all of its coded data says so: the samples come back at the
+// size of the image, the filter is reported damaged, and a decoder that refuses
+// salvaged data refuses the image.
+func TestDecodeStreamReport_PartialImages(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		filter ast.PdfName
+		data   []byte
+	}{
+		{"JPXDecode", cutJPX(t)},
+		{"JPXDecode", stoppedJPX(t)},
+		{"DCTDecode", cutJPEG(t)},
+	} {
+		dict := ast.PdfDict{"Filter": tc.filter, "Width": ast.PdfInt(40), "Height": ast.PdfInt(24)}
+		stream := ast.NewStream(dict, tc.data)
+		d := NewDecoder(nil, limits.Default())
+		got, report, err := d.DecodeStreamReport(ctx, stream)
+		if err != nil || len(got) == 0 || len(got)%(40*24) != 0 {
+			t.Errorf("%s: %d bytes, %v; want the samples of 40x24 pixels", tc.filter, len(got), err)
+		}
+		if !slices.Equal(report.Damaged, []ast.PdfName{tc.filter}) {
+			t.Errorf("%s: report %+v, want the filter damaged", tc.filter, report)
+		}
+		if _, err := d.RefuseSalvaged().DecodeStream(ctx, stream); !errors.Is(err, ErrSalvagedStream) {
+			t.Errorf("%s: a decoder that refuses salvaged data returned %v", tc.filter, err)
+		}
+	}
+}
+
+// cutJPEG returns a grey JPEG of 40 by 24 pixels cut inside its scan.
+func cutJPEG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewGray(image.Rect(0, 0, 40, 24))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * i / 7)
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()[:buf.Len()*4/5]
+}
+
+// stoppedJPX returns the codestream of T.800, J.10 whose data stops inside its
+// one tile-part.
+func stoppedJPX(t *testing.T) []byte {
+	t.Helper()
+	data := readJPX(t, "testdata/annex_j10.j2k")
+	return data[:len(data)-6]
+}
+
+// cutJPX returns the codestream of T.800, J.10 with its one tile-part cut
+// inside the last packet.
+func cutJPX(t *testing.T) []byte {
+	t.Helper()
+	data := bytes.Clone(readJPX(t, "testdata/annex_j10.j2k"))
+	sot := bytes.Index(data, []byte{0xFF, 0x90})
+	if sot < 0 || !bytes.HasSuffix(data, []byte{0xFF, 0xD9}) {
+		t.Fatal("the example has no tile-part, or no EOC marker")
+	}
+	length := binary.BigEndian.Uint32(data[sot+6:])
+	binary.BigEndian.PutUint32(data[sot+6:], length-2)
+	return append(data[:len(data)-4], 0xFF, 0xD9)
 }

@@ -8,9 +8,8 @@ import (
 	"github.com/gotenberg/litho/internal/pkitest"
 )
 
-// A signature's /Contents is attacker-controlled. The lexer bounds it at
-// maxStringAccum (10 MB) but says nothing about its shape, so every parser
-// below must report a malformed blob rather than panic or read past its input.
+// A signature's /Contents is attacker-controlled. The object limit bounds its
+// size but says nothing about its shape, so every parser below must report a malformed blob rather than panic or read past its input.
 //
 // pkg/internal/compliance carries its own, independent CMS reader with
 // FuzzParseCMSSignature beside it, and pkg/internal/ber the converter both read

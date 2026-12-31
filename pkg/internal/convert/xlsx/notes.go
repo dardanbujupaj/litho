@@ -44,17 +44,15 @@ func (w *sheetReader) notes(root *ooxml.Element) {
 	if !w.printed || (w.sh.Page.Notes == sheet.NotesNone && !r.annotate) {
 		return
 	}
-	part := r.pkg.RelatedPart(r.ctx, w.part, ooxml.RelComments)
+	part := r.related(w.part, ooxml.RelComments, fmt.Sprintf("the comments part of sheet %q", warn.Shown(w.sh.Name)), warn.Omitted, "its notes are left out")
 	if part == "" {
 		return
 	}
 	croot, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
-		if isMalformed(err) {
+		if !r.stop(err) {
 			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the notes of sheet %q do not parse: %v", warn.Shown(w.sh.Name), err))
-			return
 		}
-		r.stop(err)
 		return
 	}
 	var authors []string
@@ -79,10 +77,10 @@ func (w *sheetReader) notes(root *ooxml.Element) {
 		var sb strings.Builder
 		noteText(c.Child(nsMain, "text"), &sb, 0)
 		if w.sh.Page.Notes == sheet.NotesAsDisplayed {
-			if w.noteRuns == nil {
-				w.noteRuns = map[[2]int][]text.Run{}
+			if w.noteTexts == nil {
+				w.noteTexts = map[[2]int]*ooxml.Element{}
 			}
-			w.noteRuns[[2]int{row, col}] = noteRuns(c.Child(nsMain, "text"))
+			w.noteTexts[[2]int{row, col}] = c.Child(nsMain, "text")
 		}
 		n := sheet.Note{Row: row, Column: col, Text: sb.String()}
 		if r.stop(sheet.ChargeNote(limits.BudgetFrom(r.ctx), n.Text)) {
@@ -123,12 +121,15 @@ func noteText(e *ooxml.Element, sb *strings.Builder, depth int) {
 // visibility): the notes a sheet printed as displayed shows.
 func (w *sheetReader) shownNotes(id string) {
 	r := w.r
-	rel, ok := r.pkg.RelationshipByID(r.ctx, w.part, id)
-	if !ok || rel.External || rel.Type != relVMLDrawing || !r.pkg.Has(rel.Target) {
+	part := w.legacyDrawing(id)
+	if part == "" {
 		return
 	}
-	root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
+	root, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
+		if !r.stop(err) {
+			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the boxes of the notes of sheet %q do not parse: %v", warn.Shown(w.sh.Name), err))
+		}
 		return
 	}
 	at := make(map[[2]int]int, len(w.sh.Notes))
@@ -163,10 +164,15 @@ const (
 	noteSize   = 9
 )
 
+// noteSizeBound is the size in points a note's run stays under: a size at
+// or past it is not read, and the run takes [noteSize]. Anti-DoS guard,
+// not spec-mandated: Excel stops at 409 points.
+const noteSizeBound = 410
+
 // noteRuns returns the runs of a note's rich text e (18.7.7 text, 18.4.4
 // r with its rPr): each run's text in its face, size, weight and colour,
 // Tahoma 9 points by default, black.
-func noteRuns(e *ooxml.Element) []text.Run {
+func (r *reader) noteRuns(e *ooxml.Element) []text.Run {
 	var runs []text.Run
 	add := func(t string, rPr *ooxml.Element) {
 		st := text.Style{Families: []string{noteFamily}, Size: noteSize, Weight: 400, Color: typeset.Black}
@@ -174,12 +180,22 @@ func noteRuns(e *ooxml.Element) []text.Run {
 			st.Families = []string{attr(f, "val")}
 		}
 		if sz := rPr.Child(nsMain, "sz"); sz != nil {
-			if v, err := strconv.ParseFloat(attr(sz, "val"), 64); err == nil && v > 0 && v < 410 {
+			if v, err := strconv.ParseFloat(attr(sz, "val"), 64); err == nil && v > 0 && v < noteSizeBound {
 				st.Size = v
 			}
 		}
 		if b := rPr.Child(nsMain, "b"); b != nil && attr(b, "val") != "0" && attr(b, "val") != "false" {
 			st.Weight = 700
+		}
+		if i := rPr.Child(nsMain, "i"); i != nil {
+			v, has := i.Attr("val")
+			st.Italic = ooxml.OnOff(v, has)
+		}
+		if c, ok := r.color(rPr.Child(nsMain, "color")); ok {
+			st.Color = typeset.Color(c)
+		}
+		if u := rPr.Child(nsMain, "u"); u != nil && attr(u, "val") != "none" || rPr.Child(nsMain, "strike") != nil {
+			r.warn(warn.ContentUnsupported, warn.Approximated, "the underlines and the struck text of a note's box are not drawn")
 		}
 		if t != "" {
 			runs = append(runs, text.Run{Text: t, Style: st})
@@ -231,6 +247,7 @@ func (w *sheetReader) noteBox(sp, cd *ooxml.Element, n sheet.Note) {
 	r := w.r
 	from, to, ok := clientAnchor(clientText(cd, "Anchor"))
 	if !ok {
+		r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the box of a note of sheet %q is left out: its anchor does not parse", warn.Shown(w.sh.Name)))
 		return
 	}
 	fill := css.Color{R: 0xFF, G: 0xFF, B: 0xE1, A: 1}
@@ -267,15 +284,15 @@ func (w *sheetReader) noteBox(sp, cd *ooxml.Element, n sheet.Note) {
 		}
 		return noteArrow(bx, by, tx, ty)
 	}}
-	runs := w.noteRuns[[2]int{n.Row, n.Column}]
+	runs := r.noteRuns(w.noteTexts[[2]int{n.Row, n.Column}])
 	fonts := r.fonts
 	box := sheet.Drawing{From: from, To: &to, Shape: true, Name: "note", Alt: n.Text}
 	box.Picture = &layout.Picture{Width: 1, Height: 1, Vector: func(ctx context.Context, b typeset.Rect) []typeset.Fragment {
 		var out []typeset.Fragment
 		if shadow {
-			out = append(out, filled(rectOps(typeset.Rect{X: b.X + noteShadow, Y: b.Y + noteShadow, Width: b.Width, Height: b.Height}), ctrlBlack))
+			out = append(out, filled(typeset.RectOps(typeset.Rect{X: b.X + noteShadow, Y: b.Y + noteShadow, Width: b.Width, Height: b.Height}), ctrlBlack))
 		}
-		out = append(out, &typeset.Path{Ops: rectOps(b), Fill: &typeset.Fill{Color: typesetColor(fill)}, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: noteLine}})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(b), Fill: &typeset.Fill{Color: typeset.Color(fill)}, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: noteLine}})
 		return append(out, noteLines(ctx, fonts, runs, b)...)
 	}}
 	w.sh.Drawings = append(w.sh.Drawings, arrow, box)
@@ -319,6 +336,7 @@ func noteLines(ctx context.Context, fonts *text.Fonts, runs []text.Run, b typese
 	}
 	lines, _, err := fonts.Layout(ctx, runs, width, text.Options{Whitespace: text.Preserve})
 	if err != nil {
+		lateOf(ctx).notLaidOut("a note", err)
 		return nil
 	}
 	k := runs[0].Style.Size / noteSize
@@ -329,7 +347,7 @@ func noteLines(ctx context.Context, fonts *text.Fonts, runs []text.Run, b typese
 			// The box clips the text it cannot hold.
 			break
 		}
-		out = append(out, placeRuns(&lines[i], b.X+noteInsetX, y)...)
+		out = append(out, lines[i].At(b.X+noteInsetX, y)...)
 	}
 	return out
 }

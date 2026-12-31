@@ -155,8 +155,13 @@ func TestDecode_FollowsTheDeclaredCharset(t *testing.T) {
 		"utf-16le bom":       {[]byte("\xff\xfe<\x00p\x00>\x00\xe9\x00"), "é", false},
 		"undeclared latin":   {[]byte("<p>caf\xe9</p>"), "café", true},
 		"undeclared, mostly utf-8": {
-			[]byte("<p>caf\xc3\xa9 No\xc3\xabl caf\xe9</p>"), "café Noël caf\uFFFD", false,
+			[]byte("<p>caf\xc3\xa9 No\xc3\xabl caf\xe9</p>"), "café Noël caf\uFFFD", true,
 		},
+		"undeclared, utf-8 then one byte past the prescan": {
+			[]byte("<p>caf\xc3\xa9 No\xc3\xabl" + strings.Repeat(" ", 1024) + "caf\xe9</p>"), "caf\uFFFD", true,
+		},
+		"undeclared utf-16le": {[]byte("<\x00p\x00>\x00c\x00a\x00f\x00\xe9\x00"), "<p>café", true},
+		"undeclared utf-16be": {[]byte("\x00<\x00p\x00>\x00c\x00a\x00f\x00\xe9"), "<p>café", true},
 	} {
 		got, warnings, err := Decode(t.Context(), tc.src)
 		if err != nil {

@@ -1529,3 +1529,15 @@ func fakeBoldStroke(size float64) float64 {
 	}
 	return size * ratio
 }
+
+// OfficeLatin1EastAsian reports the Latin-1 characters Word's hint of
+// eastAsia sends to the East Asian typeface (MS-OI29500, 2.1.88), and
+// PowerPoint sets in it: ¡ ¤ § ¨ ª soft hyphen ¯ ° ± ² ³ ´ ¶ · ¸ ¹ º
+// ¼ ½ ¾ ¿ × ÷.
+func OfficeLatin1EastAsian(r rune) bool {
+	switch r {
+	case 0xa1, 0xa4, 0xa7, 0xa8, 0xaa, 0xad, 0xaf, 0xd7, 0xf7:
+		return true
+	}
+	return r >= 0xb0 && r <= 0xb4 || r >= 0xb6 && r <= 0xba || r >= 0xbc && r <= 0xbf
+}

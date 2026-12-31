@@ -6,17 +6,22 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// ExtractAnnotations extracts annotations from a specific page.
+// ExtractAnnotations extracts annotations from a specific page. It skips one the
+// file damages, and fails on one a limit refuses ([limits.Whole]).
 //
 // # Corpus evidence
 //
 //   - pdfjs issue11287.pdf: writes /Annots null on one page, and calling that
 //     an error made litho the only reader that could not list annotations for
 //     the document.
-func ExtractAnnotations(ctx context.Context, doc *document.Document, page *document.Page, pageMap map[ast.PdfIndirectRef]int) ([]models.Annotation, error) {
+func ExtractAnnotations(ctx context.Context, doc *document.Document, page *document.Page, pageMap map[ast.PdfIndirectRef]int) (_ []models.Annotation, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	annotsObj, ok := page.Dict["Annots"]
 	if !ok {
 		return nil, nil // No annotations on this page

@@ -16,7 +16,7 @@ import (
 )
 
 // changeCheckEvery is how many change marks the view rewrites between
-// two checks of its context: each rewrite copies a path of the tree.
+// two checks of its context.
 const changeCheckEvery = 256
 
 // changeKind is what a changed region records (ODF 1.3, Part 3, 5.5.3 to
@@ -40,6 +40,10 @@ type change struct {
 	// spliced is set once the content is put back: a mark repeated
 	// with the same id does not put it back twice.
 	spliced bool
+	// inserted is set for a deletion of text a change inserted, which
+	// LibreOffice writes as a text:insertion beside the text:deletion of
+	// one region: the text was not there before the changes.
+	inserted bool
 }
 
 // changeMark is how the marked view draws the text of a change: its kind
@@ -55,9 +59,15 @@ type changes struct {
 	body    *odf.Element
 	regions map[string]*change
 	// parent maps the change marks, their ancestors and the nodes the
-	// view rebuilt to the element holding each, kept current as the tree
-	// is rebuilt.
+	// view rebuilt to the element holding each, kept current for the
+	// marks still to edit.
 	parent map[*odf.Element]*odf.Element
+	// done holds, for each element an edit passes through, the children
+	// before the edit point, its Children holding those after it until
+	// [changes.flush] joins them. The marks are edited in document order,
+	// so no edit returns before the point: each moves it on without
+	// copying what lies past it.
+	done map[*odf.Element][]*odf.Element
 	// starts, ends and points are the text:change-start, text:change-end
 	// and text:change marks, by change id, in document order.
 	starts, ends map[string]*odf.Element
@@ -77,21 +87,11 @@ type changes struct {
 // change prints with its new formatting under every view: the file keeps
 // no record of the old one but what text:format-change names (5.5.5).
 func resolveChanges(ctx context.Context, body *odf.Element, view models.TrackedChanges, rowTracked func(*odf.Element) bool) (map[string]changeMark, error) {
-	tc := body.Child(odf.NSText, "tracked-changes")
-	if tc == nil {
+	c := readChanges(body)
+	if c == nil {
 		return nil, nil
 	}
-	c := &changes{
-		body: body, regions: map[string]*change{},
-		parent: map[*odf.Element]*odf.Element{},
-		starts: map[string]*odf.Element{}, ends: map[string]*odf.Element{}, points: map[string]*odf.Element{},
-		rowTracked: rowTracked,
-	}
-	c.readRegions(tc)
-	if len(c.regions) == 0 {
-		return nil, nil
-	}
-	c.index(body, nil)
+	c.rowTracked = rowTracked
 	var marks map[string]changeMark
 	switch view {
 	case models.TrackedChangesAccepted:
@@ -119,6 +119,48 @@ func resolveChanges(ctx context.Context, body *odf.Element, view models.TrackedC
 		return nil, err
 	}
 	return marks, nil
+}
+
+// readChanges returns the changes tracked in body, an office:text or a
+// header or footer (ODF 1.3, Part 3, 5.5.1), with their marks, nil for
+// none.
+func readChanges(body *odf.Element) *changes {
+	tc := body.Child(odf.NSText, "tracked-changes")
+	if tc == nil {
+		return nil
+	}
+	c := &changes{
+		body: body, regions: map[string]*change{},
+		parent: map[*odf.Element]*odf.Element{}, done: map[*odf.Element][]*odf.Element{},
+		starts: map[string]*odf.Element{}, ends: map[string]*odf.Element{}, points: map[string]*odf.Element{},
+	}
+	c.readRegions(tc)
+	if len(c.regions) == 0 {
+		return nil
+	}
+	c.index(body, nil)
+	return c
+}
+
+// changesLost reports whether view shows the header or footer el, whose
+// text prints as the file holds it, otherwise than it prints: without the
+// text its deletions span in the accepted view, without its insertions
+// and with its deletions in the rejected one, with its marks in the
+// marked one.
+func changesLost(el *odf.Element, view models.TrackedChanges) bool {
+	c := readChanges(el)
+	if c == nil {
+		return false
+	}
+	for id, ch := range c.regions {
+		switch {
+		case view == models.TrackedChangesMarked,
+			view == models.TrackedChangesRejected && (ch.kind == changeInsertion || ch.kind == changeDeletion && !ch.inserted),
+			ch.kind == changeDeletion && c.starts[id] != nil:
+			return true
+		}
+	}
+	return false
 }
 
 // readRegions reads the changed regions of text:tracked-changes.
@@ -153,6 +195,7 @@ func (c *changes) readRegions(tc *odf.Element) {
 			default:
 				continue
 			}
+			ch.inserted = ch.kind == changeDeletion && r.Child(odf.NSText, "insertion") != nil
 			ch.author = strings.TrimSpace(k.Child(odf.NSOffice, "change-info").Child(odf.NSDC, "creator").TextContent())
 			c.regions[id] = ch
 			break
@@ -211,22 +254,35 @@ func (c *changes) mark(m map[string]*odf.Element, id string, el *odf.Element) bo
 	return true
 }
 
-// attached reports whether el still hangs from the body.
-func (c *changes) attached(el *odf.Element) bool {
-	for range odf.MaxDepth + 1 {
-		if el == c.body {
-			return true
-		}
-		p, ok := c.parent[el]
-		if !ok {
-			return false
-		}
-		if !slices.Contains(p.Children, el) {
-			return false
-		}
-		el = p
+// live returns the change marks still under the body, in document order,
+// and records their ancestors anew: an earlier pass may have moved them
+// into elements it made.
+func (c *changes) live() []*odf.Element {
+	marks := make(map[*odf.Element]bool, len(c.order))
+	for _, m := range c.order {
+		marks[m] = true
 	}
-	return false
+	out := make([]*odf.Element, 0, len(c.order))
+	// walk reports whether el is a mark or holds one.
+	var walk func(el *odf.Element, depth int) bool
+	walk = func(el *odf.Element, depth int) bool {
+		if depth > odf.MaxDepth {
+			return false
+		}
+		found := marks[el]
+		if found {
+			out = append(out, el)
+		}
+		for _, k := range el.Children {
+			if !k.IsText() && walk(k, depth+1) {
+				c.parent[k] = el
+				found = true
+			}
+		}
+		return found
+	}
+	walk(c.body, 0)
+	return out
 }
 
 // chain returns the elements from the body down to el, both included.
@@ -254,42 +310,50 @@ func (c *changes) setKids(el *odf.Element, kids []*odf.Element) {
 	}
 }
 
-// clone returns a shallow copy of el with kids for children.
-func (c *changes) clone(el *odf.Element, kids []*odf.Element) *odf.Element {
-	n := &odf.Element{Name: el.Name, Attr: el.Attr, Text: el.Text}
-	c.setKids(n, kids)
-	return n
+// seek moves the edit point of el to its child, leaving it first of el's
+// children. A child already behind the point stays there.
+func (c *changes) seek(el, child *odf.Element) {
+	if i := slices.Index(el.Children, child); i > 0 {
+		c.done[el] = append(c.done[el], el.Children[:i]...)
+		el.Children = el.Children[i:]
+	}
 }
 
-// before returns a copy of el holding what precedes the mark at the end
-// of path, el's descendants down to the mark; nil when el is the mark.
-func (c *changes) before(path []*odf.Element) *odf.Element {
-	if len(path) < 2 {
-		return nil
-	}
-	el, next := path[0], path[1]
-	i := slices.Index(el.Children, next)
-	kids := slices.Clone(el.Children[:max(i, 0)])
-	if sub := c.before(path[1:]); sub != nil {
-		kids = append(kids, sub)
-	}
-	return c.clone(el, kids)
+// replace puts kids in the place of the child of el.
+func (c *changes) replace(el, child *odf.Element, kids []*odf.Element) {
+	c.seek(el, child)
+	c.done[el] = append(c.done[el], kids...)
+	el.Children = el.Children[1:]
 }
 
-// after returns a copy of el holding what follows the mark at the end of
-// path; nil when el is the mark.
-func (c *changes) after(path []*odf.Element) *odf.Element {
+// flush joins the children every edit parted, updating their parents.
+func (c *changes) flush() {
+	for el, head := range c.done {
+		c.setKids(el, append(head, el.Children...))
+	}
+	clear(c.done)
+}
+
+// split parts path[0] at the mark ending path, path holding its
+// descendants down to the mark: left is a new element holding what
+// precedes the mark, and right is path[0] itself, holding what follows it.
+// Both are nil when path[0] is the mark.
+func (c *changes) split(path []*odf.Element) (left, right *odf.Element) {
 	if len(path) < 2 {
-		return nil
+		return nil, nil
 	}
 	el, next := path[0], path[1]
-	i := slices.Index(el.Children, next)
-	var kids []*odf.Element
-	if sub := c.after(path[1:]); sub != nil {
-		kids = append(kids, sub)
+	c.seek(el, next)
+	head := c.done[el]
+	delete(c.done, el)
+	before, after := c.split(path[1:])
+	if before != nil {
+		head = append(head, before)
 	}
-	kids = append(kids, el.Children[i+1:]...)
-	return c.clone(el, kids)
+	if after == nil {
+		el.Children = el.Children[1:]
+	}
+	return &odf.Element{Name: el.Name, Attr: el.Attr, Text: el.Text, Children: head}, el
 }
 
 // isPara reports a text:p or text:h.
@@ -299,8 +363,13 @@ func isPara(el *odf.Element) bool {
 
 // printsNothing reports an element whose content holds no character,
 // frame or field: what is left of a paragraph a change starts at.
-func printsNothing(el *odf.Element) bool {
-	for _, k := range el.Children {
+func (c *changes) printsNothing(el *odf.Element) bool {
+	return c.blank(c.done[el]) && c.blank(el.Children)
+}
+
+// blank reports nodes that hold no character, frame or field.
+func (c *changes) blank(kids []*odf.Element) bool {
+	for _, k := range kids {
 		if k.IsText() {
 			if strings.TrimSpace(k.Text) != "" {
 				return false
@@ -309,10 +378,11 @@ func printsNothing(el *odf.Element) bool {
 		}
 		switch {
 		case k.Is(odf.NSText, "span"), k.Is(odf.NSText, "a"):
-			if !printsNothing(k) {
+			if !c.printsNothing(k) {
 				return false
 			}
-		case k.Name.Space == odf.NSText && (strings.HasPrefix(k.Name.Local, "bookmark") || strings.HasPrefix(k.Name.Local, "change") || k.Name.Local == "soft-page-break"):
+		case k.Is(odf.NSText, "bookmark"), k.Is(odf.NSText, "bookmark-start"), k.Is(odf.NSText, "bookmark-end"),
+			k.Is(odf.NSText, "soft-page-break"), k.Name.Space == odf.NSText && strings.HasPrefix(k.Name.Local, "change"):
 		default:
 			return false
 		}
@@ -323,12 +393,18 @@ func printsNothing(el *odf.Element) bool {
 // cutAll drops the text every change of kind spans, from its
 // text:change-start to its text:change-end (5.5.7), in document order.
 func (c *changes) cutAll(ctx context.Context, kind changeKind) error {
-	for n, m := range c.order {
+	marks := c.live()
+	at := make(map[*odf.Element]int, len(marks))
+	for i, m := range marks {
+		at[m] = i
+	}
+	for i, n := 0, 0; i < len(marks); i, n = i+1, n+1 {
 		if n%changeCheckEvery == 0 {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 		}
+		m := marks[i]
 		if !m.Is(odf.NSText, "change-start") {
 			continue
 		}
@@ -337,19 +413,25 @@ func (c *changes) cutAll(ctx context.Context, kind changeKind) error {
 			continue
 		}
 		end := c.ends[id]
-		if end == nil || !c.attached(m) || !c.attached(end) {
+		j, ok := at[end]
+		if !ok || j < i {
 			continue
 		}
-		c.cut(m, end)
+		if c.cut(m, end) {
+			// The marks up to the end went with the text.
+			i = j
+		}
 	}
+	c.flush()
 	return nil
 }
 
-// cut drops what lies between the marks start and end. When they sit in
-// two paragraphs, the paragraph start opens takes what follows end in
-// the other: the paragraph break between them is part of the change,
-// and the paragraph keeps the properties of the one start sits in,
-// unless the change starts that paragraph, which then goes whole.
+// cut drops what lies between the marks start and end, start coming first,
+// and reports whether it did. When they sit in two paragraphs, the
+// paragraph start opens takes what follows end in the other: the paragraph
+// break between them is part of the change, and the paragraph keeps the
+// properties of the one start sits in, unless the change starts that
+// paragraph, which then goes whole.
 //
 // # Corpus evidence
 //
@@ -358,49 +440,52 @@ func (c *changes) cutAll(ctx context.Context, kind changeKind) error {
 //     paragraph of the first's style; rejecting an insertion spanning a
 //     whole centred paragraph and the break after it prints the next
 //     paragraph left-aligned, in its own style.
-func (c *changes) cut(start, end *odf.Element) {
+func (c *changes) cut(start, end *odf.Element) bool {
 	ps, pe := c.chain(start), c.chain(end)
 	if ps == nil || pe == nil {
-		return
+		return false
 	}
 	l := 0
 	for l < len(ps) && l < len(pe) && ps[l] == pe[l] {
 		l++
 	}
 	if l == 0 || l >= len(ps) || l >= len(pe) {
-		return
+		return false
 	}
 	container := ps[l-1]
-	ia, ib := slices.Index(container.Children, ps[l]), slices.Index(container.Children, pe[l])
-	if ia < 0 || ib < ia {
-		return
+	ia := slices.Index(container.Children, ps[l])
+	if ia < 0 || !slices.Contains(container.Children[ia:], pe[l]) {
+		return false
 	}
-	left, right := c.before(ps[l:]), c.after(pe[l:])
-	var mid []*odf.Element
+	c.seek(container, ps[l])
+	ib := slices.Index(container.Children, pe[l])
+	left, _ := c.split(ps[l:])
+	_, right := c.split(pe[l:])
+	// right, when there is one, is pe[l] and stays where it is.
+	if right == nil {
+		ib++
+	}
+	container.Children = container.Children[ib:]
 	switch {
 	case isPara(left) && isPara(right):
-		if printsNothing(left) {
-			mid = append(mid, right)
-		} else {
-			c.setKids(left, append(left.Children, right.Children...))
-			mid = append(mid, left)
+		if !c.printsNothing(left) {
+			// pe[l] becomes the paragraph of both, so that what it holds
+			// stays in place.
+			right.Name, right.Attr = left.Name, left.Attr
+			c.done[right] = left.Children
 		}
-	default:
-		for _, n := range []*odf.Element{left, right} {
-			if n != nil {
-				mid = append(mid, n)
-			}
-		}
+	case left != nil:
+		c.done[container] = append(c.done[container], left)
 	}
-	kids := slices.Concat(container.Children[:ia], mid, container.Children[ib+1:])
-	c.setKids(container, kids)
+	return true
 }
 
 // spliceAll puts back the text of every deletion at its text:change mark
 // (5.5.7), between a change-start and a change-end of the deletion's id
-// when wrap is set, for the marked view to draw.
+// when wrap is set, for the marked view to draw. Without wrap, for the
+// rejected view, a deletion of inserted text stays out.
 func (c *changes) spliceAll(ctx context.Context, wrap bool) error {
-	for n, m := range c.order {
+	for n, m := range c.live() {
 		if n%changeCheckEvery == 0 {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -411,12 +496,13 @@ func (c *changes) spliceAll(ctx context.Context, wrap bool) error {
 		}
 		id := m.A(odf.NSText, "change-id")
 		ch := c.regions[id]
-		if ch.kind != changeDeletion || ch.spliced || !c.attached(m) {
+		if ch.kind != changeDeletion || ch.spliced || ch.inserted && !wrap {
 			continue
 		}
 		ch.spliced = true
 		c.splice(m, id, ch.content, wrap)
 	}
+	c.flush()
 	return nil
 }
 
@@ -462,52 +548,46 @@ func (c *changes) splice(m *odf.Element, id string, blocks []*odf.Element, wrap 
 		}
 		return nil
 	}
+	parent := path[len(path)-2]
 	if host < 0 {
 		// A mark between blocks: the blocks go in its place.
-		parent := path[len(path)-2]
-		i := slices.Index(parent.Children, m)
-		kids := slices.Concat(open, blocks, closing)
-		c.setKids(parent, slices.Concat(parent.Children[:i], kids, parent.Children[i+1:]))
+		c.replace(parent, m, slices.Concat(open, blocks, closing))
 		return
 	}
 	if len(blocks) == 1 && isPara(blocks[0]) {
-		parent := path[len(path)-2]
-		i := slices.Index(parent.Children, m)
-		kids := slices.Concat(open, inline(blocks[0]), closing)
-		c.setKids(parent, slices.Concat(parent.Children[:i], kids, parent.Children[i+1:]))
+		c.replace(parent, m, slices.Concat(open, inline(blocks[0]), closing))
 		return
 	}
 	if len(blocks) == 0 {
 		return
 	}
 	h := path[host]
-	left, right := c.before(path[host:]), c.after(path[host:])
+	left, right := c.split(path[host:])
 	first, last := blocks[0], blocks[len(blocks)-1]
 	var out []*odf.Element
 	if isPara(first) {
-		c.setKids(left, slices.Concat(left.Children, open, inline(first)))
+		left.Children = slices.Concat(left.Children, open, inline(first))
 		out = append(out, left)
 	} else {
-		c.setKids(left, slices.Concat(left.Children, open))
+		left.Children = slices.Concat(left.Children, open)
 		out = append(out, left, first)
 	}
 	if len(blocks) > 1 {
 		out = append(out, blocks[1:len(blocks)-1]...)
 	}
+	// right is h, which stays where it is, after out.
 	if isPara(last) && len(blocks) > 1 {
-		c.setKids(right, slices.Concat(inline(last), closing, right.Children))
-		out = append(out, right)
+		c.done[right] = slices.Concat(inline(last), closing)
 	} else {
 		if len(blocks) > 1 {
 			out = append(out, last)
 		}
-		c.setKids(right, slices.Concat(closing, right.Children))
-		out = append(out, right)
+		c.done[right] = closing
 	}
-	keepLeadingSpace(right)
+	c.keepLeadingSpace(right)
 	grand := path[host-1]
-	i := slices.Index(grand.Children, h)
-	c.setKids(grand, slices.Concat(grand.Children[:i], out, grand.Children[i+1:]))
+	c.seek(grand, h)
+	c.done[grand] = append(c.done[grand], out...)
 }
 
 // keepLeadingSpace turns a space opening the paragraph p, which the
@@ -520,24 +600,42 @@ func (c *changes) splice(m *odf.Element, id string, blocks []*odf.Element, wrap 
 //   - probe, odt: LibreOffice 26.8 rejecting a deleted paragraph break
 //     recorded before " with the next one." prints the second paragraph
 //     with its opening space.
-func keepLeadingSpace(p *odf.Element) {
+func (c *changes) keepLeadingSpace(p *odf.Element) {
 	el := p
+	// Change marks print nothing: the first text may follow one.
+	prints := func(k *odf.Element) bool {
+		return !k.Is(odf.NSText, "change-start") && !k.Is(odf.NSText, "change-end")
+	}
+	// spaced returns kids with the space opening kids[i] made a text:s.
+	spaced := func(kids []*odf.Element, i int) []*odf.Element {
+		space := &odf.Element{Name: xml.Name{Space: odf.NSText, Local: "s"}}
+		rest := &odf.Element{Text: kids[i].Text[1:]}
+		return slices.Concat(kids[:i], []*odf.Element{space, rest}, kids[i+1:])
+	}
 	for range odf.MaxDepth {
-		// Change marks print nothing: the first text may follow one.
-		i := slices.IndexFunc(el.Children, func(k *odf.Element) bool {
-			return !k.Is(odf.NSText, "change-start") && !k.Is(odf.NSText, "change-end")
-		})
+		head := c.done[el]
+		kids, behind := head, true
+		i := slices.IndexFunc(kids, prints)
 		if i < 0 {
-			return
-		}
-		first := el.Children[i]
-		if first.IsText() {
-			if !strings.HasPrefix(first.Text, " ") {
+			kids, behind = el.Children, false
+			if i = slices.IndexFunc(kids, prints); i < 0 {
 				return
 			}
-			space := &odf.Element{Name: xml.Name{Space: odf.NSText, Local: "s"}}
-			rest := &odf.Element{Text: first.Text[1:]}
-			el.Children = slices.Concat(el.Children[:i], []*odf.Element{space, rest}, el.Children[i+1:])
+		}
+		first := kids[i]
+		if first.IsText() {
+			switch {
+			case !strings.HasPrefix(first.Text, " "):
+			case behind:
+				c.done[el] = spaced(head, i)
+			case i == 0:
+				// The text leaves the edit point, which the marks still to
+				// edit follow.
+				c.done[el] = append(head, spaced(kids[:1], 0)...)
+				el.Children = kids[1:]
+			default:
+				el.Children = spaced(kids, i)
+			}
 			return
 		}
 		if !first.Is(odf.NSText, "span") {
@@ -684,7 +782,7 @@ func (c *changes) marks() map[string]changeMark {
 // row's own, not its text's alone: LibreOffice's
 // loext:text-changes-only false, an extension of the row properties.
 func (b *builder) rowTracked(row *odf.Element) bool {
-	props := b.styles.Resolve(b.scope, odf.FamilyRow, row.A(odf.NSTable, "style-name"), odf.RowProps)
+	props := b.resolve(odf.FamilyRow, row.A(odf.NSTable, "style-name"), odf.RowProps)
 	return props.Get("loext:text-changes-only") == "false"
 }
 
@@ -753,9 +851,9 @@ func (b *builder) rowFill(row *odf.Element) (css.Color, bool) {
 	return css.Color{}, false
 }
 
-// maxMoveText bounds the characters of a change's text the marked view
-// compares to find moved text, 4,096, and maxMoveBytes the characters of
-// all of them, 1 MiB. Anti-DoS guard, not spec-mandated: the texts are
+// maxMoveText bounds the bytes of a change's text the marked view
+// compares to find moved text, 4,096, and maxMoveBytes the bytes of all
+// of them, 1 MiB. Anti-DoS guard, not spec-mandated: the texts are
 // copied to be compared, and a moved sentence or paragraph is far
 // shorter; a longer change, and every change past the total, is drawn as
 // an insertion or a deletion.
@@ -875,7 +973,8 @@ func (c *changes) moves() map[string]bool {
 }
 
 // flatText returns the characters of el, a text:s standing for its
-// spaces, at most a few past [maxMoveText].
+// spaces. Past [maxMoveText] bytes it reads no further node, so the
+// result passes it by one node's text at most.
 func flatText(el *odf.Element, depth int) string {
 	var b strings.Builder
 	var walk func(el *odf.Element, depth int)

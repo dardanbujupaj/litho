@@ -113,6 +113,9 @@ func (rd *renderer) errorBars(g *Group, s *Series, x, y *dim, at func(j int) (fl
 		}
 		stats := seriesErrorStats(e, data)
 		for j := range rd.data(s.Values).Len() {
+			if rd.ctx.Err() != nil {
+				return
+			}
 			cx, cy, ok := at(j)
 			if !ok {
 				continue
@@ -228,12 +231,12 @@ func (rd *renderer) officeErrorRange(g *Group, x, y *dim) {
 	}
 	xy := g.Kind == Scatter || g.Kind == Bubble
 	var sv stackedValues
-	if !xy {
-		sv = rd.stack(g)
-	}
 	for i, s := range g.Series {
 		if len(s.ErrorBars) == 0 {
 			continue
+		}
+		if !xy {
+			sv = rd.stack(g)
 		}
 		vals, cats := rd.data(s.Values), rd.data(s.Categories)
 		xAt := xValues(cats)

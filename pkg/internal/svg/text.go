@@ -15,10 +15,10 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxFontSize is the largest font size the text package shapes at; a
-// larger one is drawn at it. Overflow guard, not spec-mandated: see
-// text.Style.Size.
-const maxFontSize = 1000
+// maxFontSize is the largest font size text is laid out at; a run of a
+// larger one is laid out at it and drawn scaled up, as a drawing whose view
+// box counts in small units asks.
+const maxFontSize = text.MaxFontSize
 
 // posCtx is the positioning attributes of a text or tspan element (SVG
 // 1.1, 10.5): its x, y, dx and dy lists, and how many of its characters
@@ -57,14 +57,23 @@ type textCtx struct {
 // asks (10.15), positioned by the x, y, dx and dy lists of the elements
 // they sit in (10.5), shaped run by run with the text package, and
 // anchored chunk by chunk by text-anchor (10.9.1), or set along the path
-// of a textPath (SVG 2, 11.8). textLength and rotate are not drawn.
+// of a textPath (SVG 2, 11.8). textLength and rotate are not drawn, with a
+// warning.
 func (r *renderer) text(n *html.Node, st *style, s sink) {
 	if r.d.opts.Fonts == nil {
 		r.d.warn(warn.TextNotLaidOut, warn.Omitted, "text is not drawn: no fonts are available")
 		return
 	}
-	if st.clipPath != "" || st.grouped() {
-		inner, done := r.open(s, n, st, nil)
+	pieces := r.textPieces(n, st)
+	grouped := st.clipPath != "" || st.grouped()
+	// The box of the whole element is the one the paint servers of its
+	// tspans resolve in too (SVG 1.1, 7.11).
+	var box bbox
+	if grouped || slices.ContainsFunc(pieces, func(p *piece) bool { return p.st.fill.kind == paintURL || p.st.stroke.kind == paintURL }) {
+		box = r.textBBox(pieces, identity)
+	}
+	if grouped {
+		inner, done := r.open(s, n, st, &box)
 		defer done()
 		s = inner
 	} else {
@@ -73,9 +82,37 @@ func (r *renderer) text(n *html.Node, st *style, s sink) {
 	if s.alpha <= 0 {
 		return
 	}
-	for _, p := range r.textPieces(n, st) {
-		r.drawPiece(p, s)
+	for _, p := range pieces {
+		r.drawPiece(p, box, s)
 	}
+}
+
+// measureText is [renderer.textPieces] for a text that is measured, not
+// drawn: it starts no link and warns of no missing font.
+func (r *renderer) measureText(n *html.Node, st *style) []*piece {
+	if r.d.opts.Fonts == nil {
+		return nil
+	}
+	links := len(r.links)
+	defer func() { r.links = r.links[:links] }()
+	return r.textPieces(n, st)
+}
+
+// textBBox returns the bounding box, in the coordinates m maps their user
+// space to, of the cells of the characters of pieces: their advances by the
+// ascent and descent of their fonts (SVG 2, 8.10).
+func (r *renderer) textBBox(pieces []*piece, m typeset.Matrix) bbox {
+	var b bbox
+	for _, p := range pieces {
+		if p.path == nil {
+			b.addRect(m, p.x, p.y-p.ascent, p.width, p.ascent+p.descent)
+			continue
+		}
+		for _, g := range r.pathGlyphs(p) {
+			b.addRect(g.m.Then(m), -g.half, -p.ascent, 2*g.half, p.ascent+p.descent)
+		}
+	}
+	return b
 }
 
 // textPieces collects, positions and shapes the characters of the text
@@ -103,14 +140,13 @@ func (r *renderer) textOutline(n *html.Node, st *style) []typeset.PathOp {
 		}
 		if p.path != nil {
 			for _, g := range r.pathGlyphs(p) {
-				out = append(out, transformOps(r.runOutline(g.run), g.m)...)
+				out = append(out, typeset.MapOps(r.scaledOutline(g.run, p.scale), g.m)...)
 			}
 			continue
 		}
 		for _, t := range p.runs {
-			c := *t
-			c.Origin = typeset.Point{X: p.x + t.Origin.X, Y: p.y + t.Origin.Y}
-			out = append(out, r.runOutline(&c)...)
+			c := p.placed(t)
+			out = append(out, r.scaledOutline(&c, p.scale)...)
 		}
 	}
 	return out
@@ -132,6 +168,7 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 	if depth > maxDepth {
 		return
 	}
+	r.unsupportedText(n)
 	pc := &posCtx{}
 	for i, k := range [4]string{"x", "y", "dx", "dy"} {
 		// A textPath has no positioning attributes (SVG 2, 11.8.1).
@@ -154,12 +191,7 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 			}
 			for _, ch := range c.Data {
 				switch ch {
-				case '\n', '\r':
-					if !preserve {
-						continue
-					}
-					ch = ' '
-				case '\t':
+				case '\n', '\r', '\t':
 					ch = ' '
 				}
 				tc.chars = append(tc.chars, textChar{r: ch, st: st, chain: chain, keep: true, pre: preserve, path: path, link: tc.link})
@@ -190,10 +222,29 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 	}
 }
 
-// collapseSpaces applies xml:space="default" (SVG 1.1, 10.15): runs of
-// spaces collapse to one, and leading and trailing spaces go. Newlines
-// were already removed and tabs turned into spaces as the characters were
-// collected.
+// unsupportedText warns of the attributes of the text content element n that
+// change its look and are not drawn: a textLength, and a rotate that turns
+// a character (SVG 1.1, 10.5).
+func (r *renderer) unsupportedText(n *html.Node) {
+	if l, ok := parseLength(attrOf(n, "textLength")); ok && l.v > 0 {
+		r.d.warn(warn.ContentUnsupported, warn.Approximated, "textLength is not applied: the text keeps the width its font gives it")
+	}
+	if strings.Trim(attrOf(n, "rotate"), "0., \t\r\n") != "" {
+		r.d.warn(warn.ContentUnsupported, warn.Approximated, "the rotate attribute of a text is not applied: its characters are drawn upright")
+	}
+}
+
+// collapseSpaces applies xml:space="default": runs of spaces collapse to
+// one, and leading and trailing spaces go. Line ends and tabs were turned
+// into spaces as the characters were collected.
+//
+// SVG 1.1, 10.15 removes line ends, which joins the words of two lines; CSS
+// Text 3, 4.1.3 makes one a space.
+//
+// # Corpus evidence
+//
+//   - probe, svg: Chromium 156 counts a space for a line end between two
+//     words, between two tspans and between Chinese characters.
 func collapseSpaces(chars []textChar) {
 	prevSpace := true
 	for i := range chars {
@@ -222,10 +273,13 @@ func collapseSpaces(chars []textChar) {
 // piece is a run of characters drawn together: one style, positioned at
 // its first character.
 type piece struct {
-	text   []rune
-	st     *style
-	x, y   float64
+	text []rune
+	st   *style
+	x, y float64
+	// runs are its glyph runs, in user units divided by scale, which is
+	// above 1 for a font size past [maxFontSize] alone.
 	runs   []*typeset.Text
+	scale  float64
 	width  float64
 	chunk  int
 	anchor anchor
@@ -406,9 +460,18 @@ func textStyle(st *style, fonts *text.Fonts, fb text.Fallback) text.Style {
 	}
 }
 
+// placed returns the run t of p at its place in the drawing, in the units of
+// p's runs.
+func (p *piece) placed(t *typeset.Text) typeset.Text {
+	c := *t
+	c.Origin = typeset.Point{X: p.x/p.scale + t.Origin.X, Y: p.y/p.scale + t.Origin.Y}
+	return c
+}
+
 // shapePiece shapes p with the text package and records its glyph runs
 // and advance.
 func (r *renderer) shapePiece(p *piece) {
+	p.scale = max(p.st.fontSize/maxFontSize, 1)
 	if !numeric.Positive(p.st.fontSize) || len(p.text) == 0 {
 		return
 	}
@@ -430,28 +493,26 @@ func (r *renderer) shapePiece(p *piece) {
 	defer para.Release()
 	line := para.Line(0, para.Len(), false)
 	for _, sp := range line.Spans {
-		p.ascent, p.descent = max(p.ascent, sp.Ascent), max(p.descent, sp.Descent)
+		p.ascent, p.descent = max(p.ascent, sp.Ascent*p.scale), max(p.descent, sp.Descent*p.scale)
 		if sp.Text != nil {
 			t := *sp.Text
 			p.runs = append(p.runs, &t)
 		}
 	}
-	p.width = line.Width
+	p.width = line.Width * p.scale
 }
 
 // drawPiece draws the glyph runs of p with its fill, then its stroke (SVG
 // 1.1, 10.10), each run stroked first under a paint-order that asks for
 // it (SVG 2, 13.8). A stroke of the fill's colour and opacity, solid, strokes
 // the glyph runs themselves, which keeps the text one object; any other
-// stroke, a gradient's included, strokes the glyphs' outlines as paths.
-func (r *renderer) drawPiece(p *piece, s sink) {
+// stroke, a gradient's included, strokes the glyphs' outlines as paths. box
+// is the bounding box of the text element, read for a paint server alone.
+func (r *renderer) drawPiece(p *piece, box bbox, s sink) {
 	st := p.st
 	if !st.visible || len(p.runs) == 0 {
 		return
 	}
-	box := bbox{}
-	box.add(typeset.Point{X: p.x, Y: p.y - st.fontSize})
-	box.add(typeset.Point{X: p.x + p.width, Y: p.y + float64(st.fontSize/4)})
 	fill, ok := r.flatPaint(st.fill, st, box, "text fill")
 	if st.fill.kind == paintNone {
 		ok = false
@@ -478,39 +539,49 @@ func (r *renderer) drawPiece(p *piece, s sink) {
 	paint := func(c typeset.Text, s sink) {
 		c.Color = fill
 		if strokeW > 0 {
-			c.Stroke = min(max(c.Stroke, strokeW), c.Size)
+			c.Stroke = min(max(c.Stroke, strokeW/p.scale), c.Size)
+		}
+		ts := s
+		if p.scale != 1 {
+			ts = s.with(scale(p.scale, p.scale))
 		}
 		if ok && !st.strokeFirst {
-			r.emit(s, &c)
+			r.emit(ts, &c)
 		}
 		if stroke != nil {
-			r.strokeRun(&c, stroke, outline, s)
+			r.strokeRun(r.scaledOutline(&c, p.scale), stroke, outline, s)
 		}
 		if ok && st.strokeFirst {
-			r.emit(s, &c)
+			r.emit(ts, &c)
 		}
 	}
 	if p.path != nil {
 		for _, g := range r.pathGlyphs(p) {
 			gs := s.with(g.m)
-			r.mark(gs, bbox{x0: g.run.Origin.X, y0: -p.ascent, x1: -g.run.Origin.X, y1: p.descent, ok: true}, p.link)
+			r.mark(gs, bbox{x0: -g.half, y0: -p.ascent, x1: g.half, y1: p.descent, ok: true}, p.link)
 			paint(*g.run, gs)
 		}
 		return
 	}
 	r.mark(s, bbox{x0: p.x, y0: p.y - p.ascent, x1: p.x + p.width, y1: p.y + p.descent, ok: true}, p.link)
 	for _, t := range p.runs {
-		c := *t
-		c.Origin = typeset.Point{X: p.x + t.Origin.X, Y: p.y + t.Origin.Y}
-		paint(c, s)
+		paint(p.placed(t), s)
 	}
 }
 
-// strokeRun strokes the glyph outlines of the run t with stroke, or fills
-// the outline of that stroke with outline when the stroke paints a
-// gradient.
-func (r *renderer) strokeRun(t *typeset.Text, stroke *typeset.Stroke, outline *typeset.Fill, s sink) {
+// scaledOutline returns the outlines of the glyphs of the run t scaled up by
+// k.
+func (r *renderer) scaledOutline(t *typeset.Text, k float64) []typeset.PathOp {
 	ops := r.runOutline(t)
+	if k != 1 {
+		return typeset.MapOps(ops, scale(k, k))
+	}
+	return ops
+}
+
+// strokeRun strokes the glyph outlines ops with stroke, or fills the outline
+// of that stroke with outline when the stroke paints a gradient.
+func (r *renderer) strokeRun(ops []typeset.PathOp, stroke *typeset.Stroke, outline *typeset.Fill, s sink) {
 	if len(ops) == 0 {
 		return
 	}

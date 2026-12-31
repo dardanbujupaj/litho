@@ -31,6 +31,7 @@ const ocrDPI = 300
 // operations again, so a caller asks only of a page that shows no text.
 func (r *Reader) drawnPictures(ctx context.Context, pg *document.Page, ops []content.Operation) ([]graphics.ImageBox, error) {
 	machine := graphics.NewMachine(boxToRect(pg.ViewedBox()))
+	machine.RefuseDeepForms = true
 	machine.IgnoreTextOps = true
 	machine.RecordImageBoxes = true
 	if _, err := typography.ExtractElements(ctx, r.doc, machine, pg, ops); err != nil {
@@ -91,7 +92,11 @@ func (r *Reader) runOCR(ctx context.Context, pg *document.Page, pictures []graph
 	name := ""
 	if shown := shownPictures(pictures, boxToRect(pg.ViewedBox())); len(shown) == 1 && shown[0].FormDepth == 0 && shown[0].Name != graphics.InlineImageName && upright(shown[0].CTM, pg.Rotate) {
 		budget := limits.WithDefaults(r.doc.Limits()).MaxImagePixels
-		for _, listed := range pdfimage.ExtractImages(ctx, r.doc, pg) {
+		listing, err := pdfimage.ExtractImages(ctx, r.doc, pg)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrOCRFailed, err)
+		}
+		for _, listed := range listing {
 			if area := int64(listed.Width) * int64(listed.Height); listed.Filename == shown[0].Name && area > 0 && area <= budget {
 				name = listed.Filename
 			}
@@ -159,7 +164,7 @@ func (r *Reader) ocrRender(ctx context.Context, pg *document.Page, withoutAnnota
 	if err != nil {
 		return nil, fmt.Errorf("drawing the page at %v dpi: %w", dpi, err)
 	}
-	if n := report.Unsupported[page.Skipped] + report.Unsupported[page.ImageOverBudget]; n > 0 {
+	if n := report.Unsupported[page.Skipped]; n > 0 {
 		return nil, fmt.Errorf("drawing the page at %v dpi left %d part(s) out", dpi, n)
 	}
 	return img, nil

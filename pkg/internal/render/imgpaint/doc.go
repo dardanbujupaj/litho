@@ -6,7 +6,8 @@
 // the image sampled at the inverse-mapped centre, so the edges of an image are
 // hard: a pixel is in or out. The loops run over the image's device bounding
 // box intersected with the canvas, never over the whole canvas, so painting
-// costs O(pixels covered × taps per pixel).
+// costs O(pixels covered × taps per pixel), and once the samples they cover
+// where a pixel covers more than maxBoxTaps of them.
 //
 // The colour comes from the decoder of pkg/internal/graphics/image as sRGB,
 // already colour managed; this package does no colour conversion. Opacity
@@ -25,8 +26,9 @@
 //     the share of the footprint it covers, so an exact 2:1 reduction
 //     averages exactly the two samples it covers and a 10:9 reduction takes
 //     a ninth of a neighbour, not half. Picking one sample there aliases.
-//     Past a footprint of maxBoxTaps samples the filter reads maxBoxTaps
-//     evenly spaced samples instead.
+//     Past a footprint of maxBoxTaps samples the image is first averaged
+//     into boxes of whole samples, which the filter then weighs the same way:
+//     every sample still counts, so a thin line fades and never vanishes.
 //   - Upsampling with /Interpolate true: bilinear between sample centres
 //     (ISO 32000-1, 8.9.5.3 asks for interpolation and leaves the method to
 //     the reader).

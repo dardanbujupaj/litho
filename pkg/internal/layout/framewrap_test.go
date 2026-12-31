@@ -3,6 +3,7 @@ package layout
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -92,6 +93,32 @@ func TestFrameWrap_PassesHoldOneLayoutAtOnce(t *testing.T) {
 	once, wrapped := peak(css.FrameWrapThrough), peak(css.FrameWrapRight)
 	if wrapped > once*5/4 {
 		t.Errorf("the wrapped flow peaks at %d bytes, past 5/4 of the %d of one layout", wrapped, once)
+	}
+}
+
+// TestWrapPasses_EndWithTheReason lays a document out again while each
+// layout places one more float of css.Office.WordAnchor, within the work the
+// engine spends on it, and a few times for a box that only moves.
+func TestWrapPasses_EndWithTheReason(t *testing.T) {
+	t.Parallel()
+	var p wrapPasses
+	seeds := []wrapSeed{{}}
+	for i := range maxWrapPasses - 1 {
+		if got := p.refuses(seeds, 1); got != "" {
+			t.Fatalf("layout %d for a moving frame: %s", i, got)
+		}
+	}
+	for i := range 100 {
+		seeds = append(seeds, wrapSeed{node: &Node{}})
+		if got := p.refuses(seeds, maxWordWork/100); got != "" {
+			t.Fatalf("float %d: %s", i, got)
+		}
+	}
+	if got := p.refuses(append(seeds, wrapSeed{node: &Node{}}), 1); !strings.Contains(got, "past the first 100 ") {
+		t.Errorf("past the work: %q", got)
+	}
+	if got := p.refuses(seeds, 1); !strings.Contains(got, "a frame still moves") {
+		t.Errorf("a frame that keeps moving: %q", got)
 	}
 }
 
@@ -276,5 +303,30 @@ func TestFrameWrap_PushedEmptyLineFloat(t *testing.T) {
 				t.Errorf("lines %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestFrameWrap_ThousandsOfPageExclusions keeps the lines of the last page
+// clear of its areas, whatever the number of the areas before them.
+func TestFrameWrap_ThousandsOfPageExclusions(t *testing.T) {
+	pb := page(100, 60)
+	pb.Margin = [4]float64{px(10), 0, 0, px(10)}
+	areas := make([]PageExclusion, 0, maxFloats+2)
+	for range maxFloats {
+		areas = append(areas, PageExclusion{X: px(200), Y: px(40), Width: px(1), Height: px(1), Wrap: css.FrameWrapBoth})
+	}
+	areas = append(areas,
+		PageExclusion{X: px(10), Y: px(20), Width: px(40), Height: px(10), Wrap: css.FrameWrapBoth},
+		PageExclusion{X: 0, Y: px(40), Width: px(100), Height: px(10), Wrap: css.FrameWrapBoth})
+	pb.Exclusions = &areas
+	paras := make([]*Node, 0, 6)
+	for _, s := range []string{"a", "b", "c", "d", "e", "f"} {
+		paras = append(paras, wpara(s))
+	}
+	res := run(t, doc(paras...), pb)
+	for n, want := range map[int]string{1: "a@10,18 b@50,28 c@10,38 d@10,58 ", 2: "e@10,18 f@50,28 "} {
+		if got := linePlaces(res, n); got != want {
+			t.Errorf("page %d lines %s, want %s", n, got, want)
+		}
 	}
 }

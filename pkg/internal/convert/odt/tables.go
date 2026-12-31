@@ -83,7 +83,7 @@ type tableBuild struct {
 //     columns and no style prints across the page's text area, its
 //     columns a third of it each.
 func (b *builder) table(c *odf.Element, ctx blockCtx) []*layout.Node {
-	props := b.styles.Resolve(b.scope, odf.FamilyTable, c.A(odf.NSTable, "style-name"), odf.TableProps)
+	props := b.resolve(odf.FamilyTable, c.A(odf.NSTable, "style-name"), odf.TableProps)
 	st := baseStyle()
 	st.Display = css.Table
 	st.TableLayout = css.TableFixed
@@ -118,7 +118,7 @@ func (b *builder) table(c *odf.Element, ctx blockCtx) []*layout.Node {
 	}
 	if v := props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 	}
 	if strings.HasPrefix(props.Get("style:writing-mode"), "rl") {
@@ -208,7 +208,7 @@ func (b *builder) tableParts(el *odf.Element, tb *tableBuild, header bool) []*la
 func (b *builder) column(c *odf.Element) *layout.Node {
 	st := baseValue()
 	st.Display = css.TableColumn
-	props := b.styles.Resolve(b.scope, odf.FamilyColumn, c.A(odf.NSTable, "style-name"), odf.ColumnProps)
+	props := b.resolve(odf.FamilyColumn, c.A(odf.NSTable, "style-name"), odf.ColumnProps)
 	if w, ok := odf.Length(props.Get("style:column-width")); ok && w > 0 {
 		st.Width = css.Pts(w)
 	}
@@ -221,7 +221,7 @@ func (b *builder) row(c *odf.Element, tb *tableBuild, header bool) *layout.Node 
 	sv := baseValue()
 	st := &sv
 	st.Display = css.TableRow
-	props := b.styles.Resolve(b.scope, odf.FamilyRow, c.A(odf.NSTable, "style-name"), odf.RowProps)
+	props := b.resolve(odf.FamilyRow, c.A(odf.NSTable, "style-name"), odf.RowProps)
 	if h, ok := odf.Length(props.Get("style:row-height")); ok && h > 0 {
 		st.Height = css.Pts(h)
 		applyExactHeight(st, props.Get("style:use-optimal-row-height") != "true")
@@ -235,7 +235,7 @@ func (b *builder) row(c *odf.Element, tb *tableBuild, header bool) *layout.Node 
 	}
 	if v := props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 	}
 	fill, filled := b.rowFill(c)
@@ -283,7 +283,7 @@ func (b *builder) cell(c *odf.Element, tb *tableBuild, header bool) *layout.Node
 	sv := baseValue()
 	st := &sv
 	st.Display = css.TableCell
-	props := b.styles.Resolve(b.scope, odf.FamilyCell, c.A(odf.NSTable, "style-name"), odf.CellProps)
+	props := b.resolve(odf.FamilyCell, c.A(odf.NSTable, "style-name"), odf.CellProps)
 	var pad [4]float64
 	st.Border, pad = foldBox(st.Border, pad, props)
 	strokeBorders(st)
@@ -294,13 +294,13 @@ func (b *builder) cell(c *odf.Element, tb *tableBuild, header bool) *layout.Node
 	st.Padding[css.Bottom] = css.Pts(writerTwips(pad[css.Bottom]))
 	if v := props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 	}
 	// Writer closes a cell's border at a page cut and opens it again on
 	// the next page.
 	st.BoxDecorationBreak = css.DecorationCloneAll
-	applyWritingMode(st, writingMode(props))
+	b.applyWritingMode(st, writingMode(props))
 	st.VerticalAlign = css.VerticalAlign{Kind: css.AlignTop}
 	if k, ok := cellAligns[props.Get("style:vertical-align")]; ok {
 		st.VerticalAlign = css.VerticalAlign{Kind: k}

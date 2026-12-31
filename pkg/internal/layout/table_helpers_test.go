@@ -142,3 +142,9 @@ func deep(n *Node, m ...func(*css.Style)) *Node {
 func normalLH(s *css.Style) { s.LineHeight = css.Dimension{Kind: css.Normal} }
 
 func fixedLayout(s *css.Style) { s.TableLayout = css.TableFixed }
+
+// percentWide returns the modifiers of a box of width f of its containing block,
+// f a fraction, and of m.
+func percentWide(f float64, m ...func(*css.Style)) []func(*css.Style) {
+	return append(m, func(s *css.Style) { s.Width = pct(f) })
+}

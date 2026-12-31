@@ -14,11 +14,6 @@ import (
 // presentation drawings' elements of the same names hold.
 const NSChartDrawing = "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing"
 
-// MaxChartShapes caps the anchors [ChartShapes] returns.
-// Anti-DoS guard, not spec-mandated: a chart carries a few callouts and
-// arrows.
-const MaxChartShapes = 256
-
 // ChartShape is one anchor of a chart's drawing part.
 type ChartShape struct {
 	// X, Y, Width and Height place the anchor's objects in fractions of
@@ -30,13 +25,6 @@ type ChartShape struct {
 	// Objects lists the anchor's shapes, groups, pictures, connectors and
 	// graphic frames, in the chart drawing namespace.
 	Objects []*Element
-}
-
-// ChartShapes returns the first [MaxChartShapes] of [AllChartShapes] and
-// reports whether the root holds more.
-func ChartShapes(root *Element) ([]ChartShape, bool) {
-	all := AllChartShapes(root)
-	return all[:min(len(all), MaxChartShapes)], len(all) > MaxChartShapes
 }
 
 // AllChartShapes reads the anchors of a chart drawing part's root

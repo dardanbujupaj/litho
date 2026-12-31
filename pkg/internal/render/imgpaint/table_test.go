@@ -39,6 +39,7 @@ func TestDrawTabledColumns(t *testing.T) {
 		{name: "interpolated and clipped", w: 90, h: 60, m: geom.Matrix{80.3, 0, 0, 50.7, 3.4, 5.2}, interpolate: true, clip: true},
 		{name: "flipped both ways", w: 90, h: 60, m: geom.Matrix{-80.3, 0, 0, -50.7, 85.1, 57.9}, interpolate: true},
 		{name: "reduced", w: 30, h: 20, m: geom.Matrix{17.3, 0, 0, 15.9, 1.4, 2.2}},
+		{name: "reduced past the taps", w: 30, h: 20, m: geom.Matrix{2.3, 0, 0, 2.1, 1.4, 2.2}, masks: Masks{Mask: plane(37, 23, false), SMask: plane(200, 7, true)}},
 		{name: "own-grid mask", w: 90, h: 60, m: geom.Matrix{80.3, 0, 0, 50.7, 3.4, 5.2}, masks: Masks{Mask: plane(37, 23, false), SMask: plane(200, 7, true)}},
 		{name: "matte", w: 90, h: 60, m: geom.Matrix{80.3, 0, 0, 50.7, 3.4, 5.2}, masks: Masks{SMask: plane(37, 23, false), Matte: []float32{0.2, 0.5, 0.9}}},
 		{name: "wider than the table", w: maxTabledColumns + 9, h: 3, m: geom.Matrix{maxTabledColumns + 7.5, 0, 0, 2.8, 0.7, 0.1}, interpolate: true},

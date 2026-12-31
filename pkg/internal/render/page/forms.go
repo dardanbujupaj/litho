@@ -10,9 +10,12 @@ import (
 // maxCachedFormOperators bounds the operators of the parsed form XObjects
 // one [formCache] keeps. Anti-DoS guard, not spec-mandated: a page that paints
 // a form many times, as a two-up page paints the same form twice, parses it
-// once, and past the bound a form is parsed again on each use. 1<<20 is
-// twice the operators of the heaviest real page, 608,043 on page 1 of pdfjs
-// issue21089.pdf (see [maxRenderOperators]).
+// once, and past the bound a form is parsed again on each use, which draws the
+// same page.
+//
+// # Corpus evidence
+//
+//   - pdfjs issue21089.pdf: page 1 runs 608,043 operators, under the bound.
 const maxCachedFormOperators = 1 << 20
 
 // formCache keeps the parsed content of form XObjects by reference: the
@@ -27,7 +30,7 @@ type formCache struct {
 }
 
 func newFormCache() *formCache {
-	return &formCache{ops: make(map[ast.PdfIndirectRef][]content.Operation)}
+	return &formCache{}
 }
 
 // get returns the operations kept for ref.
@@ -46,13 +49,18 @@ func (c *formCache) put(ref ast.PdfIndirectRef, ops []content.Operation) {
 	if _, ok := c.ops[ref]; ok || c.count+len(ops) > maxCachedFormOperators {
 		return
 	}
+	// Made on the first form kept: most pages paint none.
+	if c.ops == nil {
+		c.ops = make(map[ast.PdfIndirectRef][]content.Operation)
+	}
 	c.ops[ref] = ops
 	c.count += len(ops)
 }
 
 // formContent parses the content of the form XObject stream, ref, as
 // [content.ParsePageContent] reads a form for the renderer, once per render,
-// or once across the renders sharing [Options.Shared].
+// or once across the renders sharing [Options.Shared], while
+// [maxCachedFormOperators] has room for it.
 func (r *renderer) formContent(ref ast.PdfIndirectRef, stream ast.PdfStream) ([]content.Operation, error) {
 	if ref.ObjectNum == 0 {
 		return content.ParsePageContent(r.ctx, r.doc, stream, content.SplitGluedOperators(), content.InlineImageData(), content.ViewerFilterChains())

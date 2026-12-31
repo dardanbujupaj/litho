@@ -189,11 +189,15 @@ func placeOf(chain []*ooxml.Element) (placement, bool) {
 	return placement{}, false
 }
 
-// place sets s's box, rotation and flips from chain, false when no shape
-// of the chain places it.
-func place(s *slides.Shape, chain []*ooxml.Element) bool {
+// place sets the box, rotation and flips of s, the shape of el, from chain,
+// false when no shape of the chain places it: a placeholder prints nothing, as
+// in PowerPoint, another shape is left out with a warning.
+func (r *reader) place(s *slides.Shape, el *ooxml.Element, chain []*ooxml.Element) bool {
 	p, ok := placeOf(chain)
 	if !ok {
+		if _, isPh := phOf(el); !isPh {
+			r.warn(warn.ContentUnsupported, warn.Omitted, "a shape or a picture without a position is left out")
+		}
 		return false
 	}
 	s.Box, s.Rotation, s.FlipH, s.FlipV = p.box, p.rot, p.flipH, p.flipV
@@ -262,9 +266,9 @@ func (r *reader) jump(part string, h *ooxml.Element) int {
 		_, to, _ := strings.Cut(action, "jump=")
 		switch to {
 		case "nextslide":
-			n = r.cur + 1
+			n, r.ofSlide = r.cur+1, true
 		case "previousslide":
-			n = r.cur - 1
+			n, r.ofSlide = r.cur-1, true
 		case "firstslide":
 			n = 1
 		case "lastslide":
@@ -324,9 +328,7 @@ func (r *reader) autoShape(c *shapeCtx, el *ooxml.Element) *slides.Shape {
 	}
 	s := &slides.Shape{Kind: slides.KindGeometry, Name: attr(nv, "name"), Href: r.href(c.part, nv.Child(ooxml.NSA, "hlinkClick")), Jump: r.jump(c.part, nv.Child(ooxml.NSA, "hlinkClick"))}
 	s.Alt, s.Decorative = ooxml.Describe(nv)
-	if !place(s, chain) {
-		// Impress drops a placeholder neither the slide, its layout nor
-		// its master places.
+	if !r.place(s, el, chain) {
 		return nil
 	}
 	s.Geometry = r.geometryOf(chain)
@@ -339,7 +341,7 @@ func (r *reader) autoShape(c *shapeCtx, el *ooxml.Element) *slides.Shape {
 	if boolAttr(el, "useBgFill", false) && c.bg != nil {
 		// A shape filled with the background of a slide without one is
 		// white, as the slide prints.
-		s.Fill = *c.bg
+		s.Fill, r.ofSlide = *c.bg, true
 		if s.Fill.Kind == slides.FillNone {
 			s.Fill = slides.Fill{Kind: slides.FillSolid, Color: css.Color{R: 1, G: 1, B: 1, A: 1}}
 		}
@@ -485,18 +487,17 @@ func (r *reader) effects(fc *fillCtx, chain []*ooxml.Element, style *ooxml.Eleme
 		}
 		ext, hasExt := fc.sc.color(sc.Extrusion, fc.ph)
 		side := ooxml.ExtrusionColor(ext, s.Line.Color, fill, hasExt, s.Line.Width > 0 && s.Line.Color.A > 0)
-		scene.Side = typeset.Color{R: side.R, G: side.G, B: side.B, A: side.A}
+		scene.Side = typeset.Color(side)
 		s.Scene = &scene
 		return
 	}
 }
 
-// fixGradient turns a shape's linear gradient so it keeps the direction
-// PowerPoint gives it on the page: the gradient's angle turned by the
-// shape's whole rotation, or, when the gradient does not rotate with the
-// shape (20.1.8.33 gradFill rotWithShape false), by its camera's turn
-// alone, not its own rotation turn (20.1.7.6 xfrm rot): the camera turns
-// the shape as drawn, its fill with it.
+// fixGradient keeps a shape's linear gradient that does not rotate with it
+// (20.1.8.33 gradFill rotWithShape false) in the direction PowerPoint gives
+// it on the page: turned by the shape's camera alone, not by its own rotation
+// turn (20.1.7.6 xfrm rot), for the camera turns the shape as drawn, its fill
+// with it.
 //
 // # Corpus evidence
 //
@@ -504,23 +505,27 @@ func (r *reader) effects(fc *fillCtx, chain []*ooxml.Element, style *ooxml.Eleme
 //     left-to-right gradient that does not rotate with it, turned a
 //     quarter anticlockwise by its camera, prints its gradient from the
 //     bottom up.
+//   - govdocs/pptx: 036/036279's arrows turned by 10 to 52 degrees and
+//     427/427950's arrow flipped about the horizontal and turned by 21, of
+//     a top-to-bottom gradient that does not rotate with them, print it
+//     straight down the page.
 func fixGradient(s *slides.Shape, chain []*ooxml.Element, turn float64) {
 	if s.Fill.Kind != slides.FillGradient || s.Fill.Gradient.Radial {
 		return
 	}
-	page := s.Rotation
 	for _, el := range chain {
 		if g := spPr(el).Child(ooxml.NSA, "gradFill"); g != nil {
-			if v, ok := g.Attr("rotWithShape"); ok && !ooxml.OnOff(v, true) {
-				page = s.Rotation - turn
+			if v, ok := g.Attr("rotWithShape"); ok && !ooxml.OnOff(v, true) && turn != 0 {
+				g := *s.Fill.Gradient
+				g.Upright = turn
+				if s.FlipH != s.FlipV {
+					// Under one flip the shape's own space turns the other way.
+					g.Upright = -turn
+				}
+				s.Fill.Gradient = &g
 			}
 			break
 		}
-	}
-	if d := page - s.Rotation; d != 0 {
-		g := *s.Fill.Gradient
-		g.Angle = math.Mod(g.Angle+d+720, 360)
-		s.Fill.Gradient = &g
 	}
 }
 
@@ -565,14 +570,11 @@ func (r *reader) group(c *shapeCtx, el *ooxml.Element) (*slides.Shape, error) {
 func union(kids []*slides.Shape) typeset.Rect {
 	var u typeset.Rect
 	for i, k := range kids {
-		b := k.Box
 		if i == 0 {
-			u = b
+			u = k.Box
 			continue
 		}
-		x0, y0 := min(u.X, b.X), min(u.Y, b.Y)
-		x1, y1 := max(u.X+u.Width, b.X+b.Width), max(u.Y+u.Height, b.Y+b.Height)
-		u = typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
+		u = u.Union(k.Box)
 	}
 	return u
 }

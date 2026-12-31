@@ -102,6 +102,10 @@ type Document struct {
 	Computed func(*Document)
 	// computed marks a book whose cells hold their formulas' results.
 	computed bool
+	// grids holds, once the formulas are computed, the grid of each sheet the
+	// rules of the conditional formats read, shared by the sheets that hold
+	// them.
+	grids []*grid
 	// GeneralDecimals, when LimitGeneral is set, is the most decimals a
 	// number in the General format shows under Calc's rules, rounded to
 	// them (ODF 1.3 Part 3, 20.255 style:decimal-places of the default
@@ -193,7 +197,8 @@ type Sheet struct {
 	Notes []Note
 	// Pivots are the sheet's pivot tables, whose output the builder
 	// computes from their source cells and writes over the sheet's cells,
-	// as Calc rebuilds a pivot table when it loads a workbook.
+	// as Calc rebuilds a pivot table when it loads a workbook. Under
+	// [Document.ExcelRules] the cells stay as the file saved them.
 	Pivots []Pivot
 	// Traces are the formula traces the sheet's cells record, in the
 	// order Calc applied them (ODF 1.3 Part 3, 9.3.3 table:operation): the
@@ -255,8 +260,8 @@ type Conditional struct {
 }
 
 // Rule is one rule of a conditional format. The builder evaluates the
-// kinds whose operands are the cell's own value and constants, and
-// reports the rest.
+// rules it can, comparing the cell's value with constants or computing the
+// rule's formula, and reports the rest.
 type Rule struct {
 	// Kind says how the rule is evaluated.
 	Kind RuleKind
@@ -1083,7 +1088,7 @@ type DrawingLink struct {
 
 // Drawing is a picture or a chart placed on a sheet (ECMA-376 Part 1,
 // 20.5.2 the spreadsheet drawing anchors; ODF 1.3 Part 3, 10.4 draw:frame
-// in a table:shapes element or a cell). Exactly one of Picture and Chart
+// in a table:shapes element or a cell). At most one of Picture and Chart
 // is set.
 type Drawing struct {
 	// From is the cell the drawing's top-left corner sits in, with the
@@ -1228,7 +1233,8 @@ type Anchor struct {
 // file's fields to the source's columns and Calc's settings; the builder
 // computes the output from the source cells and writes it at Row and
 // Column after emptying Clear, laid out, captioned, framed and styled as
-// Calc's DataPilot output is.
+// Calc's DataPilot output is, unless [Document.ExcelRules] keeps the cells
+// the file saved.
 type Pivot struct {
 	// Name is the pivot table's name, for warnings.
 	Name string

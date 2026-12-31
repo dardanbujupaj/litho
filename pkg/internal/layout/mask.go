@@ -94,7 +94,7 @@ func (p *painter) maskOf(b *box) *typeset.SoftMask {
 	}
 	all := drawn[0].clip
 	for _, l := range drawn[1:] {
-		all = union(all, l.clip)
+		all = all.Union(l.clip)
 	}
 	var acc []typeset.Fragment
 	for i, l := range slices.Backward(drawn) {
@@ -112,7 +112,7 @@ func (p *painter) maskOf(b *box) *typeset.SoftMask {
 			acc = append(acc, &typeset.Group{Opacity: 1, Blend: typeset.BlendExclusion, Content: v})
 		case css.CompositeSubtract:
 			acc = []typeset.Fragment{
-				&typeset.Path{Ops: rectOps(all), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}},
+				&typeset.Path{Ops: typeset.RectOps(all), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}},
 				&typeset.Group{Opacity: 1, Blend: typeset.BlendDifference, Transparency: &typeset.TransparencyGroup{Isolated: true}, Content: acc},
 				&typeset.Group{Opacity: 1, Blend: typeset.BlendMultiply, Content: v},
 			}
@@ -126,10 +126,10 @@ func (p *painter) maskOf(b *box) *typeset.SoftMask {
 // luminance, or white through the layer's alpha. Outside its clip box a
 // layer's value is 0 (CSS Masking 1, 6.4).
 func maskValue(l maskLayer) []typeset.Fragment {
-	black := &typeset.Path{Ops: rectOps(l.clip), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}
+	black := &typeset.Path{Ops: typeset.RectOps(l.clip), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}
 	value := l.frags
 	if !l.luminance {
-		white := &typeset.Path{Ops: rectOps(l.clip), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}}
+		white := &typeset.Path{Ops: typeset.RectOps(l.clip), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}}
 		value = []typeset.Fragment{&typeset.Group{Opacity: 1, Transparency: &typeset.TransparencyGroup{
 			Isolated: true, Mask: &typeset.SoftMask{Kind: typeset.MaskAlpha, Content: l.frags},
 		}, Content: []typeset.Fragment{white}}}
@@ -152,8 +152,8 @@ func (p *painter) maskLayer(b *box, l css.MaskLayer) maskLayer {
 		if m := p.maskRef; m != nil {
 			clip = m.clip.r
 		}
-		if d, ok := p.descendantBounds(b, maxMaskBoundsBoxes); ok {
-			clip = union(clip, d)
+		if d, ok := p.descendantBounds(b); ok {
+			clip = clip.Union(d)
 		}
 	}
 	out := maskLayer{clip: clip, op: l.Composite, luminance: l.Mode == css.MaskLuminance}
@@ -162,7 +162,7 @@ func (p *painter) maskLayer(b *box, l css.MaskLayer) maskLayer {
 			// A mask element is laid out by its own attributes; its
 			// mask-type decides match-source (CSS Masking 1, 6.3).
 			out.luminance = l.Mode == css.MaskLuminance || l.Mode == css.MaskMatchSource && !alpha
-			out.frags = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}, Content: frags}}
+			out.frags = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{}}, Content: frags}}
 			return out
 		}
 	}
@@ -192,40 +192,62 @@ func (p *painter) maskLayer(b *box, l css.MaskLayer) maskLayer {
 // maskClipped returns the layer out painting frags within its clip box.
 func maskClipped(out maskLayer, frags []typeset.Fragment, clip typeset.Rect) maskLayer {
 	if len(frags) > 0 {
-		frags = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}, Content: frags}}
+		frags = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{}}, Content: frags}}
 	}
 	out.frags = frags
 	return out
 }
 
-// maxMaskBoundsBoxes caps the boxes descendantBounds visits. Anti-DoS
-// guard, not spec-mandated: a masked element holds a handful of boxes;
-// past the cap the bounds of the boxes visited stand for all of them.
-const maxMaskBoundsBoxes = 4096
-
 // descendantBounds returns the union of the border boxes of b's
-// descendants in flow coordinates, b's own relative offset in force,
-// visiting at most n boxes; false for none.
-func (p *painter) descendantBounds(b *box, n int) (typeset.Rect, bool) {
-	var out typeset.Rect
-	set := false
-	stack := slices.Clone(b.kids)
-	for len(stack) > 0 && n > 0 {
-		k := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		n--
+// descendants where they paint, b's own relative offset in force; false for
+// none.
+func (p *painter) descendantBounds(b *box) (typeset.Rect, bool) {
+	m := p.boundsBelow(b)
+	m.r.X, m.r.Y = m.r.X+p.dx, m.r.Y+p.dy
+	return m.r, m.any
+}
+
+// maskBounds is the union of the border boxes of the descendants of a box,
+// any false for a box without any.
+type maskBounds struct {
+	r   typeset.Rect
+	any bool
+}
+
+// boundsBelow returns the union of the border boxes of b's descendants in
+// flow coordinates, each moved by its relative offset and by those of the
+// boxes around it up to b, b's own left out. It keeps the answer for the
+// boxes with a mask, so that masks nested in one another read the boxes
+// they share once.
+func (p *painter) boundsBelow(b *box) maskBounds {
+	if m, ok := p.maskBounds[b]; ok {
+		return m
+	}
+	var out maskBounds
+	add := func(r typeset.Rect) {
+		if out.any {
+			r = out.r.Union(r)
+		}
+		out = maskBounds{r: r, any: true}
+	}
+	for _, k := range b.kids {
+		ox, oy := 0.0, 0.0
 		if k.kind != kindText && k.kind != kindBreak {
-			ox, oy := offset(k)
-			r := typeset.Rect{X: k.x + p.dx + ox, Y: k.y + p.dy + oy, Width: k.borderW(), Height: k.borderH()}
-			if r.Width > 0 && r.Height > 0 {
-				if set {
-					out = union(out, r)
-				} else {
-					out, set = r, true
-				}
+			ox, oy = offset(k)
+			if w, h := k.borderW(), k.borderH(); w > 0 && h > 0 {
+				add(typeset.Rect{X: k.x + ox, Y: k.y + oy, Width: w, Height: h})
 			}
 		}
-		stack = append(stack, k.kids...)
+		if below := p.boundsBelow(k); below.any {
+			below.r.X, below.r.Y = below.r.X+ox, below.r.Y+oy
+			add(below.r)
+		}
 	}
-	return out, set
+	if len(b.st.Mask.Images) > 0 {
+		if p.maskBounds == nil {
+			p.maskBounds = map[*box]maskBounds{}
+		}
+		p.maskBounds[b] = out
+	}
+	return out
 }

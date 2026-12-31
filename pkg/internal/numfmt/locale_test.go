@@ -1391,3 +1391,43 @@ func TestWithLocale_NumberInTextFormat(t *testing.T) {
 		}
 	}
 }
+
+// TestDateOrder_PassesOverQuotes reads the order of a date from its keywords,
+// not from the letters of a quoted text.
+func TestDateOrder_PassesOverQuotes(t *testing.T) {
+	t.Parallel()
+	for code, want := range map[string]string{
+		`"day "yyyy/mm/dd`:         "YMD",
+		`mm" de "dd" my "yyyy`:     "MDY",
+		`"y"dd"y"mm"d"yyyy`:        "DMY",
+		`yyyy"dmy"`:                "DMY",
+		`yyyy"m"dd"unclosed mm`:    "YDM",
+		`[$-411]yyyy"年"mm"月"dd"日"`: "YMD",
+	} {
+		if got := dateOrder(code); got != want {
+			t.Errorf("dateOrder(%q) = %q, want %q", code, got, want)
+		}
+	}
+}
+
+// TestWithLocale_KeepsSignedDates writes a negative system date of the 1904
+// date system signed in every locale ([Format.SignedDates]).
+func TestWithLocale_KeepsSignedDates(t *testing.T) {
+	t.Parallel()
+	v := Value{Kind: Number, Number: epoch1904 - 1}
+	for code, want := range map[string]string{
+		`[$-F800]dddd\,\ mmmm\ dd\,\ yyyy`: "-Samstag, 2. Januar 1904",
+		"yyyy-mm-dd":                       "-1904-01-02",
+	} {
+		f, err := Parse(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := f.Excel().SignedDates().WithLocale(models.LocaleDeDE).Apply(v); r.Text != want || r.Hash {
+			t.Errorf("%s of the day before the 1904 system = %q, want %q", code, r.Text, want)
+		}
+		if r := f.Excel().WithLocale(models.LocaleDeDE).Apply(Value{Kind: Number, Number: -1}); !r.Hash {
+			t.Errorf("%s of -1 in the 1900 system = %q, want a cell of #", code, r.Text)
+		}
+	}
+}

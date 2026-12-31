@@ -113,7 +113,7 @@ func runValidationCounted(ctx context.Context, doc *document.Document, profile s
 	}
 	ctx, tally := withRunTally(ctx)
 	ctx = withSharedPageContents(ctx)
-	defer releasePageReadings(ctx)
+	defer releaseRunReadings(ctx)
 	doc.SetComplianceMode(true)
 	defer doc.SetComplianceMode(false)
 
@@ -130,7 +130,6 @@ func runValidationCounted(ctx context.Context, doc *document.Document, profile s
 		return nil, nil, err
 	}
 	ctx = withSweptObjects(ctx, sweep)
-	ctx = withParentTreeIndexes(ctx, doc)
 
 	violations, err := runCheckGroups(ctx, doc, catalog, profile, groups)
 	if err != nil {

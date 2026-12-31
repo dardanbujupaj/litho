@@ -11,13 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxXMPDepth caps the element nesting level while walking XMP. Anti-DoS
-// guard, not spec-mandated: real packets rarely nest deeper than ~10 levels
-// (x:xmpmeta → rdf:RDF → rdf:Description → property → rdf:Alt → rdf:li). A
-// cap of 1000 leaves two orders of magnitude of headroom and bounds CPU on
-// pathological input from a malicious producer.
-const maxXMPDepth = 1000
-
 // xmpPropertyForm describes how an XMP property is expressed in the
 // serialized XML: as a child element of rdf:Description, or as a
 // namespaced attribute on an rdf:Description start tag.
@@ -252,9 +245,6 @@ func findChildElementRange(dec *xml.Decoder, xmp []byte, descName xml.Name, nsUR
 				return xmpPropertyLocation{}, false
 			}
 			depth++
-			if depth > maxXMPDepth {
-				return xmpPropertyLocation{}, false
-			}
 		case xml.EndElement:
 			depth--
 			if depth == 0 && t.Name == descName {
@@ -266,9 +256,7 @@ func findChildElementRange(dec *xml.Decoder, xmp []byte, descName xml.Name, nsUR
 
 // consumeElement drains tokens from dec until it has consumed the
 // matching EndElement for name. Returns the byte offset immediately
-// after the EndElement, or 0 and false on error. The nesting depth
-// is capped at [maxXMPDepth] so pathological input cannot block the
-// decoder indefinitely.
+// after the EndElement, or 0 and false on error.
 func consumeElement(dec *xml.Decoder, name xml.Name) (int, bool) {
 	depth := 1
 	for {
@@ -279,9 +267,6 @@ func consumeElement(dec *xml.Decoder, name xml.Name) (int, bool) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			depth++
-			if depth > maxXMPDepth {
-				return 0, false
-			}
 		case xml.EndElement:
 			depth--
 			if depth == 0 && t.Name == name {

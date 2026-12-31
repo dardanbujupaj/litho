@@ -59,7 +59,7 @@ func (r *reader) effects(p odf.Props, s *slides.Shape) {
 			op = min(max(v, 0), 1)
 		}
 		s.Shadow = &slides.Shadow{
-			Color: cssColor(c), Opacity: op, ScaleX: 1, ScaleY: 1,
+			Color: c.CSS(), Opacity: op, ScaleX: 1, ScaleY: 1,
 			OffsetX: length("draw:shadow-offset-x", poolShadowOffset),
 			OffsetY: length("draw:shadow-offset-y", poolShadowOffset),
 			Blur:    max(length("loext:shadow-blur", 0), 0),
@@ -75,7 +75,7 @@ func (r *reader) effects(p odf.Props, s *slides.Shape) {
 			op = min(max(1-v, 0), 1)
 		}
 		if op > 0 {
-			s.Glow = &slides.Glow{Color: cssColor(c), Opacity: op, Radius: rad}
+			s.Glow = &slides.Glow{Color: c.CSS(), Opacity: op, Radius: rad}
 		}
 	}
 	if rad := length("loext:softedge-radius", 0); rad > 0 {

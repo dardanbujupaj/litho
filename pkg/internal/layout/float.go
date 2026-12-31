@@ -104,7 +104,11 @@ func (f floatRect) areaOver(y, h float64) (float64, float64, bool) {
 // bfc is the state of one block formatting context: the floats placed in
 // it (CSS 2.1, 9.4.1 and 9.5).
 type bfc struct {
+	// floats is changed by [bfc.add], [bfc.truncate], [bfc.shiftFloat] and
+	// [bfc.changed] alone, which keep chunks, what each run of
+	// [floatsPerChunk] of them comes to.
 	floats []floatRect
+	chunks []floatChunk
 	// cols and mcol, in the column flow of a container whose columns
 	// differ in width, narrow the band of a column narrower than the flow
 	// at its end edge.
@@ -117,17 +121,158 @@ type bfc struct {
 	outer, near []floatRect
 }
 
-// at returns the floats a line at y may meet: those of c, and the ones of
-// c.outer moved to where the column y lies in finds them. The caller
-// changes none.
-func (c *bfc) at(y float64) []floatRect {
-	if len(c.outer) == 0 || len(c.cols.frags) == 0 {
+// floatsPerChunk is how many floats of a formatting context one
+// [floatChunk] sums up.
+const floatsPerChunk = 32
+
+// floatChunk is what a run of the floats of a formatting context comes to:
+// a query skips the runs that cannot answer it, so a page of a gallery of
+// floats reads its own floats and a word for each run of the others.
+type floatChunk struct {
+	// top and bottom bound the rectangles of the run.
+	top, bottom float64
+	// start is the lowest top of its CSS floats, the initial letters left
+	// out: a later float goes no higher (CSS 2.1, 9.5.1, rule 5).
+	start float64
+	// floats and letters are the lowest bottoms of its CSS floats and of
+	// its initial letters, by side, and inside the lowest bottom of the
+	// ones that count toward their container's height ([bfc.bottom]).
+	floats, letters [css.FloatRight + 1]float64
+	inside          float64
+	// office reports an exclusion of css.Office.WordAnchor or of a wrapped
+	// box, both one of css.FrameWrapBoth.
+	office, both bool
+	// tries counts the places its float areas give a line to try
+	// ([bfc.shapeTries]), 0 without any.
+	tries int
+}
+
+// noFloats is the [floatChunk] of no float.
+func noFloats() floatChunk {
+	none := math.Inf(-1)
+	return floatChunk{
+		top: math.Inf(1), bottom: none, start: none, inside: none,
+		floats: [css.FloatRight + 1]float64{none, none, none}, letters: [css.FloatRight + 1]float64{none, none, none},
+	}
+}
+
+// add adds the float f to what k comes to.
+func (k *floatChunk) add(f *floatRect) {
+	k.top, k.bottom = min(k.top, f.y0), max(k.bottom, f.y1)
+	switch {
+	case f.wrap != css.FrameWrapThrough:
+		k.office = true
+		k.both = k.both || f.wrap == css.FrameWrapBoth
+	case f.initial:
+		k.letters[f.side] = max(k.letters[f.side], f.y1)
+	default:
+		k.floats[f.side] = max(k.floats[f.side], f.y1)
+		k.start = max(k.start, f.y0)
+	}
+	if f.wrap == css.FrameWrapThrough && !f.overflows {
+		k.inside = max(k.inside, f.y1)
+	}
+	k.office = k.office || f.word
+	if f.area != nil {
+		k.tries += int(min(math.Ceil((f.y1-f.y0)/shapeStep), maxShapeTries)) + 1 // fits int: at most maxShapeTries
+	}
+}
+
+// add adds the float f to c and returns its index.
+func (c *bfc) add(f floatRect) int {
+	if len(c.floats)%floatsPerChunk == 0 {
+		c.chunks = append(c.chunks, noFloats())
+	}
+	c.floats = append(c.floats, f)
+	c.chunks[len(c.chunks)-1].add(&f)
+	return len(c.floats) - 1
+}
+
+// truncate drops the floats of c from index n on.
+func (c *bfc) truncate(n int) {
+	if n >= len(c.floats) {
+		return
+	}
+	c.floats = c.floats[:n]
+	c.chunks = c.chunks[:(n+floatsPerChunk-1)/floatsPerChunk]
+	if n%floatsPerChunk != 0 {
+		c.changed(n - 1)
+	}
+}
+
+// shiftFloat moves the float of index i of c down by dy; an index outside
+// c, that of a float it does not track, moves nothing.
+func (c *bfc) shiftFloat(i int, dy float64) {
+	if i < 0 || i >= len(c.floats) {
+		return
+	}
+	c.floats[i].y0 += dy
+	c.floats[i].y1 += dy
+	c.changed(i)
+}
+
+// changed sums up again the run of the float of index i of c, which the
+// caller changed.
+func (c *bfc) changed(i int) {
+	k := i / floatsPerChunk
+	sum := noFloats()
+	for j := k * floatsPerChunk; j < min((k+1)*floatsPerChunk, len(c.floats)); j++ {
+		sum.add(&c.floats[j])
+	}
+	c.chunks[k] = sum
+}
+
+// lowest returns the lowest of the positions of gives for the runs of c's
+// floats, -Inf without floats.
+func (c *bfc) lowest(of func(k *floatChunk) float64) float64 {
+	y := math.Inf(-1)
+	for i := range c.chunks {
+		y = max(y, of(&c.chunks[i]))
+	}
+	return y
+}
+
+// crowded reports that [maxFloats] floats of c lie at y already.
+func (c *bfc) crowded(y float64) bool {
+	if len(c.floats) < maxFloats {
+		return false
+	}
+	n := 0
+	for _, f := range c.at(y, 0) {
+		if f.overlaps(y, 0) {
+			n++
+		}
+	}
+	return n >= maxFloats
+}
+
+// at returns the floats a line over the band [y, y+h) may meet, none that
+// ends at y ([floatRect.overlaps]): those of c, and the ones of c.outer
+// moved to where the column y lies in finds them. The caller changes none, and
+// is done with them before it asks again.
+func (c *bfc) at(y, h float64) []floatRect {
+	outer := len(c.outer) > 0 && len(c.cols.frags) > 0
+	if !outer && len(c.chunks) <= 1 {
 		return c.floats
+	}
+	c.near = c.near[:0]
+	low := y + max(h, 0) + writerTouch + eps
+	for k := range c.chunks {
+		if c.chunks[k].top > low || c.chunks[k].bottom <= y+eps {
+			continue
+		}
+		for _, f := range c.floats[k*floatsPerChunk : min((k+1)*floatsPerChunk, len(c.floats))] {
+			if f.y0 <= low && f.y1 > y+eps {
+				c.near = append(c.near, f)
+			}
+		}
+	}
+	if !outer {
+		return c.near
 	}
 	f := c.cols.frags[min(c.cols.of(y+eps), len(c.cols.frags)-1)]
 	row := c.cols.rows[f.row]
 	dx, dy := -c.mcol.columnX(f.col), f.vtop-f.lead-row.top
-	c.near = append(c.near[:0], c.floats...)
 	for _, r := range c.outer {
 		if r.y0 >= row.top+f.h || r.y1 <= row.top {
 			continue
@@ -186,7 +331,7 @@ func (c *bfc) bandFrom(y, h, left, right, from float64) (float64, float64) {
 // (css.Office.WordAnchor, not Writer's) or a Word header area cuts the
 // band [y, y+h).
 func (c *bfc) wordCut(y, h float64) bool {
-	for _, f := range c.at(y) {
+	for _, f := range c.at(y, h) {
 		if f.wrap == css.FrameWrapBoth && f.word && !f.writer && f.overlaps(f.wordBand(y, h)) {
 			return true
 		}
@@ -196,8 +341,8 @@ func (c *bfc) wordCut(y, h float64) bool {
 
 // hasBoth reports whether a float of css.FrameWrapBoth is among c's.
 func (c *bfc) hasBoth() bool {
-	both := func(f floatRect) bool { return f.wrap == css.FrameWrapBoth }
-	return slices.ContainsFunc(c.floats, both) || slices.ContainsFunc(c.outer, both)
+	return slices.ContainsFunc(c.chunks, func(k floatChunk) bool { return k.both }) ||
+		slices.ContainsFunc(c.outer, func(f floatRect) bool { return f.wrap == css.FrameWrapBoth })
 }
 
 // floatBand returns the left and right edges of the space beside the
@@ -229,7 +374,7 @@ func (c *bfc) floatBandFrom(y, h, left, right, from float64, lines bool) (float6
 // a float of css.FrameWrapBoth is among them, which they leave out.
 func (c *bfc) floatEdges(y, h, left, right float64, lines bool) (l, r float64, both bool) {
 	l, r = left, right
-	for _, f := range c.at(y) {
+	for _, f := range c.at(y, h) {
 		if by, bh := f.wordBand(y, h); !f.overlaps(by, bh) {
 			continue
 		}
@@ -290,7 +435,7 @@ func (c *bfc) lineNarrowed(y, h, left, right float64) bool {
 // at least.
 func (c *bfc) officeOnly(y, h float64) bool {
 	n := 0
-	for _, f := range c.at(y) {
+	for _, f := range c.at(y, h) {
 		if by, bh := f.wordBand(y, h); !f.overlaps(by, bh) {
 			continue
 		}
@@ -305,7 +450,7 @@ func (c *bfc) officeOnly(y, h float64) bool {
 // officeOver reports an exclusion of css.Office.WordAnchor, or an area
 // of [PageBox.Exclusions], that the band [y, y+h) a line takes overlaps.
 func (c *bfc) officeOver(y, h float64) bool {
-	for _, f := range c.at(y) {
+	for _, f := range c.at(y, h) {
 		if f.word && f.overlaps(f.wordBand(y, h)) {
 			return true
 		}
@@ -316,7 +461,7 @@ func (c *bfc) officeOver(y, h float64) bool {
 // drawingOver is officeOver of the exclusions that are no text frame
 // (css.WordAnchor.Frame).
 func (c *bfc) drawingOver(y, h float64) bool {
-	for _, f := range c.at(y) {
+	for _, f := range c.at(y, h) {
 		if f.word && !f.frame && f.overlaps(f.wordBand(y, h)) {
 			return true
 		}
@@ -328,7 +473,7 @@ func (c *bfc) drawingOver(y, h float64) bool {
 // area of [PageBox.Exclusions], no text frame, that starts below the top of
 // the band [y, y+h) a line takes and overlaps it.
 func (c *bfc) officeStartsIn(y, h float64) bool {
-	for _, f := range c.at(y) {
+	for _, f := range c.at(y, h) {
 		if f.word && !f.frame && f.y0 > y+eps && f.overlaps(f.wordBand(y, h)) {
 			return true
 		}
@@ -342,7 +487,7 @@ func (c *bfc) officeStartsIn(y, h float64) bool {
 // when none does.
 func (c *bfc) lineBelow(y, h float64) float64 {
 	next := c.below(y, h)
-	for _, f := range c.at(y) {
+	for _, f := range c.at(y, h) {
 		if f.area != nil && f.overlaps(y, h) && f.y1 > y+eps {
 			next = min(next, y+shapeStep)
 		}
@@ -352,12 +497,7 @@ func (c *bfc) lineBelow(y, h float64) float64 {
 
 // hasArea reports whether a float of c has shape-outside.
 func (c *bfc) hasArea() bool {
-	for _, f := range c.floats {
-		if f.area != nil {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(c.chunks, func(k floatChunk) bool { return k.tries > 0 })
 }
 
 // shapeTries returns how many more places a line may try beside the
@@ -365,12 +505,10 @@ func (c *bfc) hasArea() bool {
 // height, at most [maxShapeTries].
 func (c *bfc) shapeTries() int {
 	n := 0
-	for _, f := range c.floats {
-		if f.area != nil {
-			n += int(min(math.Ceil((f.y1-f.y0)/shapeStep), maxShapeTries)) + 1 // fits int: at most maxShapeTries
-		}
+	for i := range c.chunks {
+		n = min(n+c.chunks[i].tries, maxShapeTries)
 	}
-	return min(n, maxShapeTries)
+	return n
 }
 
 // below returns the lowest bottom of the floats overlapping the band
@@ -378,7 +516,7 @@ func (c *bfc) shapeTries() int {
 // that does not fit beside them can try.
 func (c *bfc) below(y, h float64) float64 {
 	next := math.Inf(1)
-	for _, f := range c.at(y) {
+	for _, f := range c.at(y, h) {
 		by, bh := y, h
 		if f.writer {
 			by, bh = f.wordBand(y, h)
@@ -405,7 +543,7 @@ func (c *bfc) below(y, h float64) float64 {
 //     line beside the drawing (text at x 174.6, top 397.4), not the
 //     left margin at x 72.
 func (c *bfc) hasOfficeExclusion() bool {
-	return len(c.outer) > 0 || slices.ContainsFunc(c.floats, func(f floatRect) bool { return f.word || f.wrap != css.FrameWrapThrough })
+	return len(c.outer) > 0 || slices.ContainsFunc(c.chunks, func(k floatChunk) bool { return k.office })
 }
 
 // place returns where a float of margin box w by h goes in a containing
@@ -414,12 +552,7 @@ func (c *bfc) hasOfficeExclusion() bool {
 // possible, then as far left (or right) as possible, moving down past the
 // floats until it fits or none is left beside it.
 func (c *bfc) place(side css.Float, w, h, minY, left, right float64) (float64, float64) {
-	y := minY
-	for _, f := range c.floats {
-		if f.wrap == css.FrameWrapThrough && !f.initial {
-			y = max(y, f.y0)
-		}
-	}
+	y := max(minY, c.lowest(func(k *floatChunk) float64 { return k.start }))
 	return c.placeBeside(side, w, h, y, left, right)
 }
 
@@ -454,7 +587,7 @@ func (c *bfc) placeBeside(side css.Float, w, h, y, left, right float64) (float64
 // the containing block still bars a wider float from overlapping it (CSS
 // 2.1, 9.5.1, rules 2, 3 and 7).
 func (c *bfc) collides(y, h, x0, x1 float64) bool {
-	for _, f := range c.floats {
+	for _, f := range c.at(y, h) {
 		if f.overlaps(y, h) && f.x0 < x1-eps && f.x1 > x0+eps {
 			return true
 		}
@@ -465,16 +598,22 @@ func (c *bfc) collides(y, h, x0, x1 float64) bool {
 // clearTo returns the position below the floats a clear value clears
 // (CSS 2.1, 9.5.2), -Inf when it clears none.
 func (c *bfc) clearTo(cl css.Clear) float64 {
-	y := math.Inf(-1)
-	for _, f := range c.floats {
-		if f.wrap != css.FrameWrapThrough {
-			continue
-		}
-		if cl == css.ClearBoth || (cl == css.ClearLeft && f.side == css.FloatLeft) || (cl == css.ClearRight && f.side == css.FloatRight) {
-			y = max(y, f.y1)
-		}
+	return max(c.clearFloatTo(cl), c.lowest(func(k *floatChunk) float64 { return cleared(&k.letters, cl) }))
+}
+
+// cleared returns the lowest of the bottoms, by side, that a clear value
+// clears, -Inf when it clears none.
+func cleared(bottoms *[css.FloatRight + 1]float64, cl css.Clear) float64 {
+	switch cl {
+	case css.ClearLeft:
+		return bottoms[css.FloatLeft]
+	case css.ClearRight:
+		return bottoms[css.FloatRight]
+	case css.ClearBoth:
+		return max(bottoms[css.FloatNone], bottoms[css.FloatLeft], bottoms[css.FloatRight])
+	case css.ClearNone:
 	}
-	return y
+	return math.Inf(-1)
 }
 
 // clearWordTo returns the position below the exclusions of Word's
@@ -508,16 +647,7 @@ func (c *bfc) clearWordTo(cl css.Clear, mid float64) float64 {
 // are no floats, and the clear of a float ignores them (CSS Inline 3,
 // 7.9.3).
 func (c *bfc) clearFloatTo(cl css.Clear) float64 {
-	y := math.Inf(-1)
-	for _, f := range c.floats {
-		if f.initial || f.wrap != css.FrameWrapThrough {
-			continue
-		}
-		if cl == css.ClearBoth || (cl == css.ClearLeft && f.side == css.FloatLeft) || (cl == css.ClearRight && f.side == css.FloatRight) {
-			y = max(y, f.y1)
-		}
-	}
-	return y
+	return c.lowest(func(k *floatChunk) float64 { return cleared(&k.floats, cl) })
 }
 
 // besideInitial returns the bottom of the initial letters of side that a
@@ -533,7 +663,7 @@ func (c *bfc) clearFloatTo(cl css.Clear) float64 {
 //     it) draw their references in Chromium 156's screenshots.
 func (c *bfc) besideInitial(side css.Float, y float64) float64 {
 	out := math.Inf(-1)
-	for _, f := range c.floats {
+	for _, f := range c.at(y, 0) {
 		if f.initial && f.side == side && f.y0 <= y+eps && f.y1 > y+eps {
 			out = max(out, f.y1)
 		}
@@ -544,11 +674,5 @@ func (c *bfc) besideInitial(side css.Float, y float64) float64 {
 // bottom returns the lowest float margin edge, -Inf without floats, the
 // floats of css.Office.FloatOverflows left out.
 func (c *bfc) bottom() float64 {
-	y := math.Inf(-1)
-	for _, f := range c.floats {
-		if f.wrap == css.FrameWrapThrough && !f.overflows {
-			y = max(y, f.y1)
-		}
-	}
-	return y
+	return c.lowest(func(k *floatChunk) float64 { return k.inside })
 }

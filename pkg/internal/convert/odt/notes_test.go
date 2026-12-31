@@ -1,10 +1,13 @@
 package odt
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/layout"
 )
 
 // TestSectionCollectsNotes locks that a section whose properties hold a
@@ -115,5 +118,100 @@ func TestConvert_LastNoteLineEndsOnTheBody(t *testing.T) {
 	}
 	if len(last) != 2 || !near(last[""], last[` fo:line-height="150%"`], 0.01) {
 		t.Errorf("last note line at %v, want one baseline whatever the spacing", last)
+	}
+}
+
+// footnoteText returns a footnote of the body text s, its citation cit.
+func footnoteText(cit, s string) string {
+	return `<text:note text:note-class="footnote"><text:note-citation>` + cit + `</text:note-citation><text:note-body><text:p>` + s + `</text:p></text:note-body></text:note>`
+}
+
+// A note's number follows text of another script: its digits take that
+// script, and the call keeps its note.
+func TestConvert_NoteAfterOtherScriptKeepsItsBody(t *testing.T) {
+	rtl := `<style:style style:name="R" style:family="paragraph"><style:paragraph-properties style:writing-mode="rl-tb"/></style:style>`
+	for name, para := range map[string]string{
+		"after Han text":          `<text:p>漢字` + footnoteText("1", "BODY") + `</text:p>`,
+		"a right-to-left one":     `<text:p text:style-name="R">של` + footnoteText("1", "BODY") + `</text:p>`,
+		"an endnote after Arabic": `<text:p>عر` + strings.ReplaceAll(footnoteText("1", "BODY"), `"footnote"`, `"endnote"`) + `</text:p>`,
+	} {
+		res := convertDoc(t, doc{contentAuto: rtl, body: para}.pack(t), office.Options{})
+		if got := docText(res); !strings.Contains(got, "BODY") {
+			t.Errorf("%s: %q, want the note's body", name, got)
+		}
+	}
+}
+
+// A note cited in hidden text prints neither its number nor its body.
+func TestConvert_NoteInHiddenTextPrintsNothing(t *testing.T) {
+	auto := `<style:style style:name="H" style:family="text"><style:text-properties text:display="none"/></style:style>`
+	body := `<text:p>a<text:span text:style-name="H">hid` + footnoteText("7", "BODY") + `</text:span>b</text:p>`
+	res := convertDoc(t, doc{contentAuto: auto, body: body}.pack(t), office.Options{})
+	if got := docText(res); got != "ab" {
+		t.Errorf("text %q, want %q", got, "ab")
+	}
+}
+
+// A note is laid out away from its call: its text and its number take
+// nothing of the calling paragraph's background or the calling cell's
+// style.
+func TestNote_TakesNothingOfItsCaller(t *testing.T) {
+	auto := `<style:style style:name="Dk" style:family="paragraph"><style:paragraph-properties fo:background-color="#000000"/></style:style>` +
+		`<style:style style:name="C" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style>`
+	note := strings.Replace(footnoteText("1", "BODY"), "<text:p>", `<text:p text:style-name="Standard">`, 1)
+	for name, body := range map[string]string{
+		"a dark paragraph": `<text:p text:style-name="Dk">a` + note + `</text:p>`,
+		"a bold cell": `<table:table><table:table-column/><table:table-row><table:table-cell table:style-name="C"><text:p>c` +
+			note + `</text:p></table:table-cell></table:table-row></table:table>`,
+	} {
+		b := newTestBuilder(t, doc{contentAuto: auto, body: body})
+		notes := 0
+		for _, n := range b.blocks(odfBody(b), blockCtx{}) {
+			walkNodes(n, func(n *layout.Node) {
+				walkNodes(n.Footnote, func(m *layout.Node) {
+					if m.Kind != layout.Text {
+						return
+					}
+					notes++
+					if m.Style.Color != (css.Color{A: 1}) || m.Style.FontWeight != 400 {
+						t.Errorf("%s: note text %q in colour %v, weight %d; want black, 400", name, m.Text, m.Style.Color, m.Style.FontWeight)
+					}
+				})
+			})
+		}
+		if notes != 2 {
+			t.Errorf("%s: %d texts in the note, want its number and its body", name, notes)
+		}
+	}
+}
+
+// The paragraph style of the notes resolves once, however many there are.
+func TestNote_ParagraphStyleResolvedOnce(t *testing.T) {
+	b := newTestBuilder(t, doc{body: `<text:p>` + strings.Repeat(footnoteText("1", "n"), 20) + `</text:p>`})
+	b.blocks(odfBody(b), blockCtx{})
+	if b.resolved != 2 {
+		t.Errorf("%d paragraph styles resolved, want 2", b.resolved)
+	}
+}
+
+// The paragraphs of a note called from a table cell keep their widows and
+// orphans: the note is not in the cell.
+func TestNote_FromACellKeepsLineControl(t *testing.T) {
+	auto := `<style:style style:name="W" style:family="paragraph"><style:paragraph-properties fo:widows="3"/></style:style>`
+	note := strings.Replace(footnoteText("1", "BODY"), "<text:p>", `<text:p text:style-name="W">`, 1)
+	body := `<table:table><table:table-column/><table:table-row><table:table-cell><text:p>a` + note + `</text:p></table:table-cell></table:table-row></table:table>`
+	b := newTestBuilder(t, doc{contentAuto: auto, body: body})
+	var widows []int
+	for _, n := range b.blocks(odfBody(b), blockCtx{}) {
+		walkNodes(n, func(n *layout.Node) {
+			walkNodes(n.Footnote, func(m *layout.Node) {
+				if m.Role == "P" {
+					widows = append(widows, m.Style.Widows)
+				}
+			})
+		})
+	}
+	if !slices.Equal(widows, []int{3}) {
+		t.Errorf("widows %v, want [3]", widows)
 	}
 }

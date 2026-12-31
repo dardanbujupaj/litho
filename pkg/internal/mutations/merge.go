@@ -13,7 +13,8 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// MergeSource represents one input document for a merge operation.
+// MergeSource represents one input document for a merge operation. Sources
+// naming one Doc are listings of one document, with the same Pages.
 type MergeSource struct {
 	Doc   *document.Document
 	Pages []*document.Page
@@ -28,6 +29,11 @@ type MergeSource struct {
 // parameter existed. Encryption is a property of the output alone: each
 // source is decrypted as it resolves, so sources under different passwords
 // merge into one file under the single key derived here.
+//
+// A document listed more than once is copied for each listing, so that each has
+// pages, annotations, fields and structure elements of its own. A later
+// listing names the fonts, images, forms and other objects no page owns that the
+// first one copied (see [shareRepeatedPages]).
 //
 // A page that neither states nor inherits a media box a viewer uses gets the
 // first size of the sources' pages, the one most pages have first, taken in
@@ -60,6 +66,8 @@ func Merge(ctx context.Context, sources []MergeSource, dst io.Writer, version st
 	// reusing it is what keeps a catalog entry and a page pointing at the same
 	// output object (see [mergeOptionalContent]).
 	copiers := make([]*writer.Copier, len(sources))
+	// The copies of the first listing of each document.
+	listed := make(map[*document.Document]*sourceCopies)
 
 	// The structure trees of the tagged sources, joined into one (see
 	// [structOutput]), each source's, and the pages of the untagged ones.
@@ -88,6 +96,14 @@ func Merge(ctx context.Context, sources []MergeSource, dst io.Writer, version st
 		}
 		if len(overrides) > 0 {
 			copier.WithOverrides(overrides)
+		}
+		if copies := listed[src.Doc]; copies != nil {
+			if err := shareRepeatedPages(ctx, copies, copier, src.Pages, nil); err != nil {
+				return fmt.Errorf("merging source %d: %w", srcIdx, err)
+			}
+		} else {
+			listed[src.Doc] = newSourceCopies(src.Doc)
+			listed[src.Doc].record(copier)
 		}
 		if structs != nil {
 			if tree == nil {
@@ -148,7 +164,7 @@ func Merge(ctx context.Context, sources []MergeSource, dst io.Writer, version st
 	// (see [mergeOptionalContent], which then replaces the entry with one
 	// covering every source).
 	if copiers[0] != nil {
-		copyCatalogEntries(ctx, sources[0].Doc, copiers[0], catalogDict)
+		copyCatalogEntries(ctx, sources[0].Doc, newSourceCatalog(ctx, sources[0].Doc).dict, copiers[0], catalogDict)
 	}
 	if declared {
 		catalogDict["Lang"] = langString
@@ -161,7 +177,9 @@ func Merge(ctx context.Context, sources []MergeSource, dst io.Writer, version st
 
 	// Re-attach the interactive form, naming every field that kept a widget
 	// across all the sources.
-	rebuildAcroForm(ctx, alloc, allPageRefs, formSources, catalogDict)
+	if err := rebuildAcroForm(ctx, alloc, allPageRefs, formSources, catalogDict); err != nil {
+		return err
+	}
 	if err := rebuildEmbeddedFiles(ctx, alloc, formSources, catalogDict); err != nil {
 		return err
 	}
@@ -186,7 +204,10 @@ func Merge(ctx context.Context, sources []MergeSource, dst io.Writer, version st
 	// whole, so each item can open the structure element it names (see
 	// [outlineTargets]).
 	if bookmarkCfg.Handling != models.BookmarkNone {
-		newBookmarks := resolveMergeBookmarks(ctx, sources, cumulativeOffsets, bookmarkCfg)
+		newBookmarks, err := resolveMergeBookmarks(ctx, sources, cumulativeOffsets, bookmarkCfg)
+		if err != nil {
+			return fmt.Errorf("reading the bookmarks of the sources: %w", err)
+		}
 		if len(newBookmarks) > 0 {
 			newPageRefs := make(map[int]ast.PdfIndirectRef, len(allPageRefs))
 			for i, ref := range allPageRefs {
@@ -310,8 +331,8 @@ func mergedLang(ctx context.Context, sources []MergeSource) (ast.PdfString, stri
 //
 // A merge carries the catalog entries of its first source and the pages of
 // every source, and a page insertion keeps the target's catalog (see
-// [InsertPages]). litho reads the entry in both directions, as pdf.js does
-// (see document.initCatalogVersion), so a first source whose catalog said
+// [EditRun.InsertPages]). litho reads the entry in both directions, as pdf.js
+// does (see document.initCatalogVersion), so a first source whose catalog said
 // /1.4 made the merge with a PDF 2.0 source read as 1.4 under a %PDF-2.0
 // header. ISO 32000-1, 7.7.2 (Table 28) lets the entry raise a document's
 // version, never lower it, and pages taken from a later source need that
@@ -343,7 +364,9 @@ func raiseMergedCatalogVersion(catalog ast.PdfDict, floor string) bool {
 // were drawn.
 //
 // Each source's groups are copied through the copier that already carried that
-// source's pages, so the configuration and the pages name the same objects.
+// source's pages, so the configuration and the pages name the same objects. A
+// later listing of a document draws the groups the first one copied (see
+// [shareRepeatedPages]), which are listed once.
 //
 // Visibility is normalised rather than copied. A source using /BaseState /OFF
 // hides everything it does not list in /ON (Table 101), which cannot be
@@ -371,6 +394,7 @@ func raiseMergedCatalogVersion(catalog ast.PdfDict, floor string) bool {
 func mergeOptionalContent(ctx context.Context, sources []MergeSource, copiers []*writer.Copier, dst ast.PdfDict) {
 	var ocgs, off ast.PdfArray
 	var name ast.PdfString
+	listed := make(map[*document.Document]bool)
 
 	for i, src := range sources {
 		if err := ctx.Err(); err != nil {
@@ -380,6 +404,8 @@ func mergeOptionalContent(ctx context.Context, sources []MergeSource, copiers []
 		if copier == nil {
 			continue
 		}
+		again := listed[src.Doc]
+		listed[src.Doc] = true
 		catalogRef, ok := CatalogRef(ctx, src.Doc)
 		if !ok {
 			continue
@@ -402,6 +428,11 @@ func mergeOptionalContent(ctx context.Context, sources []MergeSource, copiers []
 		}
 
 		for _, group := range groups {
+			if ref, isRef := group.(ast.PdfIndirectRef); isRef && again {
+				if _, drawn := copier.Mapping()[ref.ObjectNum]; !drawn || copier.StandsIn(ref.ObjectNum) {
+					continue
+				}
+			}
 			copied, err := copier.CopyObject(ctx, group)
 			if err != nil {
 				src.Doc.Logger.Debug("copying an optional content group for merge failed",
@@ -468,7 +499,7 @@ func hiddenOptionalContent(ctx context.Context, doc *document.Document, ocp ast.
 		return hidden
 	}
 
-	if base, ok := config["BaseState"].(ast.PdfName); ok && base == "OFF" {
+	if nameAllocFirst(ctx, nil, doc, config["BaseState"]) == "OFF" {
 		on := optionalContentRefs(ctx, doc, config["ON"])
 		for _, group := range groups {
 			if ref, ok := group.(ast.PdfIndirectRef); ok && !on[ref.ObjectNum] {

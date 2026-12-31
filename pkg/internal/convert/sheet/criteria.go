@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // maxCriterionLen is the longest criterion Excel compares, in characters:
@@ -40,7 +41,7 @@ func readCriterion(v Value, excel bool) (criterion, bool) {
 		return criterion{op: "=", v: v, typed: excel}, true
 	case Text:
 	}
-	if len(v.Text) > maxCriterionLen {
+	if len(v.Text) > maxCriterionLen && utf8.RuneCountInString(v.Text) > maxCriterionLen {
 		return criterion{}, false
 	}
 	c, rest := criterion{op: "="}, v.Text
@@ -81,7 +82,8 @@ func readCriterion(v Value, excel bool) (criterion, bool) {
 	return c, true
 }
 
-// typedNumber returns the number the text s types, in decimal digits.
+// typedNumber returns the number the text s types, in decimal digits: the
+// names of infinity and of what is no number stay texts.
 func typedNumber(s string) (float64, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" || strings.Trim(s, "0123456789+-.eE") != "" || !strings.ContainsAny(s, "0123456789") {
@@ -338,6 +340,9 @@ func (r *frange) size() (rows, columns int) {
 // ranges of conds answer them all.
 func (p *fparser) answers(conds []condition, r, c int) bool {
 	for i := range conds {
+		if !p.e.live() {
+			return false
+		}
 		v := p.e.cellIn(conds[i].in, r, c, p.depth)
 		if p.e.deep != nil || !conds[i].match(p.e, v.v) {
 			return false
@@ -386,8 +391,8 @@ func (p *fparser) countAnswering(conds []condition, cells float64) (float64, boo
 func (e *formulaEval) cellIn(rg *frange, r, c, depth int) fval {
 	by := len(e.path) - 1
 	v := e.cellValue(rg.sheet, rg.rg.FirstRow+r, rg.rg.FirstColumn+c, depth)
-	if e.deep != nil && by >= 0 && rg.sheet >= 0 && rg.sheet < len(e.grids) && e.grids[rg.sheet] != nil {
-		e.path[by].rg, e.path[by].row, e.path[by].col = rg, sort.SearchInts(e.grids[rg.sheet].rowOrder, rg.rg.FirstRow), 0
+	if e.deep != nil && by >= 0 && e.grid(rg.sheet) != nil {
+		e.path[by].rg, e.path[by].row, e.path[by].col = rg, sort.SearchInts(e.grid(rg.sheet).rowOrder, rg.rg.FirstRow), 0
 	}
 	return v
 }

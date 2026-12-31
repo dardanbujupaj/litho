@@ -87,7 +87,7 @@ func (im *Images) convertPixels(ctx context.Context, label ast.PdfName, stream a
 	if err != nil {
 		return stream, ImageUnchanged, err
 	}
-	filterName := lastFilter(ctx, im.doc, dict)
+	filterName := document.LastFilter(ctx, im.doc, dict)
 	bpc := 8
 	if filterName != "DCTDecode" && filterName != "JPXDecode" {
 		v, err := document.ResolveInt(ctx, im.doc, dict["BitsPerComponent"])

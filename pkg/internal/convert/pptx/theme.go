@@ -5,6 +5,7 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/slides"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -27,15 +28,10 @@ type theme struct {
 // officeColors is the colour scheme of the Office theme, which a master
 // without a theme takes, as LibreOffice does.
 var officeColors = map[string]css.Color{
-	"dk1": hex(0x000000), "lt1": hex(0xffffff), "dk2": hex(0x44546a), "lt2": hex(0xe7e6e6),
-	"accent1": hex(0x4472c4), "accent2": hex(0xed7d31), "accent3": hex(0xa5a5a5),
-	"accent4": hex(0xffc000), "accent5": hex(0x5b9bd5), "accent6": hex(0x70ad47),
-	"hlink": hex(0x0563c1), "folHlink": hex(0x954f72),
-}
-
-// hex returns the opaque colour 0xRRGGBB.
-func hex(v uint32) css.Color {
-	return css.Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}
+	"dk1": ooxml.RGB(0x000000), "lt1": ooxml.RGB(0xffffff), "dk2": ooxml.RGB(0x44546a), "lt2": ooxml.RGB(0xe7e6e6),
+	"accent1": ooxml.RGB(0x4472c4), "accent2": ooxml.RGB(0xed7d31), "accent3": ooxml.RGB(0xa5a5a5),
+	"accent4": ooxml.RGB(0xffc000), "accent5": ooxml.RGB(0x5b9bd5), "accent6": ooxml.RGB(0x70ad47),
+	"hlink": ooxml.RGB(0x0563c1), "folHlink": ooxml.RGB(0x954f72),
 }
 
 // themeOf returns the theme of the master part, read once, the Office
@@ -117,6 +113,9 @@ func readColorMap(e *ooxml.Element, base colorMap) colorMap {
 type scope struct {
 	theme *theme
 	cmap  colorMap
+	// group is the fill of the group a text's shape is in, which a run of
+	// grpFill takes; nil off a group and for anything but a text.
+	group *slides.Fill
 }
 
 // resolver returns the scheme resolver of the scope, with phClr standing

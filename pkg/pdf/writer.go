@@ -23,6 +23,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/crypto"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
 	"github.com/gotenberg/litho/pkg/internal/remediation"
 	"github.com/gotenberg/litho/pkg/internal/tagging"
@@ -208,7 +209,8 @@ func WithEncryption(cfg models.EncryptConfig) WriteOption {
 // [Writer.RemoveEncryption], and applies to [Writer.WriteTo], [Split],
 // [Merge], [Compose] and [Pipeline.WriteTo]. [WithEncryption] or
 // [Writer.Encrypt], given with it, overrides it. On an unencrypted source it
-// changes nothing.
+// changes nothing. A stream that cannot be decrypted fails the write with
+// [ErrMalformedPDF].
 //
 // Without it, [Writer.WriteTo] and [Split] keep an encrypted source's
 // encryption, and [Merge] and [Compose] of an encrypted source return
@@ -1224,10 +1226,13 @@ type Writer struct {
 	// [Writer.refuseDroppingForeignEncryption]). A remediation's rebase keeps
 	// it: the pages it copied are in the file it rebased on.
 	foreignEncrypted []string
-	encryptCfg       *models.EncryptConfig
-	decrypt          bool
-	forceRewrite     bool
-	trailerDirty     bool
+	// insertSources holds the copy of each Reader the queued insertions take
+	// pages from.
+	insertSources readerForks
+	encryptCfg    *models.EncryptConfig
+	decrypt       bool
+	forceRewrite  bool
+	trailerDirty  bool
 	// encryptBy names the call that asked for encryptCfg, "Writer.Encrypt" or
 	// the WithEncryption given to NewWriter, for the refusal of a remediation
 	// that forbids it.
@@ -1381,6 +1386,11 @@ func (w *Writer) rewritesForOptions(ctx context.Context, cfg writeOpts) bool {
 // mutation is a deferred modification applied during WriteTo.
 type mutation struct {
 	apply mutations.MutationFunc
+	// applyIn is set in place of apply by an edit that takes part in run, what
+	// the edits applied together share. Such an edit reads none of the fonts
+	// the run holds open (see [mutations.EditRun]), so they stay open across
+	// it.
+	applyIn func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error
 	// pageSource is the document an insertion copies pages from, nil for
 	// every other edit. The output declares at least its version (see
 	// [Writer.InsertPages]).
@@ -1400,14 +1410,37 @@ func (w *Writer) queue(method string, m mutation) {
 	w.mutations = append(w.mutations, m)
 }
 
-// run applies m and reports a failure as the [EditError] of the call that
-// queued it. index is m's position in the queue, which only the Debug log
-// records: a caller cannot map it back to a call, since a remediation clears
-// the queue it writes out, a Split or a Merge stage starts another Writer, and
-// one call may queue more than one edit. A cancellation is no failure of the
-// edit and is returned as it is.
-func (m mutation) run(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, index int) error {
-	err := m.apply(ctx, alloc, doc)
+// applyQueued applies to alloc the queued edits the rewrite overrides do not
+// hold yet, in order, as one [mutations.EditRun].
+func (w *Writer) applyQueued(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+	run := mutations.NewEditRun()
+	for i, m := range w.unfoldedMutations() {
+		if m.applyIn == nil {
+			if err := run.Settle(ctx, alloc, doc); err != nil {
+				return err
+			}
+		}
+		if err := m.run(ctx, run, alloc, doc, w.folded+i); err != nil {
+			return err
+		}
+		doc.Logger.Debug("mutation applied", slog.Int("index", w.folded+i))
+	}
+	return run.Settle(ctx, alloc, doc)
+}
+
+// run applies m, in run when it takes part in one, and reports a failure as the
+// [EditError] of the call that queued it. index is m's position in the queue,
+// which only the Debug log records: a caller cannot map it back to a call,
+// since a remediation clears the queue it writes out, a Split or a Merge stage
+// starts another Writer, and one call may queue more than one edit. A
+// cancellation is no failure of the edit and is returned as it is.
+func (m mutation) run(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document, index int) error {
+	var err error
+	if m.applyIn != nil {
+		err = m.applyIn(ctx, run, alloc, doc)
+	} else {
+		err = m.apply(ctx, alloc, doc)
+	}
 	if err == nil {
 		return nil
 	}
@@ -1776,7 +1809,7 @@ func (w *Writer) RotatePages(rotation int, pages ...int) error {
 		return fmt.Errorf("%w: got %d", ErrInvalidRotation, rotation)
 	}
 	w.queue("RotatePages", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, _ *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			resolvedPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving pages: %w", err)
@@ -1914,12 +1947,17 @@ func (w *Writer) InsertPages(pos int, source *Reader, sourcePages ...int) error 
 	// The pages are copied from a copy of source's document, as Split and
 	// Merge copy theirs, so a page source writes directly in /Kids is
 	// numbered there (see [Writer.promotePageTree]) and never in source.
-	source = source.fork()
+	// Insertions of one source share its copy, and what the output holds of it
+	// once (see [mutations.EditRun.InsertPages]).
+	if w.insertSources == nil {
+		w.insertSources = make(readerForks)
+	}
+	source = w.insertSources.of(source)
 	w.forceRewrite = true
 	w.takesFrom("InsertPages", source)
 	w.queue("InsertPages", mutation{
 		pageSource: source.doc,
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			targetPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving target pages: %w", err)
@@ -1931,7 +1969,7 @@ func (w *Writer) InsertPages(pos int, source *Reader, sourcePages ...int) error 
 			if err != nil {
 				return fmt.Errorf("resolving source pages: %w", err)
 			}
-			return mutations.InsertPages(ctx, alloc, doc, targetPages, pos, source.doc, srcPages, sourcePages)
+			return run.InsertPages(ctx, alloc, doc, targetPages, pos, source.doc, srcPages, sourcePages)
 		},
 	})
 	return nil
@@ -2031,10 +2069,13 @@ func (w *Writer) GenerateBookmarks(opts BookmarkGenerationOptions, mode models.B
 			case models.BookmarkPrepend, models.BookmarkAppend:
 				// The outline an earlier edit queued is the existing one, and
 				// reading the Reader's instead wrote over it.
-				existing, staged := mutations.StagedBookmarks(ctx, alloc, doc, resolvedPages)
+				existing, staged, err := mutations.StagedBookmarks(ctx, alloc, doc, resolvedPages)
 				if !staged {
 					existing, err = w.reader.Bookmarks(ctx)
 					existing = renumberBookmarks(existing, readerPages, resolvedPages)
+				}
+				if limits.Field(err) != "" || document.IsTreeTooDeep(err) {
+					return fmt.Errorf("reading the bookmarks to keep: %w", err)
 				}
 				if err == nil && len(existing) > 0 {
 					if mode == models.BookmarkPrepend {
@@ -2086,6 +2127,11 @@ func (w *Writer) GenerateBookmarks(opts BookmarkGenerationOptions, mode models.B
 //   - One with nothing to tag ([ErrAutoTagNothingToTag]).
 //   - One that would take more than 524,288 structure elements, which are
 //     5,000 dense pages ([ErrAutoTagTooManyElements]).
+//
+// It fails, with [ErrPageContentTooLarge], on a page that draws a form nested
+// deeper than [models.Limits.MaxFormDepth], whose words it does not read, or
+// forms that repeat past [models.Limits.MaxStreamBytes] when it has to place the
+// page's words to order them.
 //
 // A content stream several pages name, such as a letterhead, stays one stream
 // that they share, as long as they mark it alike.
@@ -2206,8 +2252,8 @@ func (w *Writer) SetFormField(name, value string, opts ...FormFieldOption) {
 	}
 	fieldOpts := formFieldOptions(opts)
 	w.queue("SetFormField", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-			return mutations.SetFormField(ctx, alloc, doc, name, value, fieldOpts)
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
+			return run.SetFormField(ctx, alloc, doc, name, value, fieldOpts)
 		},
 	})
 }
@@ -2231,8 +2277,8 @@ func (w *Writer) SetFormFieldValues(name string, values []string, opts ...FormFi
 	values = slices.Clone(values)
 	fieldOpts := formFieldOptions(opts)
 	w.queue("SetFormFieldValues", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-			return mutations.SetFormFieldValues(ctx, alloc, doc, name, values, fieldOpts)
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
+			return run.SetFormFieldValues(ctx, alloc, doc, name, values, fieldOpts)
 		},
 	})
 }
@@ -2323,9 +2369,10 @@ func (w *Writer) FlattenForm(opts ...FlattenFormOption) {
 // The default font is a standard font and is NOT embedded, which
 // ISO 14289-1, 7.21.4.1 requires of every font used for rendering. A stamp
 // that has to survive PDF/UA validation needs a TTF supplied through
-// [TextStamp.Font]: litho embeds the whole font program with a matching
-// ToUnicode CMap. With the default font, PDF/UA validation reports a
-// 7.21.4.1 violation naming the stamp font.
+// [TextStamp.Font]: litho embeds the font program, once for all the stamps
+// drawn with it, with a ToUnicode CMap naming the characters they draw. With
+// the default font, PDF/UA validation reports a 7.21.4.1 violation naming the
+// stamp font.
 //
 // A standard font draws only the characters of WinAnsiEncoding (ISO 32000-1,
 // Annex D.2), Latin-1 and a few more. Text with any other character, Cyrillic
@@ -2347,12 +2394,12 @@ func (w *Writer) StampText(stamp TextStamp, pages ...int) error {
 		}
 	}
 	w.queue("StampText", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			resolvedPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving pages: %w", err)
 			}
-			return mutations.StampText(ctx, alloc, doc, resolvedPages, textStampToOptions(stamp), pages)
+			return run.StampText(ctx, alloc, doc, resolvedPages, textStampToOptions(stamp), pages)
 		},
 	})
 	return nil
@@ -2389,12 +2436,12 @@ func (w *Writer) StampImage(stamp ImageStamp, pages ...int) error {
 		return err
 	}
 	w.queue("StampImage", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			resolvedPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving pages: %w", err)
 			}
-			return mutations.StampImage(ctx, alloc, doc, resolvedPages, mutations.ImageStampOptions{
+			return run.StampImage(ctx, alloc, doc, resolvedPages, mutations.ImageStampOptions{
 				Data:     stamp.Data,
 				MimeType: stamp.MimeType,
 				X:        stamp.X,
@@ -2456,7 +2503,7 @@ func (w *Writer) StampPDF(stamp PDFStamp, pages ...int) error {
 	}
 	w.takesFrom("StampPDF", stamp.Source)
 	w.queue("StampPDF", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			resolvedPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving pages: %w", err)
@@ -2465,7 +2512,7 @@ func (w *Writer) StampPDF(stamp PDFStamp, pages ...int) error {
 			if err != nil {
 				return fmt.Errorf("resolving stamp source pages: %w", err)
 			}
-			return mutations.StampPDF(ctx, alloc, doc, resolvedPages, mutations.PDFStampOptions{
+			return run.StampPDF(ctx, alloc, doc, resolvedPages, mutations.PDFStampOptions{
 				SourceDoc:   stamp.Source.doc,
 				SourcePages: srcPages,
 				Page:        stamp.Page,
@@ -2620,25 +2667,13 @@ func (w *Writer) SeparatePageResources() {
 //
 // An attachment of the same name replaces the earlier one. An empty mimeType
 // writes the file with no /Subtype.
-// [Writer.WriteTo] reports [ErrAttachmentTreeIncomplete] when the existing
-// /EmbeddedFiles tree nests deeper than the attachment walk reads: the tree is
-// rebuilt from that walk, so adding one attachment would drop the others.
-// Nothing is written in that case.
 func (w *Writer) AddAttachment(name string, data []byte, mimeType string) {
 	if w.refuseAfterRemediation("AddAttachment") != nil {
 		return
 	}
 	w.queue("AddAttachment", mutation{
 		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-			if err := mutations.AddAttachment(ctx, alloc, doc, name, data, mimeType); err != nil {
-				// Translate at the boundary so a caller can match with
-				// errors.Is without importing pkg/internal.
-				if errors.Is(err, mutations.ErrAttachmentTreeIncomplete) {
-					return fmt.Errorf("%w: %w", ErrAttachmentTreeIncomplete, err)
-				}
-				return err
-			}
-			return nil
+			return mutations.AddAttachment(ctx, alloc, doc, name, data, mimeType)
 		},
 	})
 }
@@ -2655,26 +2690,17 @@ func (w *Writer) AddAttachment(name string, data []byte, mimeType string) {
 // A file of the same name replaces the earlier one and takes its place in the
 // /AF array. An empty MimeType writes no /Subtype, and an empty Relationship
 // writes no /AFRelationship.
-// [Writer.WriteTo] reports [ErrAttachmentTreeIncomplete] on a tree too deep to
-// read, for the reason given on [Writer.AddAttachment].
 func (w *Writer) AddAssociatedFile(af models.AssociatedFile) {
 	if w.refuseAfterRemediation("AddAssociatedFile") != nil {
 		return
 	}
 	w.queue("AddAssociatedFile", mutation{
 		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-			err := mutations.AddAttachmentWithOptions(ctx, alloc, doc, af.Name, af.Data, mutations.AttachmentOptions{
+			return mutations.AddAttachmentWithOptions(ctx, alloc, doc, af.Name, af.Data, mutations.AttachmentOptions{
 				MimeType:       af.MimeType,
 				AFRelationship: af.Relationship,
 				AddToCatalogAF: true,
 			})
-			if err != nil {
-				if errors.Is(err, mutations.ErrAttachmentTreeIncomplete) {
-					return fmt.Errorf("%w: %w", ErrAttachmentTreeIncomplete, err)
-				}
-				return err
-			}
-			return nil
 		},
 	})
 }
@@ -2684,24 +2710,13 @@ func (w *Writer) AddAssociatedFile(af models.AssociatedFile) {
 // applied when [Writer.WriteTo] is called. It also drops the FileAttachment
 // annotations that carry a file of that name. A name no attachment holds
 // leaves the document untouched and is not an error.
-// [Writer.WriteTo] reports [ErrAttachmentTreeIncomplete] when the tree nests
-// deeper than the attachment walk reads. That truncation has two silent
-// outcomes, which is why it refuses rather than proceeding: the rebuilt tree
-// loses every entry past the bound, and a target sitting past it matches
-// nothing, so the removal would report success having removed nothing.
 func (w *Writer) RemoveAttachment(name string) {
 	if w.refuseAfterRemediation("RemoveAttachment") != nil {
 		return
 	}
 	w.queue("RemoveAttachment", mutation{
 		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-			if err := mutations.RemoveAttachment(ctx, alloc, doc, name); err != nil {
-				if errors.Is(err, mutations.ErrAttachmentTreeIncomplete) {
-					return fmt.Errorf("%w: %w", ErrAttachmentTreeIncomplete, err)
-				}
-				return err
-			}
-			return nil
+			return mutations.RemoveAttachment(ctx, alloc, doc, name)
 		},
 	})
 }
@@ -2894,6 +2909,7 @@ func (w *Writer) remediateConfig(opts []RemediateOption) (remediateOpts, remedia
 // [Writer.Sign], [Writer.WriteTo] and [Writer.Close] alone.
 func (w *Writer) RemediatePDFA(ctx context.Context, profile models.PDFAProfile, opts ...RemediateOption) (_ *models.RemediationReport, err error) {
 	defer recoverToError(w.logger(), "Writer.RemediatePDFA", &err)
+	defer nameLimit(&err, w.reader)
 	cfg, remOpts := w.remediateConfig(opts)
 	revalidate := func(ctx context.Context, r *Reader) ([]error, error) {
 		return r.ValidatePDFA(ctx, profile)
@@ -3024,6 +3040,7 @@ func (w *Writer) remediateFlattening(ctx context.Context, target remediationTarg
 // [Writer.Sign], [Writer.WriteTo] and [Writer.Close] alone.
 func (w *Writer) RemediatePDFUA(ctx context.Context, profile models.PDFUAProfile, opts ...RemediateOption) (_ *models.RemediationReport, err error) {
 	defer recoverToError(w.logger(), "Writer.RemediatePDFUA", &err)
+	defer nameLimit(&err, w.reader)
 	cfg, remOpts := w.remediateConfig(opts)
 	revalidate := func(ctx context.Context, r *Reader) ([]error, error) {
 		return r.ValidatePDFUA(ctx, profile)
@@ -3050,6 +3067,7 @@ func (w *Writer) RemediatePDFUA(ctx context.Context, profile models.PDFUAProfile
 // [Writer.Sign], [Writer.WriteTo] and [Writer.Close] alone.
 func (w *Writer) RemediateWTPDF(ctx context.Context, profile models.WTPDFProfile, opts ...RemediateOption) (_ *models.RemediationReport, err error) {
 	defer recoverToError(w.logger(), "Writer.RemediateWTPDF", &err)
+	defer nameLimit(&err, w.reader)
 	cfg, remOpts := w.remediateConfig(opts)
 	revalidate := func(ctx context.Context, r *Reader) ([]error, error) {
 		return r.ValidateWTPDF(ctx, profile)
@@ -3112,6 +3130,7 @@ func (w *Writer) RemediateWTPDF(ctx context.Context, profile models.WTPDFProfile
 // is judged against the PDF/A-3 profile alone and its XML is not checked.
 func (w *Writer) RemediateFacturX(ctx context.Context, cfg models.FacturXConfig, opts ...RemediateOption) (_ *models.RemediationReport, err error) {
 	defer recoverToError(w.logger(), "Writer.RemediateFacturX", &err)
+	defer nameLimit(&err, w.reader)
 	if len(cfg.InvoiceXML) == 0 {
 		return nil, ErrEmptyInvoiceXML
 	}
@@ -3208,6 +3227,7 @@ func (w *Writer) RemediateFacturX(ctx context.Context, cfg models.FacturXConfig,
 // document without an invoice [ErrNoInvoiceAttachment], before either runs.
 func (w *Writer) RepairFacturX(ctx context.Context, opts ...RemediateOption) (_ *models.RemediationReport, err error) {
 	defer recoverToError(w.logger(), "Writer.RepairFacturX", &err)
+	defer nameLimit(&err, w.reader)
 	rcfg := remediateOpts{preserveContent: true, tolerance: models.DefaultRegressionTolerance}
 	for _, o := range opts {
 		o(&rcfg)
@@ -4032,6 +4052,10 @@ func (w *Writer) remediate(
 		return nil, err
 	}
 	defer release()
+	// The repairs would leave the pages past the depth as they are.
+	if _, err := w.reader.resolvePages(ctx); errors.Is(err, document.ErrPageTreeTooDeep) {
+		return nil, err
+	}
 	if target.begin != nil {
 		target.begin()
 	}
@@ -4070,6 +4094,11 @@ func (w *Writer) remediate(
 	}
 
 	baseline, baseErr := probeIntegrity(ctx, w.reader, target.structureText)
+	if limits.Field(baseErr) != "" {
+		// The pages are sound: no output holds them all under this limit.
+		unmaterialize()
+		return nil, baseErr
+	}
 	if baseErr != nil {
 		// Treat an unreadable source as a zero baseline: the user asked
 		// litho to fix a broken PDF, so refusing at the door defeats the
@@ -4220,14 +4249,17 @@ func (w *Writer) remediate(
 	// integrity snapshot. The caller must os.Remove the returned tmpPath on
 	// every branch except the happy path, where tmpPath is kept as
 	// w.preSerializedPath. A temp file that cannot be written leaves no file
-	// and comes back as unverified, wrapping ErrRemediationUnverified.
+	// and comes back as unverified, wrapping ErrRemediationUnverified, and so
+	// does an output a limit refuses to write, as that refusal, and one that
+	// needs a stream of the source that cannot be decrypted, as that failure:
+	// no fix broke it, and no rollback writes it.
 	serializeAndProbe := func() (tmpPath string, residuals []error, post integritySnap, outcome attemptResult, unverified error) {
 		// writeTempFile serializes through writeToInternal: this is a probe
 		// write to a temp file, not the caller's final output, so it must not
 		// trip the single-use guard nor the sign/full-rewrite check
 		// (remediation may set forceRewrite legitimately).
 		tmpPath, writeErr := w.writeTempFile(ctx, w, "litho-remediate-*.pdf")
-		if errors.Is(writeErr, ErrRemediationUnverified) {
+		if errors.Is(writeErr, ErrRemediationUnverified) || limits.Field(writeErr) != "" || errors.Is(writeErr, crypto.ErrUndecryptable) {
 			return "", nil, integritySnap{}, attemptBroken, writeErr
 		}
 		if writeErr != nil {
@@ -4968,6 +5000,7 @@ func (w *Writer) copyFromPreSerialized(ctx context.Context, dst io.Writer) error
 // writes, and leaves the others as the source has them.
 func (w *Writer) WriteTo(ctx context.Context, dst io.Writer, opts ...WriteOption) (err error) {
 	defer recoverToError(w.logger(), "Writer.WriteTo", &err)
+	defer nameLimit(&err, w.reader)
 	if w.closed {
 		return ErrWriterClosed
 	}
@@ -5562,13 +5595,6 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 	// redaction's overrides already hold are not applied again (see
 	// [Writer.folded]).
 	if step != nil {
-		pending := w.unfoldedMutations()
-		mutFuncs := make([]mutations.MutationFunc, len(pending))
-		for i, m := range pending {
-			mutFuncs[i] = func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-				return m.run(ctx, alloc, doc, w.folded+i)
-			}
-		}
 		// The promoted page tree goes under the overrides, which build on it,
 		// since the update names its pages by the numbers it gave them.
 		overrides := w.reader.doc.PromotedObjects()
@@ -5577,10 +5603,12 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 		} else {
 			maps.Copy(overrides, w.rewriteOverrides)
 		}
-		return step.fail(ctx, keptEncryptionError(mutations.WriteWithSignature(ctx, dst, w.reader.doc, step.signer, step.info, overrides, mutFuncs, cfg.xrefStream, w.mediaBoxDefault(cfg))))
+		return step.fail(ctx, keptEncryptionError(mutations.WriteWithSignature(ctx, dst, w.reader.doc, step.signer, step.info, overrides, w.applyQueued, cfg.xrefStream, w.mediaBoxDefault(cfg))))
 	}
 
 	if cfg.fullRewrite || w.forceRewrite {
+		ctx, end := document.WholeCopy(ctx)
+		defer end(&err)
 		// A full rewrite drops every signature of the documents it copies,
 		// the Writer's and those its insertions took pages from (see
 		// [mutations.BakeSignaturesForRewrite], [Writer.InsertPages]): decide
@@ -5597,7 +5625,7 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 		// the edit (a page rotation landed on whatever object the copier
 		// had renumbered into that slot).
 		overrides := w.rewriteOverrides
-		if pending := w.unfoldedMutations(); len(pending) > 0 {
+		if len(w.unfoldedMutations()) > 0 {
 			mutAlloc := writer.NewDocumentAllocator(ctx, w.reader.doc)
 			// A done ctx can stop the raw-byte augmentation short, and the allocator
 			// then starts below objects the file defines.
@@ -5617,10 +5645,8 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 			for objNum, obj := range w.rewriteOverrides {
 				mutAlloc.AllocAt(objNum, obj)
 			}
-			for i, m := range pending {
-				if err := m.run(ctx, mutAlloc, w.reader.doc, w.folded+i); err != nil {
-					return err
-				}
+			if err := w.applyQueued(ctx, mutAlloc, w.reader.doc); err != nil {
+				return err
 			}
 			if len(mutAlloc.Pending()) > 0 {
 				overrides = mutAlloc.Pending()
@@ -5679,11 +5705,8 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 		alloc.AllocAt(objNum, obj)
 	}
 
-	for i, m := range w.unfoldedMutations() {
-		if err := m.run(ctx, alloc, doc, w.folded+i); err != nil {
-			return err
-		}
-		logger.Debug("mutation applied", slog.Int("index", w.folded+i))
+	if err := w.applyQueued(ctx, alloc, doc); err != nil {
+		return err
 	}
 
 	// If no mutations produced pending objects AND the trailer was not
@@ -5809,6 +5832,9 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 // left as it was and other goroutines may read it meanwhile.
 func Split(ctx context.Context, src *Reader, pages []int, dst io.Writer, opts ...WriteOption) (err error) {
 	defer recoverToError(src.logger(), "pdf.Split", &err)
+	defer nameLimit(&err, src)
+	ctx, end := document.WholeCopy(ctx)
+	defer end(&err)
 	cfg := writeOpts{}
 	for _, o := range opts {
 		o(&cfg)
@@ -5854,11 +5880,6 @@ func Split(ctx context.Context, src *Reader, pages []int, dst io.Writer, opts ..
 	bookmarkCfg := buildSplitBookmarkConfig(src, cfg.bookmarks)
 	storeCompaction := cfg.recordCompaction()
 	if err := mutations.Split(ctx, src.doc, shared.document, pages, dst, version, cfg.xrefStream, cfg.compactOptions(), bookmarkCfg, cfg.outputEncryption(src.keptEncryption()), cfg.pageSize); err != nil {
-		// Translate at the boundary so a caller can match with errors.Is
-		// without importing pkg/internal.
-		if errors.Is(err, mutations.ErrAttachmentTreeIncomplete) {
-			return fmt.Errorf("%w: %w", ErrAttachmentTreeIncomplete, err)
-		}
 		return keptEncryptionError(err)
 	}
 	if cfg.droppedSignatures != nil {
@@ -5910,13 +5931,20 @@ func Split(ctx context.Context, src *Reader, pages []int, dst io.Writer, opts ..
 //
 // Merge reads a copy of each source's document, as [Split] does, so the
 // sources are left as they were and other goroutines may read them
-// meanwhile. One Reader may appear more than once in sources.
+// meanwhile.
+//
+// One Reader may appear more than once in sources. Each listing has pages,
+// annotations and form fields of its own, and the fonts, images and other
+// objects its pages share are written once for all the listings.
 func Merge(ctx context.Context, sources []*Reader, dst io.Writer, opts ...WriteOption) (err error) {
 	var lg *slog.Logger
 	if len(sources) > 0 {
 		lg = sources[0].logger()
 	}
 	defer recoverToError(lg, "pdf.Merge", &err)
+	defer nameLimit(&err, sources...)
+	ctx, end := document.WholeCopy(ctx)
+	defer end(&err)
 	cfg := writeOpts{}
 	for _, o := range opts {
 		o(&cfg)
@@ -5940,11 +5968,12 @@ func Merge(ctx context.Context, sources []*Reader, dst io.Writer, opts ...WriteO
 	}
 	defer release()
 	// The merge reads a copy of each source's document, for the reason Split
-	// does. A Reader passed twice is copied twice, and each copy reads it
-	// alone.
+	// does, one of a Reader passed twice: the listings share what the output
+	// holds of it once (see [mutations.Merge]).
 	forks := make([]*Reader, len(sources))
+	held := make(readerForks)
 	for i, src := range sources {
-		forks[i] = src.fork()
+		forks[i] = held.of(src)
 		if err := refuseWithoutKey(src.doc); err != nil {
 			return fmt.Errorf("source %d: %w", i, err)
 		}
@@ -5991,13 +6020,6 @@ func Merge(ctx context.Context, sources []*Reader, dst io.Writer, opts ...WriteO
 	bookmarkCfg := buildMergeBookmarkConfig(sources, cfg.bookmarks)
 	storeCompaction := cfg.recordCompaction()
 	if err := mutations.Merge(ctx, mergeSources, dst, cfg.version, cfg.xrefStream, cfg.compactOptions(), bookmarkCfg, cfg.internalEncrypt(), cfg.pageSize); err != nil {
-		// Translate at the boundary so a caller can match with errors.Is
-		// without importing pkg/internal. A merge rebuilds one attachment tree
-		// from every source, so a source the walk cannot read whole would lose
-		// its attachments silently.
-		if errors.Is(err, mutations.ErrAttachmentTreeIncomplete) {
-			return fmt.Errorf("%w: %w", ErrAttachmentTreeIncomplete, err)
-		}
 		return err
 	}
 	if cfg.droppedSignatures != nil {

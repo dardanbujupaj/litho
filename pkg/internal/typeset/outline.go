@@ -2,6 +2,7 @@ package typeset
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 )
@@ -15,7 +16,7 @@ func (w *docWriter) outlines(ctx context.Context, entries []Outline) (ast.PdfInd
 	root := w.alloc.Alloc(ast.PdfNull{})
 	first, last, count, err := w.outlineLevel(ctx, entries, root)
 	if err != nil {
-		return ast.PdfIndirectRef{}, err
+		return ast.PdfIndirectRef{}, fmt.Errorf("writing outline: %w", err)
 	}
 	w.alloc.AllocAt(root.ObjectNum, ast.PdfDict{
 		"Type":  ast.PdfName("Outlines"),

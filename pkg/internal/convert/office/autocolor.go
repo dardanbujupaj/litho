@@ -2,7 +2,7 @@ package office
 
 import (
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 // LibreOfficeDark reports a background LibreOffice prints text of the
@@ -18,12 +18,6 @@ func LibreOfficeDark(c css.Color) bool {
 	if r8 == 0x72 && g8 == 0x9f && b8 == 0xcf {
 		return (uint(b8)*29+uint(g8)*151+uint(r8)*76)>>8 <= 62
 	}
-	lin := func(v float64) float64 {
-		if v <= 0.04045 {
-			return v / 12.92
-		}
-		return detmath.Pow((v+0.055)/1.055, 2.4)
-	}
-	l := float64(lin(c.R)*0.2126) + float64(lin(c.G)*0.7152) + float64(lin(c.B)*0.0722)
+	l := float64(typeset.LinearLight(c.R)*0.2126) + float64(typeset.LinearLight(c.G)*0.7152) + float64(typeset.LinearLight(c.B)*0.0722)
 	return uint8(l*255) <= 87
 }

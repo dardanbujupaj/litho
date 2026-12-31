@@ -93,7 +93,7 @@ func (b *builder) noteParagraph(n *layout.Node, name string, empty bool) {
 	if ln == nil || b.hf != nil {
 		return
 	}
-	p := b.styles.Resolve(b.scope, odf.FamilyParagraph, name, odf.ParagraphProps)
+	p := b.resolve(odf.FamilyParagraph, name, odf.ParagraphProps)
 	if p.Get("text:number-lines") == "false" || empty && !ln.countEmpty {
 		ln.off[n] = true
 		return

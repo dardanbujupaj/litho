@@ -85,17 +85,41 @@ type layer struct {
 	shapeAuto bool
 }
 
-// layerOf returns the properties of the style st.
-func layerOf(st *odf.Style) layer {
-	return layer{
+// styleAttrCost is what a property a [layer] holds takes, charged against the
+// memory budget: its entry of a map.
+const styleAttrCost = 64
+
+// layerOf returns the properties of the style st, read once: every shape and
+// paragraph of a style asks for those of its whole chain. A refusal of their
+// bytes stops the conversion, which reports it.
+func (r *reader) layerOf(st *odf.Style) layer {
+	if l, ok := r.styleProps[st]; ok {
+		return l
+	}
+	n := 0
+	for _, k := range st.El.Children {
+		n += len(k.Attr) + len(k.Children)
+	}
+	if !r.mem.Take(int64(n), styleAttrCost, "styles") {
+		return layer{}
+	}
+	l := layer{
 		graphic: st.Props(odf.GraphicProps), para: st.Props(odf.ParagraphProps), text: st.Props(odf.TextProps),
 		shapeAuto: st.Auto && (st.Family == odf.FamilyGraphic || st.Family == odf.FamilyPresentation),
 	}
+	if r.styleProps == nil {
+		r.styleProps = map[*odf.Style]layer{}
+	}
+	r.styleProps[st] = l
+	return l
 }
 
 // baseLayer returns the graphic default style's properties (ODF 1.3,
-// Part 3, 16.3): the document's, else Impress's built-in one.
+// Part 3, 16.3): the document's, else Impress's built-in one. It is read once.
 func (r *reader) baseLayer() layer {
+	if r.base != nil {
+		return *r.base
+	}
 	l := layer{
 		graphic: r.styles.Default(odf.FamilyGraphic, odf.GraphicProps),
 		para:    r.styles.Default(odf.FamilyGraphic, odf.ParagraphProps),
@@ -106,6 +130,7 @@ func (r *reader) baseLayer() layer {
 		l.para = r.builtin.Default(odf.FamilyGraphic, odf.ParagraphProps)
 		l.text = r.builtin.Default(odf.FamilyGraphic, odf.TextProps)
 	}
+	r.base = &l
 	return l
 }
 
@@ -125,25 +150,25 @@ func (r *reader) styleLayers(scope odf.Scope, family, name string) []layer {
 			std = r.builtin.Chain(odf.ScopeStyles, odf.FamilyGraphic, "standard")
 		}
 		for _, st := range std {
-			out = append(out, layerOf(st))
+			out = append(out, r.layerOf(st))
 		}
 	}
 	for _, st := range chain {
-		out = append(out, layerOf(st))
+		out = append(out, r.layerOf(st))
 	}
 	return out
 }
 
-// textLayers returns the paragraph and text properties of a paragraph or
-// text style family:name, the default style and the chain from the
-// farthest, as scope sees it; nil for an empty name.
+// textLayers returns the layers of the chain of the paragraph or text style
+// family:name from the farthest, as scope sees it, without the default
+// style; nil for an empty name.
 func (r *reader) textLayers(scope odf.Scope, family, name string) []layer {
 	if name == "" {
 		return nil
 	}
 	var out []layer
 	for _, st := range r.styles.Chain(scope, family, name) {
-		out = append(out, layerOf(st))
+		out = append(out, r.layerOf(st))
 	}
 	return out
 }
@@ -221,7 +246,7 @@ func (r *reader) shapeStyle(el *odf.Element, pc *pageCtx) *shapeStyle {
 			lead := make([]layer, 0, len(base)+len(ls))
 			lead = append(lead, ls[0])
 			for _, st := range base {
-				lead = append(lead, layerOf(st))
+				lead = append(lead, r.layerOf(st))
 			}
 			ls = append(lead, ls[1:]...)
 			chain = append(base, chain...)
@@ -252,10 +277,10 @@ func (r *reader) shapeStyle(el *odf.Element, pc *pageCtx) *shapeStyle {
 			}
 			lvl := []layer{r.baseLayer()}
 			for _, s := range styles {
-				lvl = append(lvl, layerOf(s))
+				lvl = append(lvl, r.layerOf(s))
 			}
 			for _, s := range chain[i+1:] {
-				lvl = append(lvl, layerOf(s))
+				lvl = append(lvl, r.layerOf(s))
 			}
 			ss.outline[lv] = lvl
 		}

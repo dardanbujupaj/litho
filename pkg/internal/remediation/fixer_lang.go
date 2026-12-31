@@ -4,20 +4,15 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/compliance"
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
-
-// maxStructTreeDepth bounds the structure-tree walk in the /Lang repair. It
-// reuses [compliance.MaxStructTreeWalkDepth] so the repair walks exactly as deep
-// as the validator that flags the violations: a shallower fixer would flag
-// structure elements it could not reach to repair. A visited set independently
-// breaks reference cycles.
-const maxStructTreeDepth = compliance.MaxStructTreeWalkDepth
 
 // matchLangClauses matches the /Lang violations proper, across the specs that
 // state them.
@@ -197,7 +192,7 @@ func langTagValid(ctx context.Context, doc *document.Document, obj ast.PdfObject
 // StructTreeRoot and strips every invalid /Lang it finds: on the StructTreeRoot
 // itself, on indirect structure elements, and on inline (direct-dict) structure
 // elements nested in a /K array. It then does the same for the elements the
-// /ParentTree maps an object's /StructParent to (see [repairParentTreeLangs]),
+// /ParentTree maps an object's /StructParent to (see [langRepair.parentTree]),
 // which the tree need not reach. It returns the number of /Lang entries
 // removed.
 func repairStructElemLangs(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, catalogDict ast.PdfDict, requireDeclared bool) int {
@@ -209,23 +204,35 @@ func repairStructElemLangs(ctx context.Context, alloc *writer.ObjAllocator, doc 
 	if stDict == nil {
 		return 0
 	}
-	visited := make(map[int]bool)
-	count := 0
+	r := &langRepair{alloc: alloc, doc: doc, requireDeclared: requireDeclared, visited: make(map[int]bool)}
 	// A StructTreeRoot written inline has no object number to write a repair
 	// of its own /Lang or /K back to, so only the /ParentTree walk reaches
 	// its elements.
 	if stRef, isRef := stObj.(ast.PdfIndirectRef); isRef {
-		visited[stRef.ObjectNum] = true
-		repairOwner(ctx, alloc, doc, stRef, stDict, visited, &count, 0, requireDeclared)
+		r.owners(ctx, stRef)
 	}
-	repairParentTreeLangs(ctx, alloc, doc, stDict, visited, &count, requireDeclared)
-	return count
+	r.parentTree(ctx, stDict)
+	return r.count
 }
 
-// repairParentTreeLangs strips every invalid /Lang from the structure elements
+// langRepair strips the invalid /Lang entries of a structure tree.
+type langRepair struct {
+	alloc *writer.ObjAllocator
+	doc   *document.Document
+	// requireDeclared refuses the empty tag, which declares the language
+	// unknown (see [requiresDeclaredLang]).
+	requireDeclared bool
+	// visited marks the elements written as objects of their own the repair
+	// read, each once.
+	visited map[int]bool
+	// count is the number of /Lang entries removed.
+	count int
+}
+
+// parentTree strips every invalid /Lang from the structure elements
 // the /ParentTree of the structure tree root stDict maps an object's
 // /StructParent key to, and from their inline descendants, skipping the ones
-// visited holds.
+// r read already.
 //
 // ISO 32000-1, 14.7.4.4 makes such a value an indirect reference to the one
 // element enclosing the object, where the key of a content stream's
@@ -255,122 +262,96 @@ func repairStructElemLangs(ctx context.Context, alloc *writer.ObjAllocator, doc 
 //     /ParentTree, and none writes an element inline there. Only
 //     annotlang_ua1.pdf holds a tag PDF/UA refuses, and the outputs of the
 //     other 10 do not change at those five profiles.
-func repairParentTreeLangs(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, stDict ast.PdfDict, visited map[int]bool, count *int, requireDeclared bool) {
+func (r *langRepair) parentTree(ctx context.Context, stDict ast.PdfDict) {
 	tree, ok := stDict["ParentTree"]
 	if !ok {
 		return
 	}
 	if ref, isRef := tree.(ast.PdfIndirectRef); isRef {
-		live := resolveFromAllocOrDoc(ctx, alloc, doc, ref)
+		live := resolveFromAllocOrDoc(ctx, r.alloc, r.doc, ref)
 		if live == nil {
 			return
 		}
 		tree = live
 	}
 	var elems []ast.PdfIndirectRef
-	err := document.WalkNumberTree(ctx, doc, tree, func(int) {}, func(_ int, value ast.PdfObject) {
+	err := document.WalkNumberTree(ctx, r.doc, tree, func(int) {}, func(_ int, value ast.PdfObject) {
 		if ref, isRef := value.(ast.PdfIndirectRef); isRef && ref.ObjectNum > 0 {
 			elems = append(elems, ref)
 		}
 	})
 	if err != nil {
-		doc.Logger.Debug("remediation: catalog-lang cannot walk the whole /ParentTree", "error", err)
+		r.doc.Logger.Debug("remediation: catalog-lang cannot walk the whole /ParentTree", "error", err)
 	}
-	for _, ref := range elems {
-		if ctx.Err() != nil {
-			return
-		}
-		if visited[ref.ObjectNum] {
-			continue
-		}
-		visited[ref.ObjectNum] = true
-		// A reference to an array, a content stream's entry written as an
-		// object of its own, resolves to no dictionary and is skipped.
-		if elem := resolveFromAllocOrDoc(ctx, alloc, doc, ref); elem != nil {
-			repairOwner(ctx, alloc, doc, ref, elem, visited, count, 0, requireDeclared)
-		}
-	}
+	// A reference to an array, a content stream's entry written as an object
+	// of its own, resolves to no dictionary and is skipped.
+	r.owners(ctx, elems...)
 }
 
-// repairOwner repairs one indirect structure object: its own /Lang plus any
-// inline-dict descendants reachable through its /K that are not themselves
-// indirect objects. Indirect children in /K are recursed as separate owners and
-// persist via their own allocation. The owner is written back only when its own
-// /Lang or one of its inline descendants changed, keeping the output
-// deterministic and untouched objects stable.
-func repairOwner(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, ownerRef ast.PdfIndirectRef, ownerDict ast.PdfDict, visited map[int]bool, count *int, depth int, requireDeclared bool) {
-	if depth > maxStructTreeDepth || ctx.Err() != nil {
-		return
-	}
-	newOwner := make(ast.PdfDict, len(ownerDict))
-	maps.Copy(newOwner, ownerDict)
-	changed := removeInvalidLang(ctx, doc, newOwner, requireDeclared)
+// owners repairs the structure objects refs name and those their /K reach: the
+// /Lang of each, plus those of the inline-dict descendants reachable through
+// its /K that are not themselves indirect objects. An owner is written back
+// only when one of them changed, keeping the output deterministic and
+// untouched objects stable.
+func (r *langRepair) owners(ctx context.Context, refs ...ast.PdfIndirectRef) {
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfIndirectRef], ref ast.PdfIndirectRef) bool {
+		if ref.ObjectNum == 0 || document.VisitedBefore(ref, r.visited) {
+			return true
+		}
+		if elem := resolveFromAllocOrDoc(ctx, r.alloc, r.doc, ref); elem != nil {
+			if repaired, changed := r.element(ctx, s, elem); changed {
+				r.alloc.AllocAt(ref.ObjectNum, repaired)
+			}
+		}
+		return true
+	}, refs...)
+}
+
+// element returns the structure element elem without its invalid /Lang and
+// those of its inline descendants, and whether anything changed. It pushes the
+// indirect elements its /K names. The document's parsed objects are never
+// mutated in place.
+func (r *langRepair) element(ctx context.Context, s *treewalk.Stack[ast.PdfIndirectRef], elem ast.PdfDict) (ast.PdfDict, bool) {
+	out := maps.Clone(elem)
+	changed := removeInvalidLang(ctx, r.doc, out, r.requireDeclared)
 	if changed {
-		*count++
+		r.count++
 	}
-	if newK, kChanged := repairKids(ctx, alloc, doc, ownerDict["K"], visited, count, depth+1, requireDeclared); kChanged {
-		newOwner["K"] = newK
+	if k, kChanged := r.kids(ctx, s, elem["K"]); kChanged {
+		out["K"] = k
 		changed = true
 	}
-	if changed {
-		alloc.AllocAt(ownerRef.ObjectNum, newOwner)
-	}
+	return out, changed
 }
 
-// repairKids returns a /K value with invalid /Lang stripped from every inline
+// kids returns the /K value kObj with invalid /Lang stripped from every inline
 // (direct-dict) structure element it contains, and whether anything changed. A
 // container is copied only when a descendant changed (copy-on-write), so an
-// unchanged subtree is shared and the output stays deterministic. Indirect
-// children are recursed as separate owners and left as references in /K. visited
-// breaks reference cycles and the depth bound caps a pathological tree.
-func repairKids(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, kObj ast.PdfObject, visited map[int]bool, count *int, depth int, requireDeclared bool) (ast.PdfObject, bool) {
-	if depth > maxStructTreeDepth || ctx.Err() != nil {
-		return kObj, false
-	}
+// unchanged subtree is shared. Indirect children are pushed as owners of their
+// own and left as references.
+func (r *langRepair) kids(ctx context.Context, s *treewalk.Stack[ast.PdfIndirectRef], kObj ast.PdfObject) (ast.PdfObject, bool) {
 	switch v := kObj.(type) {
 	case ast.PdfArray:
-		var newArr ast.PdfArray
+		var out ast.PdfArray
 		for i, item := range v {
-			newItem, itemChanged := repairKids(ctx, alloc, doc, item, visited, count, depth, requireDeclared)
-			if itemChanged && newArr == nil {
-				newArr = make(ast.PdfArray, len(v))
-				copy(newArr, v)
-			}
-			if newArr != nil {
-				newArr[i] = newItem
+			if repaired, changed := r.kids(ctx, s, item); changed {
+				if out == nil {
+					out = slices.Clone(v)
+				}
+				out[i] = repaired
 			}
 		}
-		if newArr == nil {
-			return v, false
+		if out != nil {
+			return out, true
 		}
-		return newArr, true
 	case ast.PdfIndirectRef:
-		if v.ObjectNum == 0 || visited[v.ObjectNum] {
-			return v, false
-		}
-		visited[v.ObjectNum] = true
-		if elem := resolveFromAllocOrDoc(ctx, alloc, doc, v); elem != nil {
-			repairOwner(ctx, alloc, doc, v, elem, visited, count, depth+1, requireDeclared)
-		}
-		return v, false
+		s.Push(v)
 	case ast.PdfDict:
-		newDict := make(ast.PdfDict, len(v))
-		maps.Copy(newDict, v)
-		changed := removeInvalidLang(ctx, doc, newDict, requireDeclared)
-		if changed {
-			*count++
+		if repaired, changed := r.element(ctx, s, v); changed {
+			return repaired, true
 		}
-		if newK, kChanged := repairKids(ctx, alloc, doc, v["K"], visited, count, depth+1, requireDeclared); kChanged {
-			newDict["K"] = newK
-			changed = true
-		}
-		if !changed {
-			return v, false
-		}
-		return newDict, true
-	default:
-		return kObj, false
 	}
+	return kObj, false
 }
 
 // removeInvalidLang strips an invalid /Lang from a mutable structure dict,

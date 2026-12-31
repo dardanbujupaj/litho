@@ -26,9 +26,19 @@ func TestFontFlagsPastTheIntegerRange(t *testing.T) {
 		{ast.PdfReal(math.NaN()), false},
 		{nil, false},
 	} {
-		if got := fontFlags(ast.PdfDict{"Flags": tt.flags})&flagSymbolic != 0; got != tt.symbolic {
+		if got := fontFlags(t.Context(), nil, ast.PdfDict{"Flags": tt.flags})&flagSymbolic != 0; got != tt.symbolic {
 			t.Errorf("/Flags %v is symbolic: %v, want %v", tt.flags, got, tt.symbolic)
 		}
+	}
+}
+
+// TestFontFlagsWrittenAsAReference reads the flags a descriptor names in
+// another object (ISO 32000-1, 7.3.10).
+func TestFontFlagsWrittenAsAReference(t *testing.T) {
+	t.Parallel()
+	doc := fileOf(t, []string{"4"})
+	if got := fontFlags(t.Context(), doc, ast.PdfDict{"Flags": ast.PdfIndirectRef{ObjectNum: 1}}); got&flagSymbolic == 0 {
+		t.Errorf("flags %d, want the font symbolic", got)
 	}
 }
 

@@ -620,6 +620,54 @@ func TestConditions_ReadResults(t *testing.T) {
 	}
 }
 
+// TestFormulaEval_GridsOnDemand makes the grid of a sheet when a formula reads
+// it, once for the rules of every sheet of a conversion: a book of sheets that
+// each hold a rule would otherwise index every sheet for each.
+func TestFormulaEval_GridsOnDemand(t *testing.T) {
+	t.Parallel()
+	var sheets []*Sheet
+	for i := range 6 {
+		sheets = append(sheets, &Sheet{
+			Name:        "S" + strconv.Itoa(i),
+			Rows:        []Row{{Cells: []Cell{numCell(0, float64(i), nil)}}},
+			Conditional: []Conditional{{Ranges: []Range{{}}, Rules: []Rule{{Kind: RuleExpression, Formula: "S0!A1=0", Style: &Style{Fill: Fill{Color: css.Color{G: 1, A: 1}}}}}}},
+		})
+	}
+	doc := newDoc(sheets[0])
+	doc.Sheets, doc.grids = sheets, make([]*grid, len(sheets))
+	for i, sh := range sheets[1:] {
+		g := newGrid(t.Context(), doc, sh)
+		g.style(0, 0, g.cell(0, 0))
+		if e := g.cond.eval; e == nil || e.grids[0] != doc.grids[0] || doc.grids[0] == nil {
+			t.Fatalf("sheet %d does not read the shared grid of the first", i+1)
+		}
+	}
+	for i, g := range doc.grids[1:] {
+		if g != nil {
+			t.Errorf("sheet %d is indexed, and no formula reads it", i+1)
+		}
+	}
+}
+
+// TestFormulaEval_ReadsTheColumnsOfARange counts the cells of the columns a
+// range holds, not those before them.
+func TestFormulaEval_ReadsTheColumnsOfARange(t *testing.T) {
+	t.Parallel()
+	sh := &Sheet{Name: "S"}
+	for r := range 10 {
+		row := Row{Index: r}
+		for c := range 1000 {
+			row.Cells = append(row.Cells, numCell(c, 1, nil))
+		}
+		sh.Rows = append(sh.Rows, row)
+	}
+	sh.Rows = append(sh.Rows, Row{Index: 20, Cells: []Cell{{Column: 0, Formula: "SUM(ALL1:ALL10)", NoResult: true}}})
+	e := newFormulaEval(t.Context(), newDoc(sh))
+	if v, ok := e.compute([3]int{0, 20, 0}); !ok || v.v.Number != 10 || e.steps > 100 {
+		t.Errorf("the sum is %v, %t, after %d steps; want 10 after a few", v.v.Number, ok, e.steps)
+	}
+}
+
 func FuzzFormula(f *testing.F) {
 	for _, s := range []string{"A1+2*3", "of:=SUM([.A1:.B3];1)", `"a"&"b"=TRUE`, "'S'!$A$1:B2", "-(1+2)%^2", "#N/A", "MAX(T!A1,[$T.A1])", `B1&B1&B1&"x"`,
 		"OFFSET(A1,0,0,Last,)", `INDIRECT("A1:B"&Last)`, "A1:INDEX($A:$C,MATCH(3,A1:A3,-1),2)", "S!$1:$3,(Last,Self)", "CHOOSE(2,A1,T!A1:B2):C5"} {

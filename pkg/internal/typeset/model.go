@@ -3,6 +3,7 @@ package typeset
 import (
 	"context"
 
+	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -69,8 +70,9 @@ type Page struct {
 	Content []Fragment
 	// Links are the clickable regions of the page.
 	Links []Link
-	// Fields are the interactive form fields of the page, in the order a
-	// reader tabs through them.
+	// Fields are the interactive form fields of the page, listed in its
+	// annotations in this order. A tagged file past PDF 1.4 tabs by the
+	// structure tree instead (ISO 14289-1, 7.18.3).
 	Fields []Field
 	// Comments place the comments of the document's text on the page, in
 	// document order. They draw nothing: each is an annotation a reader
@@ -120,10 +122,35 @@ var Identity = Matrix{A: 1, D: 1}
 
 // Color is an sRGB colour with straight (not premultiplied) alpha. Every
 // channel runs from 0 to 1; A is 1 for opaque. A fully transparent colour
-// paints nothing and is refused: omit the fragment instead. That rule also
-// catches the zero value, which would otherwise paint invisible text.
+// paints nothing and is refused as a fill or a stroke: omit the fragment
+// instead. That rule also catches the zero value, which would otherwise
+// paint invisible text. A [ColorStop], a [Text.Palette] entry and the fill
+// of a [Text] with an Outline may be fully transparent, and the zero
+// [Field.Color] is black.
 type Color struct {
 	R, G, B, A float64
+}
+
+// RGB returns the opaque color 0xRRGGBB.
+func RGB(v uint32) Color {
+	return Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}
+}
+
+// LinearLight converts an sRGB component to linear light (IEC 61966-2-1).
+func LinearLight(v float64) float64 {
+	if v <= 0.04045 {
+		return v / 12.92
+	}
+	return detmath.Pow((v+0.055)/1.055, 2.4)
+}
+
+// EncodeLight converts linear light to an sRGB component (IEC 61966-2-1),
+// the inverse of [LinearLight].
+func EncodeLight(v float64) float64 {
+	if v <= 0.0031308 {
+		return v * 12.92
+	}
+	return float64(1.055*detmath.Pow(v, 1/2.4)) - 0.055
 }
 
 // Black is opaque black.
@@ -131,8 +158,8 @@ var Black = Color{A: 1}
 
 // Face is one font program a [Text] run draws with.
 type Face struct {
-	// Program is a single sfnt program, TrueType or OpenType with CFF
-	// outlines. A collection is refused: extract the face first.
+	// Program is a single sfnt program, TrueType or OpenType with CFF or
+	// CFF2 outlines. A collection is refused: extract the face first.
 	Program []byte
 	// Shared reports a Program that also holds tables of other faces of
 	// its collection, which its table directory does not name. A font file
@@ -221,15 +248,16 @@ type Text struct {
 	// origin, which X and Y still place: the run belongs to a vertical
 	// line laid out across the content of a group the page turns a
 	// quarter turn clockwise (CSS Writing Modes 4, 7.3), and its glyphs
-	// stand upright on the page (5.1). Each glyph is then placed by its
-	// own text matrix; Skew does not apply, and HScale narrows each glyph
-	// along its own width alone, X and Y placing it unscaled, as a
-	// combined run of CSS text-combine-upright asks (9.1).
+	// stand upright on the page (5.1). Skew does not apply, and HScale
+	// narrows each glyph along its own width alone, X and Y placing it
+	// unscaled, as a combined run of CSS text-combine-upright asks (9.1).
 	//
 	// The glyphs of an upright run that is not Combined are a piece of a
-	// column and are written in the vertical writing mode of their font
-	// (ISO 32000-1, 9.7.4.3), each at its vertical origin, so a reader
-	// reads the column down as one line of text.
+	// column. Unless HScale narrows them, they are written in the vertical
+	// writing mode of their font (ISO 32000-1, 9.7.4.3), each at its
+	// vertical origin, so a reader reads the column down as one line of
+	// text. Colour glyphs, and the glyphs of any other upright run, are
+	// each placed by a text matrix of their own.
 	Upright bool
 	// Combined marks an Upright run of CSS text-combine-upright: its
 	// glyphs stand side by side across the column as one upright
@@ -243,10 +271,9 @@ type Text struct {
 	// on the page.
 	Mirror bool
 	// Plain draws every glyph of a colour face from the program's outline,
-	// in Color, never from its bitmap or its layers: no Type 3 font and no
-	// glyph image is written for the run. A glyph of a program without
-	// outlines is blank, of its advance. A face without colour glyphs
-	// ignores it.
+	// in Color, never from its bitmap or its layers: no glyph image is
+	// written for the run. A glyph of a program without outlines is blank,
+	// of its advance. A face without colour glyphs ignores it.
 	Plain bool
 	// Palette, for a run whose face draws layered colour glyphs (OpenType,
 	// COLR and CPAL), fills each layer with the entry of its palette
@@ -256,8 +283,8 @@ type Text struct {
 	Palette []Color
 
 	// text holds the characters of the glyphs ([Text.GlyphText]), and ys
-	// the vertical offsets of the first len(ys) glyphs, nil while every
-	// offset is zero ([Text.GlyphY]).
+	// the vertical offsets of the first len(ys) glyphs, nil until one is
+	// set to other than zero ([Text.SetGlyphY]).
 	text string
 	ys   []float64
 }
@@ -276,12 +303,13 @@ const (
 )
 
 // ImageSource is the picture of an [Image] in the form the file stores it,
-// shared by every placement of it: a JPEG file kept as it is, or 8-bit
-// samples already Flate-compressed. [Write] copies these bytes into the
-// file untouched, one image XObject per distinct source pointer.
+// shared by every placement of it: a JPEG or JPEG 2000 file kept as it is,
+// samples already Flate-compressed, or a page of a PDF file
+// ([PDFPageImage]). [Write] copies a picture's bytes into the file
+// untouched, one XObject per distinct source pointer.
 //
-// A converter builds a source with [EncodeImage] or [JPEGImage] when it
-// meets the picture and drops the decoded pixels, so a document holds no
+// A converter builds a source with a constructor such as [EncodeImage] when
+// it meets the picture and drops the decoded pixels, so a document holds no
 // decoded picture: a conversion keeps one picture decoded at a time, the
 // one it is encoding. A converter that needs the pixels again, to crop or
 // recolour them, calls [ImageSource.Decode] and encodes the result as a
@@ -295,10 +323,12 @@ const (
 // The constructors set the fields and nothing changes them after: a source
 // is safe for concurrent reads.
 type ImageSource struct {
-	// Width and Height are the picture's size in pixels, both positive.
+	// Width and Height are the picture's size in pixels, both positive. A
+	// page of a PDF file states its size in points, rounded up.
 	Width, Height int
-	// JPEG is a JPEG file written as a DCTDecode stream. When it is set,
-	// Gray, Samples and Alpha are unset.
+	// JPEG is a JPEG file written as a DCTDecode stream, or the JP2 file of
+	// a Layout marked JPX. When it is set, Gray, Samples and Alpha are
+	// unset.
 	JPEG []byte
 	// Gray is true when Samples holds one DeviceGray sample a pixel, false
 	// when it holds three, DeviceRGB.
@@ -359,6 +389,18 @@ const (
 	// ClosePath closes the current subpath.
 	ClosePath
 )
+
+// Points returns how many points of [PathOp.P] an operator of kind k uses.
+func (k OpKind) Points() int {
+	switch k {
+	case MoveTo, LineTo:
+		return 1
+	case CurveTo:
+		return 3
+	case ClosePath:
+	}
+	return 0
+}
 
 // PathOp is one path construction step.
 type PathOp struct {
@@ -442,7 +484,8 @@ const (
 
 // ColorStop is one colour of a [Shading] at one point of its parameter.
 type ColorStop struct {
-	// Offset runs from 0, at From, to 1, at To.
+	// Offset runs from 0, at From, to 1, at To. A Conic shading measures it
+	// in turns about From, 0 on the ray through To.
 	Offset float64
 	// Color is the colour at Offset. Unlike a flat colour it may be fully
 	// transparent.
@@ -461,12 +504,13 @@ type Shading struct {
 	Kind ShadingKind
 	// From and To are the start and end points: the ends of the axis of an
 	// Axial shading, the centres of the start and end circles of a Radial
-	// one. They are in the shading's own coordinates, which Transform maps
-	// to the path's. An Axial shading needs them apart.
+	// one, the centre and the direction of a Conic one. They are in the
+	// shading's own coordinates, which Transform maps to the path's. An
+	// Axial or a Conic shading needs them apart.
 	From, To Point
 	// FromRadius and ToRadius are the radii of a Radial shading's circles,
 	// in the shading's coordinates, non-negative and not both zero. An
-	// Axial shading ignores them. Two equal circles are refused.
+	// Axial or a Conic shading ignores them. Two equal circles are refused.
 	FromRadius, ToRadius float64
 	// Stops holds at least two stops in non-decreasing Offset order, the
 	// first at 0 and the last at 1. At least one stop is not fully
@@ -533,9 +577,9 @@ type Path struct {
 }
 
 // Group paints its content under a transform, a clip, a constant opacity
-// and a blend mode. Nested groups compose. A group with Opacity 1, no
-// Clip, the identity transform, [BlendNormal] and no Transparency is a
-// plain sequence.
+// and a blend mode. Nested groups compose. A group with Opacity 1, the
+// identity transform, [BlendNormal] and no Clip, OnPaper, Transparency or
+// Late is a plain sequence.
 //
 // Without Transparency, Opacity and Blend apply to each fragment of the
 // content on its own (ISO 32000-1, 11.6.4.4 and 11.3.5): two overlapping
@@ -727,8 +771,8 @@ type Link struct {
 	// annotation's /Contents (ISO 32000-1, 12.5.2, Table 164), which ISO
 	// 14289-1, 7.18.5 requires of every link. A converter sets it to the
 	// text the link shows, or to what its source says the link is for.
-	// Empty, the Parent's Alt stands in, and with neither the entry is
-	// left out.
+	// Empty, the Parent's Alt stands in, and with neither the target does:
+	// the URI, or "Page N" for a link to page N.
 	Contents string
 }
 
@@ -742,14 +786,25 @@ type Outline struct {
 	Closed bool
 }
 
+// ShiftOutlines moves the destinations of list and of its children pages
+// further, in place, and returns it.
+func ShiftOutlines(list []Outline, pages int) []Outline {
+	for i := range list {
+		list[i].Dest.Page += pages
+		list[i].Kids = ShiftOutlines(list[i].Kids, pages)
+	}
+	return list
+}
+
 // StructElem is one node of the structure tree. Fragments point at the
 // element they belong to; the element's content on each page is written as
 // marked-content sequences, listed by the fragments' Order and in paint
 // order among equals.
 type StructElem struct {
-	// Role is a standard structure type (ISO 32000-1, 14.8.4): Document,
-	// Part, Sect, H1 to H6, P, L, LI, Lbl, LBody, Table, TR, TH, TD,
-	// Figure, Link, Span, Code, Quote, Note, Caption.
+	// Role is the element's structure type, a standard one such as
+	// Document, P or TD (ISO 32000-1, 14.8.4; ISO 32000-2, 14.8.4). It is
+	// not empty and holds no NUL byte. [Write] maps a type the file's
+	// version does not define to one it does.
 	Role string
 	// Lang overrides the document language for this subtree, "" for none.
 	Lang string
@@ -881,7 +936,7 @@ const (
 	// drop-down list or a combo box.
 	PrintText
 	// PrintList is a list box: lb in a PDF 2.0 file (ISO 32000-2, Table
-	// 383), tv in an older one, whose Table 348 has no list role.
+	// 383), tv in a PDF 1.7 one, whose Table 348 has no list role.
 	PrintList
 )
 

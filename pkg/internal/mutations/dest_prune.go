@@ -11,24 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 )
 
-// maxDestTreeDepth caps /Names/Dests recursion in [pruneDestNameTree].
-// Anti-DoS guard, not spec-mandated: real trees nest two or three levels;
-// 64 mirrors maxAttachmentTreeDepth and maxNameTreeDepth in
-// internal/core/document.
-const maxDestTreeDepth = 64
-
-// maxOutlineDepth caps the outline walk in [pruneOutlineItems]. Anti-DoS guard,
-// not spec-mandated: a real outline nests a handful of levels, and a crafted
-// /First or /Next cycle must not hang the writer. The walk also tracks visited
-// items, so this bounds nesting rather than repetition.
-const maxOutlineDepth = 64
-
-// maxDestChainDepth caps how far [destTargetsRemoved] follows a destination
-// through indirect references and /D indirection. Anti-DoS guard, not
-// spec-mandated: ISO 32000-1, 12.3.2.2 allows one level of each, so 8 leaves
-// ample room while bounding a reference cycle.
-const maxDestChainDepth = 8
-
 // unselectedPages returns the object numbers of the source pages an operation
 // does not take.
 //
@@ -64,55 +46,47 @@ func numbersIn(nums map[int]bool) func(int) bool {
 //
 //   - All corpora, 5163 files: one file uses the integer page-number form of
 //     an explicit destination, which is why it is left alone.
-func destTargetsRemoved(ctx context.Context, doc *document.Document, dest ast.PdfObject, removed func(int) bool, depth int) bool {
-	if depth > maxDestChainDepth || dest == nil {
+func destTargetsRemoved(ctx context.Context, doc *document.Document, dest ast.PdfObject, removed func(int) bool) bool {
+	if dest == nil {
 		return false
 	}
-	switch d := dest.(type) {
-	case ast.PdfIndirectRef:
-		obj, err := document.ResolveObject(ctx, doc, d)
-		if err != nil {
-			return false
-		}
-		return destTargetsRemoved(ctx, doc, obj, removed, depth+1)
-	case ast.PdfDict:
-		return destTargetsRemoved(ctx, doc, d["D"], removed, depth+1)
-	case ast.PdfArray:
-		if len(d) == 0 {
-			return false
-		}
-		// ISO 32000-1, 12.3.2.2: the first element of an explicit destination is
-		// an indirect reference to the page, and the reference follows the page
-		// object, so a destination that survives keeps naming what it named.
-		//
-		// The integer form names a zero-based page number, and the reader
-		// accepts it for this document too (see
-		// [document.ResolveDestinationPage]) because producers write it that
-		// way. It cannot be checked here: this pass knows which page objects
-		// went, not which index each one held, so an integer destination is
-		// left alone. It is rare enough to leave alone and the page it names is
-		// still a page; remapping the index would need the original page order
-		// threaded through every caller of this pass.
-		ref, isRef := d[0].(ast.PdfIndirectRef)
-		return isRef && removed(ref.ObjectNum)
+	resolved, err := document.ResolveDestination(ctx, doc, dest)
+	if err != nil {
+		return false
 	}
-	return false
+	arr, _ := resolved.(ast.PdfArray)
+	if len(arr) == 0 {
+		return false
+	}
+	// ISO 32000-1, 12.3.2.2: the first element of an explicit destination is an
+	// indirect reference to the page, and the reference follows the page object,
+	// so a destination that survives keeps naming what it named.
+	//
+	// The integer form names a zero-based page number, and the reader accepts it
+	// for this document too (see [document.ResolveDestinationPage]) because
+	// producers write it that way. It cannot be checked here: this pass knows
+	// which page objects went, not which index each one held, so an integer
+	// destination is left alone. It is rare enough to leave alone and the page it
+	// names is still a page; remapping the index would need the original page
+	// order threaded through every caller of this pass.
+	ref, isRef := arr[0].(ast.PdfIndirectRef)
+	return isRef && removed(ref.ObjectNum)
 }
 
 // annotTargetsRemoved reports whether an annotation's destination, given either
 // directly as /Dest or through a /GoTo action, names a removed page.
 func annotTargetsRemoved(ctx context.Context, doc *document.Document, annot ast.PdfDict, removed func(int) bool) bool {
-	if destTargetsRemoved(ctx, doc, annot["Dest"], removed, 0) {
+	if destTargetsRemoved(ctx, doc, annot["Dest"], removed) {
 		return true
 	}
 	action, err := document.ResolveDict(ctx, doc, annot["A"])
 	if err != nil || action == nil {
 		return false
 	}
-	if subtype, _ := action["S"].(ast.PdfName); subtype != "GoTo" {
+	if nameAllocFirst(ctx, nil, doc, action["S"]) != "GoTo" {
 		return false
 	}
-	return destTargetsRemoved(ctx, doc, action["D"], removed, 0)
+	return destTargetsRemoved(ctx, doc, action["D"], removed)
 }
 
 // pruneLinkAnnots clears the destinations on a kept page that name a removed
@@ -147,7 +121,7 @@ func pruneLinkAnnots(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 			continue
 		}
 		changed = true
-		if subtype, _ := annot["Subtype"].(ast.PdfName); subtype == "Link" {
+		if nameAllocFirst(ctx, nil, doc, annot["Subtype"]) == "Link" {
 			continue
 		}
 		kept = append(kept, stripAnnotDestination(alloc, entry, annot))
@@ -243,23 +217,23 @@ func fieldKidOverrides(
 	doc *document.Document,
 	catalogDict ast.PdfDict,
 	droppedAnnots map[int]bool,
-) (map[int]ast.PdfObject, bool) {
+) map[int]ast.PdfObject {
 	overrides := make(map[int]ast.PdfObject)
 	if len(droppedAnnots) == 0 {
-		return overrides, false
+		return overrides
 	}
 	acroForm, err := resolveDictAllocFirst(ctx, alloc, doc, catalogDict["AcroForm"])
 	if err != nil || acroForm == nil {
-		return overrides, false
+		return overrides
 	}
 	fields, err := resolveArrayAllocFirst(ctx, alloc, doc, acroForm["Fields"])
 	if err != nil {
-		return overrides, false
+		return overrides
 	}
 
 	kept := make(ast.PdfArray, 0, len(fields))
 	rootsChanged := false
-	truncated := false
+	visited := make(map[int]bool)
 	for _, entry := range fields {
 		if ref, isRef := entry.(ast.PdfIndirectRef); isRef && droppedAnnots[ref.ObjectNum] {
 			// A field merged with its only widget (ISO 32000-1, 12.5.6.19):
@@ -267,9 +241,7 @@ func fieldKidOverrides(
 			rootsChanged = true
 			continue
 		}
-		if pruneFieldKids(ctx, alloc, doc, entry, droppedAnnots, overrides, 0) {
-			truncated = true
-		}
+		pruneFieldKids(ctx, alloc, doc, entry, droppedAnnots, overrides, visited)
 		kept = append(kept, entry)
 	}
 	if rootsChanged {
@@ -280,11 +252,15 @@ func fieldKidOverrides(
 			overrides[ref.ObjectNum] = newForm
 		}
 	}
-	return overrides, truncated
+	return overrides
 }
 
-// pruneFieldKids filters one field's /Kids and recurses into the survivors,
-// reporting whether the walk stopped at its depth bound with kids unread.
+// pruneFieldKids filters the /Kids of the field at fieldObj and of the fields
+// below it, into overrides. Each field is read once: a second reading records
+// the same entries under the same object numbers.
+//
+// Every field here is an indirect object: a direct one has no object number to
+// write an override for.
 func pruneFieldKids(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
@@ -292,89 +268,45 @@ func pruneFieldKids(
 	fieldObj ast.PdfObject,
 	droppedAnnots map[int]bool,
 	overrides map[int]ast.PdfObject,
-	depth int,
-) bool {
-	truncated := false
-	pruneFieldKidsAt(ctx, alloc, doc, fieldObj, droppedAnnots, overrides, make(map[int]bool), depth, &truncated)
-	return truncated
-}
-
-// pruneFieldKidsAt is [pruneFieldKids] carrying the fields already walked.
-//
-// visited bounds a crafted field tree. The walk fans out over /Kids, so the
-// depth bound caps the work at branch^depth rather than at depth: a field whose
-// /Kids names the same child twice costs 2^32 while nesting only 32 deep.
-// Refusing the repeat cannot change the answer, because a second visit
-// recomputes the identical entries in overrides under the same object numbers,
-// so this is a limit rather than a repair.
-//
-// Every field here is an indirect object already, since a direct one is
-// rejected below: it has no object number to write an override for.
-//
-// The bound reads maxFieldParentDepth, which is named for the /Parent ASCENT
-// in acroform_split_merge.go, while this walk descends /Kids. That is a name
-// mismatch, not a wrong limit: a field tree is a handful of levels deep either
-// way (ISO 32000-1, 12.7.3), and 32 sits far above it. See that file's note for
-// the measurement and for the rest of the family, which carries the same
-// confusion under three different names.
-func pruneFieldKidsAt(
-	ctx context.Context,
-	alloc *writer.ObjAllocator,
-	doc *document.Document,
-	fieldObj ast.PdfObject,
-	droppedAnnots map[int]bool,
-	overrides map[int]ast.PdfObject,
 	visited map[int]bool,
-	depth int,
-	truncated *bool,
 ) {
-	// Stopping here leaves the widgets below still listed in their field's
-	// /Kids, and each names its page in /P, so the deleted page stays reachable.
-	if depth > maxFieldParentDepth {
-		*truncated = true
-		return
-	}
-	ref, isRef := fieldObj.(ast.PdfIndirectRef)
-	if !isRef {
-		return
-	}
-	if visited[ref.ObjectNum] {
-		return
-	}
-	visited[ref.ObjectNum] = true
-	field, err := resolveDictAllocFirst(ctx, alloc, doc, fieldObj)
-	if err != nil || field == nil {
-		return
-	}
-	kidsObj, hasKids := field["Kids"]
-	if !hasKids {
-		return
-	}
-	kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj)
-	if err != nil {
-		return
-	}
-
-	kept := make(ast.PdfArray, 0, len(kids))
-	for _, kid := range kids {
-		if kidRef, kidIsRef := kid.(ast.PdfIndirectRef); kidIsRef && droppedAnnots[kidRef.ObjectNum] {
-			continue
+	// ctx alone ends the walk early, and the callers check it.
+	_ = document.Descend(ctx, ast.PdfArray{fieldObj}, struct{}{}, func(obj ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		ref, isRef := obj.(ast.PdfIndirectRef)
+		if !isRef || document.VisitedBefore(ref, visited) {
+			return nil, down, nil
 		}
-		pruneFieldKidsAt(ctx, alloc, doc, kid, droppedAnnots, overrides, visited, depth+1, truncated)
-		kept = append(kept, kid)
-	}
-	if len(kept) == len(kids) {
-		return
-	}
+		field, err := resolveDictAllocFirst(ctx, alloc, doc, ref)
+		if err != nil || field == nil {
+			return nil, down, nil //nolint:nilerr // An unresolvable field is null (ISO 32000-1, 7.3.10).
+		}
+		kidsObj, hasKids := field["Kids"]
+		if !hasKids {
+			return nil, down, nil
+		}
+		kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj)
+		if err != nil {
+			return nil, down, nil //nolint:nilerr // An unresolvable /Kids is null (ISO 32000-1, 7.3.10).
+		}
 
-	if arrRef, arrIsRef := kidsObj.(ast.PdfIndirectRef); arrIsRef {
-		overrides[arrRef.ObjectNum] = kept
-		return
-	}
-	newField := make(ast.PdfDict, len(field))
-	maps.Copy(newField, field)
-	newField["Kids"] = kept
-	overrides[ref.ObjectNum] = newField
+		kept := make(ast.PdfArray, 0, len(kids))
+		for _, kid := range kids {
+			if kidRef, kidIsRef := kid.(ast.PdfIndirectRef); !kidIsRef || !droppedAnnots[kidRef.ObjectNum] {
+				kept = append(kept, kid)
+			}
+		}
+		if len(kept) == len(kids) {
+			return kept, down, nil
+		}
+		if arrRef, arrIsRef := kidsObj.(ast.PdfIndirectRef); arrIsRef {
+			overrides[arrRef.ObjectNum] = kept
+			return kept, down, nil
+		}
+		newField := maps.Clone(field)
+		newField["Kids"] = kept
+		overrides[ref.ObjectNum] = newField
+		return kept, down, nil
+	})
 }
 
 // pageDestOverrides returns pre-patched source objects for [writer.Copier], so
@@ -439,7 +371,7 @@ func pageDestOverrides(ctx context.Context, doc *document.Document, keptPages []
 				continue
 			}
 			changed = true
-			if subtype, _ := annot["Subtype"].(ast.PdfName); subtype == "Link" {
+			if nameAllocFirst(ctx, nil, doc, annot["Subtype"]) == "Link" {
 				continue
 			}
 			stripped := maps.Clone(explicit)
@@ -491,7 +423,7 @@ func explicitAnnotDest(ctx context.Context, doc *document.Document, annot ast.Pd
 	if err != nil || action == nil {
 		return annot, false
 	}
-	if subtype, _ := action["S"].(ast.PdfName); subtype != "GoTo" {
+	if nameAllocFirst(ctx, nil, doc, action["S"]) != "GoTo" {
 		return annot, false
 	}
 	dest, ok := explicitDest(ctx, doc, action["D"], names)
@@ -571,10 +503,10 @@ func (n *destNames) lookup(ctx context.Context, name string) ast.PdfArray {
 //
 // The item itself stays. Its /Dest and /A are both optional (ISO 32000-1, Table
 // 153), so a bookmark that keeps its title and its place in the tree is valid,
-// while unlinking it would mean repairing /First, /Last, /Next, /Prev and /Count
-// around the hole. The destination has to go regardless: it reaches the deleted
-// page, which is enough to write that page into the output.
-// It reports whether the walk stopped at its depth bound with items unread.
+// while unlinking it would mean repairing /First, /Last, /Next, /Prev and
+// /Count around the hole. The destination has to go regardless: it reaches the
+// deleted page, which is enough to write that page into the output. It reports
+// whether ctx ended the walk with items unread.
 //
 // The outline is read as earlier stages staged it, from alloc first: an
 // outline edit queues a new tree at new object numbers, and walking the
@@ -595,41 +527,7 @@ func pruneOutlineDestinations(
 	if err != nil || root == nil {
 		return false
 	}
-	visited := make(map[int]bool)
-	truncated := false
-	pruneOutlineItems(ctx, alloc, doc, root["First"], removed, visited, 0, &truncated)
-	return truncated
-}
-
-// pruneOutlineItems walks one sibling chain and recurses into each item's
-// children.
-func pruneOutlineItems(
-	ctx context.Context,
-	alloc *writer.ObjAllocator,
-	doc *document.Document,
-	itemObj ast.PdfObject,
-	removed map[int]bool,
-	visited map[int]bool,
-	depth int,
-	truncated *bool,
-) {
-	// Stopping here leaves the items below holding /Dest and /A that name the
-	// deleted page, which is enough to write that page into the output.
-	if depth > maxOutlineDepth {
-		*truncated = true
-		return
-	}
-	for current := itemObj; current != nil; {
-		ref, isRef := current.(ast.PdfIndirectRef)
-		if !isRef || visited[ref.ObjectNum] {
-			return
-		}
-		visited[ref.ObjectNum] = true
-
-		item, err := resolveDictAllocFirst(ctx, alloc, doc, current)
-		if err != nil || item == nil {
-			return
-		}
+	err = walkOutline(ctx, alloc, doc, root, func(ref ast.PdfIndirectRef, item ast.PdfDict) error {
 		if outlineTargetsRemoved(ctx, alloc, doc, item, removed) {
 			newItem := make(ast.PdfDict, len(item))
 			maps.Copy(newItem, item)
@@ -637,26 +535,26 @@ func pruneOutlineItems(
 			delete(newItem, "A")
 			alloc.AllocAt(ref.ObjectNum, newItem)
 		}
-		pruneOutlineItems(ctx, alloc, doc, item["First"], removed, visited, depth+1, truncated)
-		current = item["Next"]
-	}
+		return nil
+	})
+	return err != nil
 }
 
 // outlineTargetsRemoved reports whether an outline item's destination, given
 // either as /Dest or through a /GoTo action read from alloc first, names a
 // removed page.
 func outlineTargetsRemoved(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, item ast.PdfDict, removed map[int]bool) bool {
-	if destTargetsRemoved(ctx, doc, item["Dest"], numbersIn(removed), 0) {
+	if destTargetsRemoved(ctx, doc, item["Dest"], numbersIn(removed)) {
 		return true
 	}
 	action, err := resolveDictAllocFirst(ctx, alloc, doc, item["A"])
 	if err != nil || action == nil {
 		return false
 	}
-	if subtype, _ := action["S"].(ast.PdfName); subtype != "GoTo" {
+	if nameAllocFirst(ctx, alloc, doc, action["S"]) != "GoTo" {
 		return false
 	}
-	return destTargetsRemoved(ctx, doc, action["D"], numbersIn(removed), 0)
+	return destTargetsRemoved(ctx, doc, action["D"], numbersIn(removed))
 }
 
 // pruneDestsDict filters the catalog's /Dests dictionary, the PDF 1.1 form of
@@ -664,7 +562,7 @@ func outlineTargetsRemoved(ctx context.Context, alloc *writer.ObjAllocator, doc 
 func pruneDestsDict(ctx context.Context, doc *document.Document, dests ast.PdfDict, removed map[int]bool) (ast.PdfDict, bool) {
 	kept := make(ast.PdfDict, len(dests))
 	for name, dest := range dests {
-		if destTargetsRemoved(ctx, doc, dest, numbersIn(removed), 0) {
+		if destTargetsRemoved(ctx, doc, dest, numbersIn(removed)) {
 			continue
 		}
 		kept[name] = dest
@@ -693,18 +591,26 @@ func dropWhen(gone func(value ast.PdfObject) bool) nameTreeDropFunc {
 }
 
 // pruneDestNameTree filters a name tree in place, returning the object to store
-// in the parent and whether anything was dropped or rewritten.
-//
-// Nodes keep their shape: only the /Names pairs change. A /Limits left wider
-// than the keys that remain still contains every key below it, which is all a
-// lookup needs (ISO 32000-1, 7.9.6).
-// The third result reports that the walk stopped at its depth bound with part
-// of the tree unread, so absence of a drop is not evidence there was nothing to
+// in the parent and whether anything was dropped or rewritten (see
+// [filterTree]). The third result reports that ctx ended the walk with part of
+// the tree unread, so absence of a drop is not evidence there was nothing to
 // drop.
 func pruneDestNameTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, nodeObj ast.PdfObject, drop nameTreeDropFunc) (ast.PdfObject, bool, bool) {
-	truncated := false
-	obj, dropped := pruneDestNameTreeAt(ctx, alloc, doc, nodeObj, drop, make(map[int]bool), 0, &truncated)
-	return obj, dropped, truncated
+	obj, changed, err := filterTree(ctx, alloc, doc, nodeObj, "Names", func(names ast.PdfArray) (ast.PdfArray, bool) {
+		kept := make(ast.PdfArray, 0, len(names))
+		changed := false
+		for i := 0; i+1 < len(names); i += 2 {
+			value, rewritten := drop(names[i+1])
+			if value == nil {
+				continue
+			}
+			changed = changed || rewritten
+			kept = append(kept, names[i], value)
+		}
+		// An odd trailing key has no value and goes with the rebuild.
+		return kept, changed || len(kept) != len(names)
+	})
+	return obj, changed, err != nil
 }
 
 // PruneNameTree drops from the name tree rooted at tree every value gone
@@ -712,98 +618,9 @@ func pruneDestNameTree(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 // queuing every node it rewrites in alloc at its own number. It returns the
 // object to store in the parent in place of tree, which differs from tree only
 // when the root node is written inline, whether anything was dropped, and
-// whether the walk stopped at its depth bound with part of the tree unread.
+// whether ctx ended the walk with part of the tree unread.
 func PruneNameTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, tree ast.PdfObject, gone func(value ast.PdfObject) bool) (ast.PdfObject, bool, bool) {
 	return pruneDestNameTree(ctx, alloc, doc, tree, dropWhen(gone))
-}
-
-// pruneDestNameTreeAt is [pruneDestNameTree] carrying the nodes already walked.
-//
-// visited mirrors the guard [document.LookupNameTree] applies to the same kind
-// of structure: a name tree is a strict tree (ISO 32000-1, 7.9.6), so a /Kids
-// entry reached twice is malformed. The depth bound does not stand in for it,
-// because this walk fans out and a node whose /Kids names the same child twice
-// costs 2^depth. Each kid is written back at its own index, so a repeated visit
-// produces the same output and only the work explodes.
-func pruneDestNameTreeAt(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, nodeObj ast.PdfObject, drop nameTreeDropFunc, visited map[int]bool, depth int, truncated *bool) (ast.PdfObject, bool) {
-	// Stopping here leaves the destinations below naming the deleted page, and
-	// the rewrite copies whatever the catalog reaches.
-	if depth > maxDestTreeDepth {
-		*truncated = true
-		return nodeObj, false
-	}
-	if ref, isRef := nodeObj.(ast.PdfIndirectRef); isRef {
-		if visited[ref.ObjectNum] {
-			return nodeObj, false
-		}
-		visited[ref.ObjectNum] = true
-	}
-
-	var node ast.PdfDict
-	if ref, isRef := nodeObj.(ast.PdfIndirectRef); isRef {
-		node = ResolveFromAllocOrDoc(ctx, alloc, doc, ref)
-	}
-	if node == nil {
-		node, _ = document.ResolveDict(ctx, doc, nodeObj) // Best-effort: a nil node ends the branch.
-	}
-	if node == nil {
-		return nodeObj, false
-	}
-
-	newNode := make(ast.PdfDict, len(node))
-	maps.Copy(newNode, node)
-	changed := false
-
-	// A /Kids array written as an object of its own is walked once too: its
-	// direct nodes can each name it again, which fans out 2^depth however
-	// the nodes are marked ([document.VisitedBefore]).
-	if kidsObj, hasKids := node["Kids"]; hasKids && !document.VisitedBefore(kidsObj, visited) {
-		if kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj); err == nil {
-			newKids := make(ast.PdfArray, len(kids))
-			for i, kid := range kids {
-				newKid, kidChanged := pruneDestNameTreeAt(ctx, alloc, doc, kid, drop, visited, depth+1, truncated)
-				newKids[i] = newKid
-				changed = changed || kidChanged
-			}
-			if _, kidsAreDirect := kidsObj.(ast.PdfArray); kidsAreDirect {
-				newNode["Kids"] = newKids
-			}
-		}
-	}
-
-	if namesObj, hasNames := node["Names"]; hasNames {
-		if names, err := resolveArrayAllocFirst(ctx, alloc, doc, namesObj); err == nil {
-			keptPairs := make(ast.PdfArray, 0, len(names))
-			pairsChanged := false
-			for i := 0; i+1 < len(names); i += 2 {
-				kept, rewritten := drop(names[i+1])
-				if kept == nil {
-					pairsChanged = true
-					continue
-				}
-				pairsChanged = pairsChanged || rewritten
-				keptPairs = append(keptPairs, names[i], kept)
-			}
-			// An odd trailing key has no value and goes with the rebuild.
-			if pairsChanged || len(keptPairs) != len(names) {
-				changed = true
-				if ref, isRef := namesObj.(ast.PdfIndirectRef); isRef {
-					alloc.AllocAt(ref.ObjectNum, keptPairs)
-				} else {
-					newNode["Names"] = keptPairs
-				}
-			}
-		}
-	}
-
-	if !changed {
-		return nodeObj, false
-	}
-	if ref, isRef := nodeObj.(ast.PdfIndirectRef); isRef {
-		alloc.AllocAt(ref.ObjectNum, newNode)
-		return nodeObj, true
-	}
-	return newNode, true
 }
 
 // pruneCatalogDestinations drops the named destinations that point at pages a
@@ -835,11 +652,11 @@ func pruneCatalogDestinations(
 	// page it opens the file on a page that is not there, and the reference keeps
 	// that page in the output.
 	if openAction, hasOpen := catalogDict["OpenAction"]; hasOpen {
-		targets := destTargetsRemoved(ctx, doc, openAction, numbersIn(removed), 0)
+		targets := destTargetsRemoved(ctx, doc, openAction, numbersIn(removed))
 		if !targets {
 			if action, err := resolveDictAllocFirst(ctx, alloc, doc, openAction); err == nil && action != nil {
-				if subtype, _ := action["S"].(ast.PdfName); subtype == "GoTo" {
-					targets = destTargetsRemoved(ctx, doc, action["D"], numbersIn(removed), 0)
+				if nameAllocFirst(ctx, alloc, doc, action["S"]) == "GoTo" {
+					targets = destTargetsRemoved(ctx, doc, action["D"], numbersIn(removed))
 				}
 			}
 		}
@@ -867,7 +684,7 @@ func pruneCatalogDestinations(
 			if destsRoot, hasDestsRoot := names["Dests"]; hasDestsRoot {
 				newRoot, dropped, destsTruncated := pruneDestNameTree(ctx, alloc, doc, destsRoot,
 					dropWhen(func(value ast.PdfObject) bool {
-						return destTargetsRemoved(ctx, doc, value, numbersIn(removed), 0)
+						return destTargetsRemoved(ctx, doc, value, numbersIn(removed))
 					}))
 				if destsTruncated {
 					truncated = true

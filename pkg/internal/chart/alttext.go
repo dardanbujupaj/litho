@@ -43,9 +43,11 @@ const (
 //	            | "Combination chart of " list     its kinds, in drawing order
 //	            | "Chart"                          no kind the file states
 //	series      = N " series" [" (" names ")"]
-//	names       = name *(", " name) [" and " N " more"] [" and " N " unnamed"]
+//	names       = list                         the names, then N " more" and N " unnamed"
 //	categories  = N (" category" | " categories") [" (" first [(" and " | " to ") last] ")"]
 //	axis        = side " axis " axis-title
+//
+// A list reads "a", "a and b" or "a, b and c".
 //
 // A kind reads as Office names it: its grouping ("clustered", "stacked",
 // "100% stacked") and its noun ("column" for vertical bars, "bar" for

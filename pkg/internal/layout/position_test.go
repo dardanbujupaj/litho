@@ -541,7 +541,7 @@ func TestTransform_OverflowAtThePaintedBox(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		h, want float64
-	}{{1, 9}, {0, 6}} {
+	}{{1, 9}, {0, 0}} {
 		res := run(t, doc(moved(tt.h)), page(6, 2))
 		if !near(res.ContentWidth, px(tt.want)) {
 			t.Errorf("height %v: content width %v, want %v", tt.h, res.ContentWidth, px(tt.want))
@@ -672,5 +672,35 @@ func TestAbs_InlineOpenedBeforeAWrapHoldsItsBox(t *testing.T) {
 				t.Errorf("box at %v, %v, want %v, %v", got[0], got[1], tc.x, tc.y)
 			}
 		})
+	}
+}
+
+// TestInlineContainingBlock_ReadsTheLinesOnce locks that the positioned
+// boxes held by the inline elements of one paragraph find them from one
+// pass over its lines, each at its own element.
+func TestInlineContainingBlock_ReadsTheLinesOnce(t *testing.T) {
+	const n = 50
+	rel := inlineSty(func(s *css.Style) { s.Position = css.Relative })
+	abs := sty(width(1), height(1), func(s *css.Style) {
+		s.Position, s.Left, s.Top = css.Absolute, css.Pts(0), css.Pts(0)
+	})
+	kids := make([]*Node, 0, 2*n)
+	for range n {
+		kids = append(kids, el(rel, txt(rel, "a"), el(abs)), txt(sty(), " "))
+	}
+	e, rb := engineBoxes(t, doc(el(sty(), kids...)), page(10, 5000))
+	e.layoutPositioned(rb)
+	if len(e.inlineEnds) != 1 {
+		t.Errorf("%d containers read, want 1", len(e.inlineEnds))
+	}
+	i := 0
+	for _, k := range kid(t, rb, 0, 0).kids {
+		if k.kind != kindInline {
+			continue
+		}
+		if a := k.kids[len(k.kids)-1]; !a.abs || !near(a.y/css.Pt, float64(10*i)) {
+			t.Fatalf("the box of element %d is at %v, want %d", i, a.y/css.Pt, 10*i)
+		}
+		i++
 	}
 }

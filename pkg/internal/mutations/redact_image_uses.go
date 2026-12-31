@@ -15,6 +15,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/heuristics"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 	"github.com/gotenberg/litho/pkg/internal/typography"
 )
 
@@ -468,8 +469,8 @@ func placementCovers(
 				if unknown == nil {
 					unknown = make(map[int]error)
 				}
-				unknown[objNum] = fmt.Errorf("%w: form %d, whose content does not parse, may paint object %d where a region reaches part of it",
-					ErrImageShared, u.form.ObjNum, objNum)
+				unknown[objNum] = unreadForm(ErrImageShared, u.form, doc.Limits().MaxFormDepth,
+					fmt.Sprintf("may paint object %d where a region reaches part of it", objNum))
 				continue
 			}
 			w, h, err := imageSize(ctx, alloc, doc, objNum)
@@ -506,8 +507,8 @@ func placementCovers(
 	return out, unknown, nil
 }
 
-// unmeasuredFormCover reports whether the bounds of a form the run could not
-// parse lie inside one of zones, and whether they meet none of them. A form
+// unmeasuredFormCover reports whether the bounds of a form the run did not
+// read lie inside one of zones, and whether they meet none of them. A form
 // with no bounds is neither.
 func unmeasuredFormCover(form graphics.UnparsedForm, zones []heuristics.Zone) (inside, outside bool) {
 	if form.Unbounded {
@@ -526,7 +527,7 @@ func unmeasuredFormCover(form graphics.UnparsedForm, zones []heuristics.Zone) (i
 	return false, outside
 }
 
-// unmeasuredForm is a form the run of a page drew but could not parse, with
+// unmeasuredForm is a form the run of a page drew but did not read, with
 // the targets its resources name, ascending: each one it may paint where
 // [targetImageBoxes] measured nothing.
 type unmeasuredForm struct {
@@ -538,8 +539,8 @@ type unmeasuredForm struct {
 // paints the images: nil when its resources name no target, so a page that
 // cannot paint one is not run at all.
 //
-// It also returns each form the run drew whose content does not parse and
-// whose resources name a target, directly or through the forms they name.
+// It also returns each form the run drew whose content it did not read (see
+// [graphics.UnparsedForm]) and whose resources name a target, directly or through the forms they name.
 // The run reads no placement from such a form, and a viewer that reads its
 // content more leniently than litho may still paint the target from it, so a
 // caller treats each as a placement it could not measure: the measurement
@@ -551,7 +552,8 @@ func targetImageBoxes(
 	page *document.Page,
 	targets map[int]bool,
 ) ([]graphics.ImageBox, []unmeasuredForm, error) {
-	if !resourcesNameTarget(ctx, alloc, doc, page.Resources, targets) {
+	resources := page.MergedResources(ctx, doc)
+	if !resourcesNameTarget(ctx, alloc, doc, resources, targets) {
 		return nil, nil, nil
 	}
 	data, err := collectLatestPageContents(ctx, alloc, doc, page)
@@ -564,7 +566,7 @@ func targetImageBoxes(
 	}
 	machine := graphics.NewMachine(pageBox(ctx, alloc, doc, page))
 	machine.Doc = doc
-	machine.Resources = page.Resources
+	machine.Resources = resources
 	machine.IgnoreOCVisibility = true
 	machine.RecordImageBoxes = true
 	// The page as staged, as [RedactPageRegions] reads it.
@@ -586,7 +588,7 @@ func targetImageBoxes(
 		if len(named) == 0 {
 			continue
 		}
-		doc.Logger.Debug("image use check: a form whose content does not parse may paint a target",
+		doc.Logger.Debug("image use check: a form whose content was not read may paint a target",
 			slog.Int("form", form.ObjNum), slog.Any("targets", named))
 		unmeasured = append(unmeasured, unmeasuredForm{form: form, targets: named})
 	}
@@ -595,8 +597,7 @@ func targetImageBoxes(
 
 // formResourceTargets returns, ascending, the targets the /XObject
 // dictionary of resources names, directly or through the forms it names and
-// theirs, as deep as the document's form depth budget: every image a form
-// drawn with resources can paint. A nested form without /Resources draws
+// theirs, however deep: every image a form drawn with resources can paint. A nested form without /Resources draws
 // from those it inherits (ISO 32000-1, 7.8.3), which are already walked.
 //
 // Each form is walked once, so a form graph that names a form again, or fans
@@ -607,23 +608,18 @@ func targetImageBoxes(
 func formResourceTargets(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, resources ast.PdfDict, targets map[int]bool) ([]int, error) {
 	found := make(map[int]bool)
 	visited := make(map[int]bool)
-	maxFormDepth := doc.Limits().MaxFormDepth
-	var walk func(resources ast.PdfDict, depth int) error
-	walk = func(resources ast.PdfDict, depth int) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfDict], resources ast.PdfDict) bool {
 		obj, ok := resources["XObject"]
 		if !ok {
-			return nil
+			return true
 		}
 		resolved, err := resolveAllocFirst(ctx, alloc, doc, obj)
 		if err != nil {
-			return nil //nolint:nilerr // An unreadable /XObject names no target (see the doc comment).
+			return true // An unreadable /XObject names no target (see the doc comment).
 		}
 		xobjects, ok := resolved.(ast.PdfDict)
 		if !ok {
-			return nil
+			return true
 		}
 		for _, name := range slices.Sorted(maps.Keys(xobjects)) {
 			ref, isRef := xobjects[name].(ast.PdfIndirectRef)
@@ -634,10 +630,9 @@ func formResourceTargets(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 				found[ref.ObjectNum] = true
 				continue
 			}
-			if visited[ref.ObjectNum] || depth >= maxFormDepth {
+			if document.VisitedBefore(ref, visited) {
 				continue
 			}
-			visited[ref.ObjectNum] = true
 			child, err := resolveAllocFirst(ctx, alloc, doc, ref)
 			if err != nil {
 				continue
@@ -646,7 +641,7 @@ func formResourceTargets(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 			if !ok {
 				continue
 			}
-			if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype != "Form" {
+			if nameAllocFirst(ctx, alloc, doc, stream.Dict["Subtype"]) != "Form" {
 				continue
 			}
 			childRes := resources
@@ -657,13 +652,11 @@ func formResourceTargets(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 					}
 				}
 			}
-			if err := walk(childRes, depth+1); err != nil {
-				return err
-			}
+			s.Push(childRes)
 		}
-		return nil
-	}
-	if err := walk(resources, 1); err != nil {
+		return true
+	}, resources)
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return slices.Sorted(maps.Keys(found)), nil
@@ -806,7 +799,7 @@ func resourcesNameTarget(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 			return true
 		}
 		if stream, ok := obj.(ast.PdfStream); ok {
-			if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype == "Form" {
+			if nameAllocFirst(ctx, alloc, doc, stream.Dict["Subtype"]) == "Form" {
 				return true
 			}
 		}

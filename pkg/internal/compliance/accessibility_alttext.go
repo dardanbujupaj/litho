@@ -6,6 +6,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 func checkFigureAltText(ctx context.Context, doc *document.Document, catalog ast.PdfDict, profile string) []Violation {
@@ -16,33 +17,42 @@ func checkFigureAltText(ctx context.Context, doc *document.Document, catalog ast
 		return nil
 	}
 
-	roleMap := LoadRoleMap(ctx, doc, treeRoot)
+	figures := NewFigureReader(doc, LoadRoleMap(ctx, doc, treeRoot), profile)
 
 	results := newViolationSink(ctx)
-	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path string) {
-		if FigureNeedsAltText(ctx, doc, elem, roleMap, profile) {
-			results.add(Violation{Rule: rule, Context: path})
+	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path *treewalk.Path) {
+		if figures.NeedsAltText(ctx, elem) {
+			results.addf(rule, "%s", path)
 		}
 	})
 
 	return results.violations()
 }
 
-// FigureNeedsAltText reports whether elem is a Figure structure element that
-// lacks the alternate text PDF/UA requires. An element is a Figure when its type
-// stands for Figure: the role map applies first, as veraPDF builds its SEFigure
-// from the standard type, so a standard Figure the /RoleMap remaps is no Figure,
-// and a namespaced type resolves through its namespace's /RoleMapNS
-// (ISO 32000-2:2020, 14.8.6). A remediation fixer calls it so it repairs exactly
-// the figures this validator flags, with no drift. roleMap comes from
-// [LoadRoleMap]; profile selects the PDF/UA-1 §7.3 or PDF/UA-2 §8.2.5.28.2
-// requirement.
-func FigureNeedsAltText(ctx context.Context, doc *document.Document, elem ast.PdfDict, roleMap map[ast.PdfName]ast.PdfName, profile string) bool {
-	typeName, _ := document.ResolveName(ctx, doc, elem["S"])
-	if iso32005Key(ctx, &walkState{doc: doc, roleMap: roleMap}, elem, typeName) != "Figure" {
-		return false
-	}
-	return !figureSatisfiesAltText(ctx, doc, elem, profile)
+// FigureReader tells the Figure structure elements of one structure tree that
+// lack the alternate text PDF/UA requires. A remediation fixer asks it so it
+// repairs exactly the figures this validator flags, with no drift. It keeps the
+// types it has resolved, so it belongs to one goroutine.
+type FigureReader struct {
+	state *walkState
+}
+
+// NewFigureReader returns the reader of a structure tree whose /RoleMap is
+// roleMap ([LoadRoleMap]); profile selects the PDF/UA-1 §7.3 or PDF/UA-2
+// §8.2.5.28.2 requirement.
+func NewFigureReader(doc *document.Document, roleMap map[ast.PdfName]ast.PdfName, profile string) *FigureReader {
+	return &FigureReader{state: &walkState{doc: doc, roleMap: roleMap, profile: profile}}
+}
+
+// NeedsAltText reports whether elem is a Figure that lacks its alternate text.
+// An element is a Figure when its type stands for Figure: the role map applies
+// first, as veraPDF builds its SEFigure from the standard type, so a standard
+// Figure the /RoleMap remaps is no Figure, and a namespaced type resolves
+// through its namespace's /RoleMapNS (ISO 32000-2:2020, 14.8.6).
+func (r *FigureReader) NeedsAltText(ctx context.Context, elem ast.PdfDict) bool {
+	typeName, _ := document.ResolveName(ctx, r.state.doc, elem["S"])
+	return iso32005Key(ctx, r.state, elem, typeName) == "Figure" &&
+		!figureSatisfiesAltText(ctx, r.state.doc, elem, r.state.profile)
 }
 
 // figureSatisfiesAltText reports whether a Figure already carries the alternate

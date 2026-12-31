@@ -23,10 +23,11 @@ import (
 // 7.4.9), when the PDF version has that filter, PDF 1.5 on, and the file
 // holds what PDF/A-2 lets JPXDecode carry (ISO 19005-2, 6.2.8.3): one
 // colour specification, one or three colour channels of one depth, no
-// palette and no opacity channel. Any other is decoded and written
-// losslessly at 8 bits a sample, with its first opacity channel as a soft
-// mask: a component deeper than 8 bits is rounded to 8. A JPEG 2000 file
-// states its resolution in an optional box litho does not read.
+// palette and no opacity channel. Any other, and one whose data stops
+// early, is decoded and written losslessly at 8 bits a sample, with its
+// first opacity channel as a soft mask: a component deeper than 8 bits is
+// rounded to 8. A JPEG 2000 file states its resolution in an optional box
+// litho does not read.
 func readJPX(ctx context.Context, data []byte, o *Options, fn func(*Picture) error) error {
 	mem := limits.BudgetFrom(ctx)
 	img, err := jpx.Describe(data, limits.ScaleImageCap(mem.Limits(), jpx.DefaultMaxSamples))
@@ -75,7 +76,7 @@ func readJPX(ctx context.Context, data []byte, o *Options, fn func(*Picture) err
 	if n != 1 && n != 3 {
 		return fmt.Errorf("%w: JPEG 2000 of %d colour channels", ErrUnsupported, n)
 	}
-	if !o.PDF14 && jpx.IsJP2(data) && len(img.Colours) == 1 && !palette && len(opacity) == 0 && sameDepth(img, colours) {
+	if !o.PDF14 && jpx.IsJP2(data) && !img.Cut() && len(img.Colours) == 1 && !palette && len(opacity) == 0 && sameDepth(img, colours) {
 		src, err := typeset.JPXImage(ctx, data, w, h, typeset.ImageLayout{Components: n})
 		if err != nil {
 			return malformed("JPEG 2000", err)
@@ -87,8 +88,10 @@ func readJPX(ctx context.Context, data []byte, o *Options, fn func(*Picture) err
 		render = append(append([]jpx.Channel{}, colours...), opacity[0])
 	}
 	src, err := decoded(ctx, w, h, color.NRGBAModel, func() (image.Image, error) {
-		pix, err := img.Render(ctx, render, to8)
-		if err != nil {
+		pix, err := img.RenderChecked(ctx, render, to8)
+		if errors.Is(err, jpx.ErrPartial) {
+			drawnInPart(ctx, JPEG2000)
+		} else if err != nil {
 			return nil, malformed("JPEG 2000", err)
 		}
 		return jpxPicture(pix, w, h, n, len(render) > n), nil

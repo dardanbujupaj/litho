@@ -163,7 +163,7 @@ func (s *scanner) colouredFont(ctx context.Context, obj ast.PdfObject) bool {
 		if err != nil {
 			continue
 		}
-		data, err := s.doc.DecodeStream(ctx, stream)
+		data, err := s.doc.DecodeContent(ctx, stream)
 		if err != nil {
 			continue
 		}

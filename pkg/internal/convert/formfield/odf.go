@@ -247,8 +247,8 @@ func ODFMark(kind typeset.FieldKind) func(on bool) func(r typeset.Rect) []typese
 				return out
 			}
 			out := []typeset.Fragment{
-				&typeset.Path{Ops: rectOps(x0, y0, s, s), Fill: &typeset.Fill{Color: black}},
-				&typeset.Path{Ops: rectOps(x0+line, y0+line, s-2*line, s-2*line), Fill: &typeset.Fill{Color: white}},
+				&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x0, Y: y0, Width: s, Height: s}), Fill: &typeset.Fill{Color: black}},
+				&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x0 + line, Y: y0 + line, Width: s - 2*line, Height: s - 2*line}), Fill: &typeset.Fill{Color: white}},
 			}
 			if on {
 				in := 1.5
@@ -264,32 +264,10 @@ func ODFMark(kind typeset.FieldKind) func(on bool) func(r typeset.Rect) []typese
 	}
 }
 
-// rectOps returns the path of the rectangle at (x, y) of size w by h.
-func rectOps(x, y, w, h float64) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x, Y: y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x + w, Y: y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x + w, Y: y + h}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x, Y: y + h}}},
-		{Kind: typeset.ClosePath},
-	}
-}
-
 // ellipseOps returns the path of the ellipse inscribed in the rectangle from
-// (x0, y0) to (x1, y1), four Bézier arcs.
+// (x0, y0) to (x1, y1).
 func ellipseOps(x0, y0, x1, y1 float64) []typeset.PathOp {
-	const k = 0.5522847498 // the control distance of a quarter circle, per radius
-	cx, cy := float64((x0+x1)/2), float64((y0+y1)/2)
-	rx, ry := float64((x1-x0)/2), float64((y1-y0)/2)
-	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{pt(cx+rx, cy)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx+rx, cy+float64(k*ry)), pt(cx+float64(k*rx), cy+ry), pt(cx, cy+ry)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx-float64(k*rx), cy+ry), pt(cx-rx, cy+float64(k*ry)), pt(cx-rx, cy)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx-rx, cy-float64(k*ry)), pt(cx-float64(k*rx), cy-ry), pt(cx, cy-ry)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx+float64(k*rx), cy-ry), pt(cx+rx, cy-float64(k*ry)), pt(cx+rx, cy)}},
-		{Kind: typeset.ClosePath},
-	}
+	return typeset.EllipseOps((x0+x1)/2, (y0+y1)/2, (x1-x0)/2, (y1-y0)/2)
 }
 
 // buttonGrey is the face LibreOffice fills a push button with.
@@ -319,7 +297,7 @@ func faceContent(ctx context.Context, fonts *text.Fonts, el *odf.Element, f *typ
 	var out []typeset.Fragment
 	frame := func() {
 		if framed {
-			out = append(out, &typeset.Path{Ops: rectOps(box.X, box.Y, box.Width, box.Height), Stroke: &typeset.Stroke{Color: typeset.Black, Width: ODFFrameWidth}})
+			out = append(out, &typeset.Path{Ops: typeset.RectOps(box), Stroke: &typeset.Stroke{Color: typeset.Black, Width: ODFFrameWidth}})
 		}
 	}
 	line := func(s, family string, size float64, center bool) {
@@ -334,15 +312,12 @@ func faceContent(ctx context.Context, fonts *text.Fonts, el *odf.Element, f *typ
 		case st.Align == "end" || st.Align == "right":
 			x = box.X + box.Width - ODFControlPad - l.Width
 		}
-		out = append(out, place(l, x, box.Y+float64((box.Height-l.Ascent-l.Descent)/2)+l.Ascent)...)
+		out = append(out, l.At(x, box.Y+float64((box.Height-l.Ascent-l.Descent)/2)+l.Ascent)...)
 	}
 	switch el.Name.Local {
-	case "text", "formatted-text", "date", "time", "number", "combobox":
+	case "text", "formatted-text", "date", "time", "number", "combobox", "textarea":
 		frame()
 		line(f.Value, ODFControlFamily, ODFControlSize, false)
-	case "textarea":
-		frame()
-		line(strings.ReplaceAll(f.Value, "\n", ""), ODFControlFamily, ODFControlSize, false)
 	case "listbox":
 		frame()
 		if el.A(odf.NSForm, "dropdown") == "true" {
@@ -356,17 +331,17 @@ func faceContent(ctx context.Context, fonts *text.Fonts, el *odf.Element, f *typ
 			}
 			color := typeset.Black
 			if ODFSelected(o) {
-				out = append(out, &typeset.Path{Ops: rectOps(box.X, top, box.Width, ODFListPitch), Fill: &typeset.Fill{Color: typeset.Black}})
+				out = append(out, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: box.X, Y: top, Width: box.Width, Height: ODFListPitch}), Fill: &typeset.Fill{Color: typeset.Black}})
 				color = typeset.Color{R: 1, G: 1, B: 1, A: 1}
 			}
 			if l, ok := st.line(ctx, fonts, o.A(odf.NSForm, "label"), ODFControlFamily, ODFControlSize, color); ok {
-				out = append(out, place(l, box.X+ODFControlPad, top+float64((ODFListPitch-l.Ascent-l.Descent)/2)+l.Ascent)...)
+				out = append(out, l.At(box.X+ODFControlPad, top+float64((ODFListPitch-l.Ascent-l.Descent)/2)+l.Ascent)...)
 			}
 		}
 	case "checkbox", "radio":
 		out = append(out, ODFMark(f.Kind)(f.Checked)(box)...)
 	case "button":
-		out = append(out, &typeset.Path{Ops: rectOps(box.X, box.Y, box.Width, box.Height), Fill: &typeset.Fill{Color: buttonGrey}})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(box), Fill: &typeset.Fill{Color: buttonGrey}})
 		line(el.A(odf.NSForm, "label"), ODFControlFamily, ODFControlSize, true)
 	default:
 		frame()
@@ -374,7 +349,7 @@ func faceContent(ctx context.Context, fonts *text.Fonts, el *odf.Element, f *typ
 	if len(out) == 0 {
 		return nil
 	}
-	return []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(box.X, box.Y, box.Width, box.Height)}, Content: out}}
+	return []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(box)}, Content: out}}
 }
 
 // oneLine lays s out on one line in family at size and color; false
@@ -383,9 +358,16 @@ func oneLine(ctx context.Context, fonts *text.Fonts, s, family string, size floa
 	return styledLine(ctx, fonts, s, text.Style{Families: []string{family}, Size: size, Weight: 400, Color: color})
 }
 
-// styledLine lays s out on one line in style; false when s is empty or
-// does not lay out.
+// styledLine lays s out on one line in style, its line breaks dropped as those
+// of a text area's value are; false when s is empty or does not lay out.
 func styledLine(ctx context.Context, fonts *text.Fonts, s string, style text.Style) (text.Line, bool) {
+	s = strings.Map(func(r rune) rune {
+		switch r {
+		case '\n', '\v', '\f', '\r', '\u0085', '\u2028', '\u2029':
+			return -1
+		}
+		return r
+	}, s)
 	if fonts == nil || s == "" {
 		return text.Line{}, false
 	}
@@ -394,17 +376,6 @@ func styledLine(ctx context.Context, fonts *text.Fonts, s string, style text.Sty
 		return text.Line{}, false
 	}
 	return ls[0], true
-}
-
-// place returns the glyph runs of l, its baseline starting at (x, y).
-func place(l text.Line, x, y float64) []typeset.Fragment {
-	out := make([]typeset.Fragment, 0, len(l.Runs))
-	for _, run := range l.Runs {
-		t := *run
-		t.Origin = typeset.Point{X: x + run.Origin.X, Y: y}
-		out = append(out, &t)
-	}
-	return out
 }
 
 // What LibreOffice prints of a form control of a sheet's or a slide's
@@ -508,14 +479,14 @@ func layerPage(ctx context.Context, fonts *text.Fonts, el *odf.Element, st Layer
 	if st.Fill != nil {
 		fill = *st.Fill
 	}
-	frame := rectOps(box.X, box.Y, box.Width, box.Height)
+	frame := typeset.RectOps(box)
 	textLeft := box.X
 	var out []typeset.Fragment
 	switch el.Name.Local {
 	case "checkbox", "radio":
 		out = append(out, &typeset.Path{Ops: frame, Fill: &typeset.Fill{Color: fill}})
 		m := LayerMarkBox(box)
-		ops := rectOps(m.X, m.Y, m.Width, m.Height)
+		ops := typeset.RectOps(m)
 		if el.Name.Local == "radio" {
 			ops = ellipseOps(m.X, m.Y, m.X+m.Width, m.Y+m.Height)
 		}
@@ -549,8 +520,8 @@ func layerPage(ctx context.Context, fonts *text.Fonts, el *odf.Element, st Layer
 		x = box.X + box.Width - l.Width
 	}
 	base := box.Y + float64((box.Height-l.Ascent-l.Descent)/2) + l.Ascent
-	clip := &typeset.Path{Ops: rectOps(textLeft, box.Y, box.X+box.Width-textLeft, box.Height)}
-	return out, []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: clip, Content: place(l, x, base)}}
+	clip := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: textLeft, Y: box.Y, Width: box.X + box.Width - textLeft, Height: box.Height})}
+	return out, []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: clip, Content: l.At(x, base)}}
 }
 
 // LayerStyle is what the styles of a form control of a drawing layer say
@@ -663,7 +634,7 @@ func borderOf(v string) (bool, *typeset.Color) {
 
 // colorOf returns the typeset colour of c.
 func colorOf(c odf.Color) *typeset.Color {
-	return &typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}
+	return new(typeset.Color(c.CSS()))
 }
 
 // line lays s out on one line in the font st states, else in family at
@@ -698,7 +669,7 @@ func LayerWidget(ctx context.Context, fonts *text.Fonts, el *odf.Element, f *typ
 		if !ok {
 			return m, nil, nil
 		}
-		return m, place(l, m.X+LayerCrossX, m.Y+LayerMarkSide-LayerCrossY), nil
+		return m, l.At(m.X+LayerCrossX, m.Y+LayerMarkSide-LayerCrossY), nil
 	case typeset.FieldRadio:
 		m := LayerMarkBox(box)
 		cx, cy := m.X+float64(m.Width/2), m.Y+float64(m.Height/2)

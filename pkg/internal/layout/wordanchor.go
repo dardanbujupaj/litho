@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -20,23 +21,15 @@ import (
 // paragraph does, as Word keeps a drawing where it placed it when the
 // wrapping it causes moves its paragraph.
 
-// maxWordPasses bounds the layout passes a document with floats of
-// css.Office.WordAnchor wrapping the lines before their paragraphs takes
-// past [maxWrapPasses]: each places one more of them. Anti-DoS guard, not
-// spec-mandated: a float reaches above its paragraph by its top gap
-// alone, which Word sets to 0 by default, so few documents seed any; the
-// floats past the bound wrap the lines after their anchor alone.
-const maxWordPasses = 8
-
-// hasWordSeed reports whether seeds holds a float of
-// css.Office.WordAnchor.
-func hasWordSeed(seeds []wrapSeed) bool {
-	for _, s := range seeds {
-		if s.node != nil {
-			return true
+// wordSeeds returns how many of seeds are floats of css.Office.WordAnchor.
+func wordSeeds(seeds []wrapSeed) int {
+	n := 0
+	for i := range seeds {
+		if seeds[i].node != nil {
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 // wordShape is the contour of a float of css.Office.WrapPolygon in flow
@@ -63,17 +56,9 @@ func newWordShape(poly []css.WrapPoint, x, y, w, h float64, gap [4]float64) *wor
 	}
 	s := &wordShape{gap: gap, pts: make([]wrapPt, 0, min(len(poly), maxWrapPoints))}
 	for _, p := range poly[:min(len(poly), maxWrapPoints)] {
-		s.pts = append(s.pts, wrapPt{x: x + float64(clamp01(p.X)*w), y: y + float64(clamp01(p.Y)*h)})
+		s.pts = append(s.pts, wrapPt{x: x + float64(numeric.Unit(p.X)*w), y: y + float64(numeric.Unit(p.Y)*h)})
 	}
 	return s
-}
-
-// clamp01 returns v within [0, 1], 0 for NaN.
-func clamp01(v float64) float64 {
-	if !(v > 0) {
-		return 0
-	}
-	return min(v, 1)
 }
 
 // extent returns the left and right edges of the part of the contour over
@@ -210,12 +195,12 @@ func (e *engine) layoutWordFloat(f *box, cb cblock, bc *bfc, top float64) int {
 			f.shift(0, ny-f.y)
 		}
 	}
-	if len(bc.floats) >= maxFloats {
-		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("more than %d floats in one formatting context: later ones do not push content aside", maxFloats), f.y)
+	r := e.wordRect(f)
+	if bc.crowded(r.y0) {
+		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("more than %d floats beside each other: later ones do not push content aside", maxFloats), f.y)
 		return -1
 	}
-	bc.floats = append(bc.floats, e.wordRect(f))
-	return len(bc.floats) - 1
+	return bc.add(r)
 }
 
 // frameMoves reports whether the text frame f, whose paragraph's first line
@@ -472,7 +457,7 @@ func (e *engine) collectWordWraps(b *box, out []wrapSeed) []wrapSeed {
 	walk = func(b, before *box) {
 		var last *box
 		for _, k := range b.kids {
-			if k.float != css.FloatNone && k.laidOut && k.st.WordAnchor.Set && len(out) < maxFloats {
+			if k.float != css.FloatNone && k.laidOut && k.st.WordAnchor.Set {
 				_, frozen := e.frozen[k.node]
 				r := e.wordRect(k)
 				reach, touch := k.anchorTop, false
@@ -518,7 +503,7 @@ func (e *engine) collectWordWraps(b *box, out []wrapSeed) []wrapSeed {
 // less each such float's exclusion. It returns false when no piece does.
 func (c *bfc) split(y, h, l, r, from float64) (float64, float64, bool) {
 	var cuts [][2]float64
-	for _, f := range c.at(y) {
+	for _, f := range c.at(y, h) {
 		by, bh := f.wordBand(y, h)
 		if f.wrap != css.FrameWrapBoth || !f.overlaps(by, bh) {
 			continue
@@ -558,12 +543,12 @@ func (d *mcolData) wrapInside(bc *bfc) *bfc {
 		return bc
 	}
 	left := *bc
-	left.floats = nil
+	left.floats, left.chunks, left.near = nil, nil, nil
 	for _, f := range bc.floats {
 		if word(f) {
 			d.outer = append(d.outer, f)
 		} else {
-			left.floats = append(left.floats, f)
+			left.add(f)
 		}
 	}
 	return &left

@@ -154,6 +154,7 @@ func (b *builder) releaseBody(text *odf.Element) {
 func (b *builder) forgetBody(root *odf.Element) {
 	// An entry is set just before the drawing it anchors is built.
 	b.linkAnchors = nil
+	b.groupBoxes = nil
 	var byElem map[*odf.Element]*commentEntry
 	if b.comments != nil {
 		byElem = b.comments.byElem

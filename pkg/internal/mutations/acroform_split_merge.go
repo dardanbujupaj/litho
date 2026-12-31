@@ -2,6 +2,7 @@ package mutations
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -9,46 +10,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/fieldname"
 )
-
-// maxFieldParentDepth bounds the walk from a widget up to its root field.
-// Anti-DoS guard, not a spec limit: a field tree is a handful of levels deep in
-// practice (ISO 32000-1, 12.7.3.1 nests fields only to group them), but a
-// crafted file can chain /Parent far deeper, and a cycle must not hang the
-// writer.
-//
-// It does not track any other cap. This comment used to say it matched
-// maxPageTreeDepth in catalog.go, which bounds the page tree at 256 and has
-// nothing to do with how deep a widget's /Parent chain runs; the two numbers
-// were never equal and nothing breaks when they differ. 32 is chosen for the
-// field tree on its own terms.
-//
-// Other constants bound this same /Parent ascent, at values that differ:
-// maxFieldAncestorDepth (32) in forms.go, maxFieldParentDepth in
-// remediation/fixer_annotappearance.go (32), and [fieldname.MaxTreeDepth]
-// (64), which [fieldname.Climb] reads for every walk that decides what field a
-// widget presents. They stay separate and cross-referenced rather than merged into one,
-// because the difference cannot be reached: real acyclic /Parent chains stay
-// far shallower than the smallest of them.
-//
-// This constant is borrowed for two walks that are not an ascent at all:
-// pruneFieldKidsAt in dest_prune.go and signedFieldWalk in
-// signature_rewrite.go descend /Kids under it. The limit is fine there, the
-// name is not, and those sites say so.
-//
-// The number is not what makes any of these walks safe. A bound stops a cycle
-// without detecting one, so the walk runs to the bound and then reports
-// whichever node it halted on as though that were the answer. Cycles are real
-// in shipped files. Every one of these walks therefore carries a visited set.
-// Most reach it through one shared hop, [document.ResolveFieldParent], which
-// owns the set and the detection together; [fieldname.Climb], which
-// [rootFieldOf] below reads a widget's field with, goes through it too.
-//
-// # Corpus evidence
-//
-//   - All corpora, 5171 files: the deepest ACYCLIC /Parent chain is 7, so the
-//     differing caps are never reached.
-//   - All corpora: 16 /Parent chains in a single file are cyclic.
-const maxFieldParentDepth = 32
 
 // rebuildAcroForm writes an /AcroForm onto dst describing the form fields that
 // survived into pageRefs, or leaves dst untouched when no widget did.
@@ -63,7 +24,9 @@ const maxFieldParentDepth = 32
 // tree arrives with the pages. Only the catalog entry naming its roots is
 // missing. Collecting those roots FROM THE COPIED WIDGETS is what keeps this
 // correct by construction: a field whose widgets all landed on dropped pages is
-// never named, so /Fields can never dangle.
+// never named, so /Fields can never dangle. A widget whose field nests past
+// [fieldname.MaxTreeDepth] is an error ([errFieldTooDeep]): the output would
+// hold it without its field.
 //
 // A merge that puts two copies of one form together yields two fields with the
 // same fully qualified name. That is the linked-field behaviour of ISO 32000-1,
@@ -82,10 +45,13 @@ func rebuildAcroForm(
 	pageRefs []ast.PdfObject,
 	sources []acroFormSource,
 	dst ast.PdfDict,
-) {
-	fields := collectRootFields(alloc, pageRefs, true)
+) error {
+	fields, err := collectRootFields(alloc, pageRefs, true)
+	if err != nil {
+		return fmt.Errorf("rebuilding the form: %w", err)
+	}
 	if len(fields) == 0 {
-		return
+		return nil
 	}
 
 	acroForm := ast.PdfDict{"Fields": fields}
@@ -121,6 +87,7 @@ func rebuildAcroForm(
 	}
 
 	dst["AcroForm"] = alloc.Alloc(acroForm)
+	return nil
 }
 
 // acroFormSource pairs a source document with the copier that brought its
@@ -135,9 +102,11 @@ type acroFormSource struct {
 // pageRefs, first-seen order, without duplicates, and without signature fields
 // when dropSignatures is set (see [dropsSignature]).
 //
+// It returns [errFieldTooDeep] for a widget whose field nests past the bound.
+//
 // Order follows the pages and their /Annots arrays rather than a map, so the
 // same input always produces the same /Fields array.
-func collectRootFields(alloc *writer.ObjAllocator, pageRefs []ast.PdfObject, dropSignatures bool) ast.PdfArray {
+func collectRootFields(alloc *writer.ObjAllocator, pageRefs []ast.PdfObject, dropSignatures bool) (ast.PdfArray, error) {
 	seen := make(map[int]bool)
 	out := ast.PdfArray{}
 	values := copiedSignatureValues(alloc)
@@ -160,7 +129,10 @@ func collectRootFields(alloc *writer.ObjAllocator, pageRefs []ast.PdfObject, dro
 			if !ok {
 				continue
 			}
-			rootRef, ok := rootFieldOf(alloc, annotRef)
+			rootRef, ok, err := rootFieldOf(alloc, annotRef)
+			if err != nil {
+				return nil, err
+			}
 			if !ok || seen[rootRef.ObjectNum] {
 				continue
 			}
@@ -171,17 +143,17 @@ func collectRootFields(alloc *writer.ObjAllocator, pageRefs []ast.PdfObject, dro
 			out = append(out, rootRef)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // rootFieldOf walks a widget's /Parent chain to the field that has no parent,
 // reporting whether the annotation belongs to a form field at all. It reads
 // the allocator's pending objects alone.
-func rootFieldOf(alloc *writer.ObjAllocator, annotRef ast.PdfIndirectRef) (ast.PdfIndirectRef, bool) {
+func rootFieldOf(alloc *writer.ObjAllocator, annotRef ast.PdfIndirectRef) (ast.PdfIndirectRef, bool, error) {
 	pending := alloc.Pending()
 	dict, ok := pending[annotRef.ObjectNum].(ast.PdfDict)
 	if !ok {
-		return ast.PdfIndirectRef{}, false
+		return ast.PdfIndirectRef{}, false, nil
 	}
 	return fieldRootOf(fieldname.Climb(annotRef, dict,
 		func(obj ast.PdfObject) (ast.PdfDict, error) {
@@ -203,21 +175,25 @@ func rootFieldOf(alloc *writer.ObjAllocator, annotRef ast.PdfIndirectRef) (ast.P
 // chain reaches a node with no parent, and the widget or an ancestor states
 // /FT ([fieldname.Chain.Field]), its root then the outermost node of the
 // field tree on the chain ([fieldname.Chain.FieldRoot]), or the parentless
-// node it reaches is a field by [isFieldRoot]. A chain that stops on a cycle,
-// a parent that does not resolve, or the depth bound names no root.
-func fieldRootOf(chain fieldname.Chain) (ast.PdfIndirectRef, bool) {
-	if _, more := chain.RootDict["Parent"].(ast.PdfIndirectRef); more || chain.Deep {
-		return ast.PdfIndirectRef{}, false
+// node it reaches is a field by [isFieldRoot]. A chain that stops on a cycle or
+// a parent that does not resolve names no root, and one that goes past the
+// depth bound is an error ([errFieldTooDeep]).
+func fieldRootOf(chain fieldname.Chain) (ast.PdfIndirectRef, bool, error) {
+	if chain.Deep {
+		return ast.PdfIndirectRef{}, false, errFieldTooDeep
+	}
+	if _, more := chain.RootDict["Parent"].(ast.PdfIndirectRef); more {
+		return ast.PdfIndirectRef{}, false, nil
 	}
 	if chain.Field() {
 		root, ok := chain.FieldRoot.(ast.PdfIndirectRef)
-		return root, ok
+		return root, ok, nil
 	}
 	root, ok := chain.Root.(ast.PdfIndirectRef)
 	if !ok || !isFieldRoot(chain.RootDict) {
-		return ast.PdfIndirectRef{}, false
+		return ast.PdfIndirectRef{}, false, nil
 	}
-	return root, true
+	return root, true, nil
 }
 
 // isFieldRoot reports whether a parentless dictionary reached from a page's

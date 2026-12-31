@@ -27,7 +27,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// FieldOptions tunes [SetFormField] and [SetFormFieldValues].
+// FieldOptions tunes [EditRun.SetFormField] and [EditRun.SetFormFieldValues].
 type FieldOptions struct {
 	// Fonts offers the programs that draw a field's value when the standard
 	// fonts cannot: a value outside WinAnsiEncoding. Nil offers none, and such
@@ -63,25 +63,26 @@ type FieldOptions struct {
 //   - pdfjs issue18561.pdf and litho/pdf syntax_1b.pdf: a field set after a
 //     PDF/A-2b remediation was rewritten from its source copy, and the output
 //     failed ISO 19005-2, 6.4.1 again.
-func SetFormField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name, value string, opts FieldOptions) error {
-	return setField(ctx, alloc, doc, name, fieldValue{values: []string{value}}, opts)
+func (run *EditRun) SetFormField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name, value string, opts FieldOptions) error {
+	return run.setField(ctx, alloc, doc, name, fieldValue{values: []string{value}}, opts)
 }
 
 // SetFormFieldValues finds a list box by name and sets its selections, which
 // /V holds as an array of text strings and /I as their positions in /Opt (ISO
-// 32000-1, Table 231), as [SetFormField] finds and sets a field. The field
-// must allow several selections (Table 230), unless values holds one, which
-// any field takes as [SetFormField] does. A value outside the field's options
-// returns [ErrFormFieldValue].
-func SetFormFieldValues(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name string, values []string, opts FieldOptions) error {
+// 32000-1, Table 231), as [EditRun.SetFormField] finds and sets a field. The
+// field must allow several selections (Table 230), unless values holds one,
+// which any field takes as [EditRun.SetFormField] does. A value outside the
+// field's options returns [ErrFormFieldValue].
+func (run *EditRun) SetFormFieldValues(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name string, values []string, opts FieldOptions) error {
 	if len(values) == 0 {
 		return fmt.Errorf("%w: no value for field %q", ErrFormFieldValue, name)
 	}
-	return setField(ctx, alloc, doc, name, fieldValue{values: values, list: true}, opts)
+	return run.setField(ctx, alloc, doc, name, fieldValue{values: values, list: true}, opts)
 }
 
-// setField is [SetFormField] and [SetFormFieldValues], writing val.
-func setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name string, val fieldValue, opts FieldOptions) error {
+// setField is [EditRun.SetFormField] and [EditRun.SetFormFieldValues], writing
+// val.
+func (run *EditRun) setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name string, val fieldValue, opts FieldOptions) error {
 	catalogRef, ok := CatalogRef(ctx, doc)
 	if !ok {
 		return fmt.Errorf("trailer missing /Root")
@@ -113,11 +114,11 @@ func setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 	look := &fieldAppearances{
 		catalog: catalogDict,
 		da:      formDefaultAppearance(ctx, doc, alloc, catalogDict),
-		fonts:   newTextFonts(opts.Fonts),
+		fonts:   run.fonts.forEdit(opts.Fonts),
 	}
 	found, cut := false, false
 	if len(fieldsArr) > 0 {
-		found, cut, err = findAndSetField(ctx, doc, alloc, fieldsArr, name, val, look)
+		found, cut, err = findAndSetField(ctx, doc, alloc, &run.fields, fieldsArr, name, val, look)
 		if err != nil {
 			return err
 		}
@@ -126,7 +127,7 @@ func setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 	// Not in the form: the field may exist only as a page widget.
 	var registered ast.PdfIndirectRef
 	if !found {
-		ref, ok, widgetCut, err := setPageWidgetField(ctx, alloc, doc, name, val, look)
+		ref, ok, widgetCut, err := setPageWidgetField(ctx, alloc, doc, &run.fields, name, val, look)
 		if err != nil {
 			return err
 		}
@@ -138,9 +139,7 @@ func setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 		}
 		registered = ref
 	}
-	if err := look.fonts.finish(ctx, alloc, doc); err != nil {
-		return err
-	}
+	run.fonts.place(alloc)
 
 	newAcroForm := make(ast.PdfDict, len(acroFormDict)+2)
 	maps.Copy(newAcroForm, acroFormDict)
@@ -158,10 +157,7 @@ func setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 	}
 	if registered.ObjectNum > 0 {
 		// Register the previously unlisted field so the form describes it.
-		newFields := make(ast.PdfArray, 0, len(fieldsArr)+1)
-		newFields = append(newFields, fieldsArr...)
-		newFields = append(newFields, registered)
-		newAcroForm["Fields"] = newFields
+		newAcroForm["Fields"] = run.fields.register(ctx, doc, alloc, fieldsArr, registered)
 	} else if _, ok := newAcroForm["Fields"]; !ok {
 		newAcroForm["Fields"] = fieldsArr
 	}
@@ -195,70 +191,56 @@ func setPageWidgetField(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
 	doc *document.Document,
+	fields *fieldIndex,
 	name string,
 	val fieldValue,
 	look *fieldAppearances,
 ) (ast.PdfIndirectRef, bool, bool, error) {
-	catalog, err := document.ResolveCatalog(ctx, doc)
+	widgets, err := fields.fieldWidgets(ctx, doc, alloc, name)
 	if err != nil {
-		return ast.PdfIndirectRef{}, false, false, nil //nolint:nilerr // No catalog holds no widget, and the caller reports the field as not found.
+		return ast.PdfIndirectRef{}, false, false, err
 	}
-	pages, err := document.ResolvePages(ctx, doc, catalog)
-	if err != nil {
-		return ast.PdfIndirectRef{}, false, false, nil //nolint:nilerr // No page tree holds no widget, and the caller reports the field as not found.
-	}
-	// Widgets of one field share its ancestors: each field's partial name is
-	// decoded and compared with the target once, and no widget's name is
-	// built.
-	target, places := fieldname.NewTargets(name).Match(), newWidgetPlaces(ctx, alloc, doc)
+	// Widgets of one field share its ancestors: each ancestor's name is
+	// compared with the target once, and no widget's name is built.
+	target, partials := fieldname.NewTargets(name).Match(), fieldname.NewPartials(ctx, doc)
 	cut := false
 
-	for _, page := range pages {
+	for _, w := range widgets {
 		if err := ctx.Err(); err != nil {
 			return ast.PdfIndirectRef{}, false, false, fmt.Errorf("setting form field canceled: %w", err)
 		}
-		annotsObj, ok := latestPageDict(alloc, page)["Annots"]
+		if !target.Equal(w.place) {
+			continue
+		}
+		fieldObj, fieldDict, entries, qualified, ok := widgetFieldIdentity(ctx, doc, alloc, partials, w.annot)
+		if !ok || !target.Equal(qualified) {
+			// The whole chain names the target, and the identity read
+			// only its first nodes.
+			cut = cut || parentChainLonger(ctx, alloc, doc, w.annot, fieldname.MaxTreeDepth+1)
+			continue
+		}
+		ref, isRef := fieldObj.(ast.PdfIndirectRef)
+		if !isRef {
+			// An inline field has no object number to address, so the value
+			// would be dropped rather than written.
+			continue
+		}
+
+		if err := checkFieldValue(ctx, doc, alloc, fieldDict, name, entries, val); err != nil {
+			return ast.PdfIndirectRef{}, false, false, err
+		}
+		if err := writeFieldValue(ctx, doc, alloc, ref, fieldDict, name, entries, val, look); err != nil {
+			return ast.PdfIndirectRef{}, false, false, err
+		}
+
+		// ISO 32000-1, 12.7.2: /Fields lists the document's ROOT fields.
+		// Registering the named node instead would rename a nested field,
+		// since a viewer qualifies names from the root down.
+		rootRef, ok := rootFieldRef(ctx, alloc, doc, w.annot)
 		if !ok {
-			continue
+			rootRef = ref
 		}
-		annotsArr, err := resolveArrayAllocFirst(ctx, alloc, doc, annotsObj)
-		if err != nil {
-			continue
-		}
-		for _, annotObj := range annotsArr {
-			if !target.Equal(places.of(annotObj)) {
-				continue
-			}
-			fieldObj, fieldDict, entries, qualified, ok := widgetFieldIdentity(ctx, doc, alloc, places.partials, annotObj)
-			if !ok || !target.Equal(qualified) {
-				// The whole chain names the target, and the identity read
-				// only its first nodes.
-				cut = cut || parentChainLonger(ctx, alloc, doc, annotObj, fieldname.MaxTreeDepth+1)
-				continue
-			}
-			ref, isRef := fieldObj.(ast.PdfIndirectRef)
-			if !isRef {
-				// An inline field has no object number to address, so the value
-				// would be dropped rather than written.
-				continue
-			}
-
-			if err := checkFieldValue(ctx, doc, alloc, fieldDict, name, entries, val); err != nil {
-				return ast.PdfIndirectRef{}, false, false, err
-			}
-			if err := writeFieldValue(ctx, doc, alloc, ref, fieldDict, name, entries, val, look); err != nil {
-				return ast.PdfIndirectRef{}, false, false, err
-			}
-
-			// ISO 32000-1, 12.7.2: /Fields lists the document's ROOT fields.
-			// Registering the named node instead would rename a nested field,
-			// since a viewer qualifies names from the root down.
-			rootRef, ok := rootFieldRef(ctx, alloc, doc, annotObj)
-			if !ok {
-				rootRef = ref
-			}
-			return rootRef, true, false, nil
-		}
+		return rootRef, true, false, nil
 	}
 	return ast.PdfIndirectRef{}, false, cut, nil
 }
@@ -451,8 +433,9 @@ func widgetFieldIdentity(ctx context.Context, doc *document.Document, alloc *wri
 //   - pdfjs issue15096.pdf: two sibling radio groups named Group1, one
 //     showing Choice1 and the other Choice2; setting Choice1 was refused, and
 //     setting Choice2 left the other group's /V stale.
-func findAndSetField(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, fields ast.PdfArray, targetName string, val fieldValue, look *fieldAppearances) (bool, bool, error) {
+func findAndSetField(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, index *fieldIndex, fields ast.PdfArray, targetName string, val fieldValue, look *fieldAppearances) (bool, bool, error) {
 	fs := &fieldSearch{
+		index:    index,
 		target:   fieldname.NewTargets(targetName),
 		name:     targetName,
 		names:    fieldname.NewPartials(ctx, doc),
@@ -506,6 +489,8 @@ type fieldSearchKey struct {
 
 // fieldSearch carries the state of one [findAndSetField] search.
 type fieldSearch struct {
+	// index finds the fields of an array the target's name may lead to.
+	index *fieldIndex
 	// target is the name searched for, spelled name, and names decodes the
 	// partial names the search compares with it.
 	target fieldname.Targets
@@ -587,12 +572,30 @@ func (fs *fieldSearch) leave(obj ast.PdfObject) {
 // field whose name does not begin the target's is not descended: fields that
 // give a shared child distinct names reach only the names the target begins
 // with. The names are compared with the target as the search descends
-// ([fieldname.Targets]), and none is built: a kid's name repeats its parent's, so
-// building each made bytes of the parent's length at every kid. The descent
-// reads [fieldname.MaxTreeDepth], the depth the listing of the form reads, so
-// a field Reader.FormFields lists is one it finds. A field below it lies under
-// a parent whose name begins the target's, so passing over it sets fs.cut.
+// ([fieldname.Targets]), the fields of an array whose partial name cannot lead
+// to the target are not read ([fieldIndex]), and none is built: a kid's name
+// repeats its parent's, so building each made bytes of the parent's length at
+// every kid. The descent reads [fieldname.MaxTreeDepth], the depth the listing
+// of the form reads, so a field Reader.FormFields lists is one it finds. A
+// field below it lies under a parent whose name begins the target's, so passing
+// over it sets fs.cut.
 func findFieldAt(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, fields ast.PdfArray, parentName fieldname.Cursor, parent fieldEntries, fs *fieldSearch, depth int) error {
+	// Past the depth bound any field at all sets fs.cut, whatever its name.
+	if len(fields) > 0 && depth <= fieldname.MaxTreeDepth {
+		list, err := fs.index.list(ctx, doc, alloc, fields)
+		if err != nil {
+			return err
+		}
+		rest := fs.name[parentName.Len():]
+		if parentName.Len() > 0 {
+			rest = strings.TrimPrefix(rest, ".")
+		}
+		at := list.names.named(leadingPieces(rest))
+		fields = make(ast.PdfArray, len(at))
+		for i, n := range at {
+			fields[i] = list.fields[n]
+		}
+	}
 	for _, fieldObj := range fields {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("searching the form fields: %w", err)
@@ -780,7 +783,7 @@ func FlattenFormWith(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 			return err
 		}
 	}
-	if err := fonts.finish(ctx, alloc, doc); err != nil {
+	if err := fonts.store.write(ctx, alloc, doc); err != nil {
 		return err
 	}
 
@@ -808,7 +811,7 @@ func flattenPageAnnotations(ctx context.Context, doc *document.Document, alloc *
 		failedWidget ast.PdfObject
 		failed       error
 	)
-	flattenPageWidgets(ctx, doc, alloc, page, tags, func(annotObj ast.PdfObject, annotDict ast.PdfDict) (widgetOutcome, ast.PdfStream) {
+	if err := flattenPageWidgets(ctx, doc, alloc, page, tags, func(annotObj ast.PdfObject, annotDict ast.PdfDict) (widgetOutcome, ast.PdfStream) {
 		// Only flatten Widget annotations (form fields). Non-widget
 		// annotations (Link, Text, Highlight, ...) are preserved.
 		subtypeObj, _ := document.ResolveName(ctx, doc, annotDict["Subtype"])
@@ -833,6 +836,12 @@ func flattenPageAnnotations(ctx context.Context, doc *document.Document, alloc *
 		// regeneration without an /AP. A button's stored appearances are
 		// its states, which /AS selects, and stay.
 		apStream, ok := resolveWidgetAppearance(ctx, doc, alloc, annotDict)
+		if (!ok || regenerated) && fieldChain(ctx, doc, alloc, annotObj, annotDict).Deep {
+			// The value may lie past the bound, and the widget would leave
+			// without it.
+			failedWidget, failed = annotObj, errFieldTooDeep
+			return widgetKept, ast.PdfStream{}
+		}
 		if !ok || (regenerated && appearanceIsStale(ctx, doc, alloc, annotDict, apStream)) {
 			generated, built, err := generatedWidgetAppearance(ctx, doc, alloc, catalogDict, annotDict, inheritedDA, fonts)
 			if err != nil {
@@ -860,7 +869,9 @@ func flattenPageAnnotations(ctx context.Context, doc *document.Document, alloc *
 			apStream = generated
 		}
 		return widgetBaked, apStream
-	})
+	}); err != nil {
+		return err
+	}
 	if failed == nil {
 		return nil
 	}
@@ -968,7 +979,7 @@ func flattenPageWidgets(
 	page *document.Page,
 	tags *flattenTags,
 	decide func(annotObj ast.PdfObject, annotDict ast.PdfDict) (widgetOutcome, ast.PdfStream),
-) {
+) error {
 	// Start from the latest pending version of the page dict so the edit
 	// composes correctly with any prior mutation that has already
 	// rewritten this page, its /Annots included.
@@ -976,11 +987,11 @@ func flattenPageWidgets(
 
 	annotsObj, ok := baseDict["Annots"]
 	if !ok {
-		return
+		return nil
 	}
 	annots, err := resolveArrayAllocFirst(ctx, alloc, doc, annotsObj)
 	if err != nil || annots == nil {
-		return
+		return nil //nolint:nilerr // A page whose /Annots does not read has no widget to flatten.
 	}
 
 	var (
@@ -1054,7 +1065,11 @@ func flattenPageWidgets(
 		baked++
 	}
 	if baked > 0 {
-		xobjectAdditions = append(xobjectAdditions, bakeCoveringAnnotations(ctx, doc, alloc, page, baseDict, entries)...)
+		covering, err := bakeCoveringAnnotations(ctx, doc, alloc, page, baseDict, entries)
+		if err != nil {
+			return err
+		}
+		xobjectAdditions = append(xobjectAdditions, covering...)
 	}
 
 	var (
@@ -1072,7 +1087,7 @@ func flattenPageWidgets(
 
 	// No widgets were flattenable, nothing to write.
 	if len(stampOps) == 0 && len(remainingAnnots) == len(annots) {
-		return
+		return nil
 	}
 
 	newDict := make(ast.PdfDict, len(baseDict)+1)
@@ -1111,6 +1126,7 @@ func flattenPageWidgets(
 	}
 
 	alloc.AllocAt(page.Ref.ObjectNum, newDict)
+	return nil
 }
 
 // flatEntry is one /Annots element as [flattenPageWidgets] leaves it: kept
@@ -1146,13 +1162,12 @@ type flatEntry struct {
 //   - pdfjs issue13003.pdf: a Square annotation listed second spans the text
 //     field, the radio button and the combo box listed after it; flattened,
 //     the square covered all three.
-func bakeCoveringAnnotations(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, page *document.Page, baseDict ast.PdfDict, entries []flatEntry) []stampResource {
+func bakeCoveringAnnotations(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, page *document.Page, baseDict ast.PdfDict, entries []flatEntry) ([]stampResource, error) {
 	view := *page
 	view.Dict = baseDict
 	apps, _, err := annot.Collect(ctx, doc, &view, annot.Options{Synthesize: true})
 	if err != nil {
-		doc.Logger.Debug("collecting the kept annotations during flatten", slog.Any("err", err))
-		return nil
+		return nil, fmt.Errorf("collecting the annotations over form fields: %w", err)
 	}
 	byRef := make(map[int]annot.Appearance, len(apps))
 	for _, a := range apps {
@@ -1208,7 +1223,7 @@ func bakeCoveringAnnotations(ctx context.Context, doc *document.Document, alloc 
 		doc.Logger.Warn("an annotation the form flatten keeps covered a flattened field; its appearance is drawn into the page beneath the field",
 			slog.Int("page_object", page.Ref.ObjectNum), slog.Int("annotation", a.Index), slog.String("subtype", string(a.Subtype)))
 	}
-	return additions
+	return additions, nil
 }
 
 // overlaps reports whether a and b share an area.
@@ -1335,9 +1350,9 @@ func resolveWidgetAppearance(ctx context.Context, doc *document.Document, alloc 
 		if s, ok := resolved.(ast.PdfStream); ok {
 			apStream = s
 		} else if stateDict, ok := resolved.(ast.PdfDict); ok {
-			asName := ast.PdfName("Off")
-			if as, ok := annotDict["AS"].(ast.PdfName); ok {
-				asName = as
+			asName := nameAllocFirst(ctx, alloc, doc, annotDict["AS"])
+			if asName == "" {
+				asName = "Off"
 			}
 			if stateObj, ok := stateDict[asName]; ok {
 				resolved2, err := resolveAllocFirst(ctx, alloc, doc, stateObj)
@@ -1431,7 +1446,7 @@ func valueOutlivesAppearance(ctx context.Context, doc *document.Document, alloc 
 	if !fieldHoldsText(ctx, doc, alloc, annotDict) {
 		return false
 	}
-	data, err := doc.DecodeStream(ctx, apStream)
+	data, err := doc.DecodeContent(ctx, apStream)
 	if err != nil {
 		// Unreadable: assume it draws nothing rather than bake an unknown.
 		return true
@@ -1479,20 +1494,7 @@ func withoutSpace(s string) string {
 // so both may live on an ancestor.
 func fieldHoldsText(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict) bool {
 	fieldType := fieldChain(ctx, doc, alloc, nil, annotDict).Type
-	dict := annotDict
-	var value ast.PdfObject
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if v, ok := dict["V"]; ok {
-			value = v
-			break
-		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
-	}
+	value, _ := inheritedEntry(ctx, doc, alloc, annotDict, "V")
 	if fieldType != "Tx" && fieldType != "Ch" {
 		return false
 	}
@@ -1507,20 +1509,18 @@ const (
 	fallbackZapfName = "LithoZaDb"
 )
 
-// maxFieldAncestorDepth bounds the walk up a field's /Parent chain. This is an
-// anti-DoS guard, not a spec limit: ISO 32000-1, 12.7.3.1 puts no depth on the
-// field tree, while a crafted file can chain parents indefinitely.
-//
-// A second name in this package for one walk, beside maxFieldParentDepth (32)
-// in acroform_split_merge.go, which carries the measurement; the climb that
-// reads a widget's field, [fieldname.Climb], reads [fieldname.MaxTreeDepth].
-// Cross-referenced rather than merged: real chains stay far shallower than
-// either value, so no document tells them apart.
-//
-// # Corpus evidence
-//
-//   - All corpora: the deepest real /Parent chain is 7.
-const maxFieldAncestorDepth = 32
+// errFieldTooDeep reports a widget whose field nests past
+// [fieldname.MaxTreeDepth]: what it inherits from the fields above is unknown.
+var errFieldTooDeep = fmt.Errorf("%w: a widget's field tree climbs past %d levels", fieldname.ErrFormTooLarge, fieldname.MaxTreeDepth)
+
+// climbField is [fieldname.Inherit] on the widget annotDict, objects read from
+// alloc first. A chain past the levels it reads is [fieldname.Chain.Deep],
+// which a caller that would lose something of the field asks first.
+func climbField(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict, read func(ast.PdfDict) bool) {
+	fieldname.Inherit(annotDict, func(obj ast.PdfObject) (ast.PdfDict, error) {
+		return resolveDictAllocFirst(ctx, alloc, doc, obj)
+	}, read)
+}
 
 // widgetDrawsNothing reports whether a widget that stores no appearance, and
 // that litho could not draw one for, would show nothing on the page anyway.
@@ -1811,32 +1811,21 @@ func choiceDisplayText(ctx context.Context, doc *document.Document, alloc *write
 	if fieldType != "Ch" {
 		return value
 	}
-	dict := annotDict
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if optObj, ok := dict["Opt"]; ok {
-			opts, err := document.ResolveArray(ctx, doc, optObj)
-			if err != nil {
-				return value
-			}
-			for _, o := range opts {
-				pair, err := document.ResolveArray(ctx, doc, o)
-				if err != nil || len(pair) < 2 {
-					continue
-				}
-				export, ok1 := pair[0].(ast.PdfString)
-				display, ok2 := pair[1].(ast.PdfString)
-				if ok1 && ok2 && document.DecodePdfString(export) == value {
-					return document.DecodePdfString(display)
-				}
-			}
-			return value
+	optObj, _ := inheritedEntry(ctx, doc, alloc, annotDict, "Opt")
+	opts, err := document.ResolveArray(ctx, doc, optObj)
+	if err != nil {
+		return value
+	}
+	for _, o := range opts {
+		pair, err := document.ResolveArray(ctx, doc, o)
+		if err != nil || len(pair) < 2 {
+			continue
 		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
+		export, ok1 := pair[0].(ast.PdfString)
+		display, ok2 := pair[1].(ast.PdfString)
+		if ok1 && ok2 && document.DecodePdfString(export) == value {
+			return document.DecodePdfString(display)
 		}
-		dict = parent
 	}
 	return value
 }
@@ -1845,21 +1834,13 @@ func choiceDisplayText(ctx context.Context, doc *document.Document, alloc *write
 // ancestor that states them (ISO 32000-1, 12.7.3.1).
 func inheritedFieldTypeAndValue(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict) (ast.PdfName, ast.PdfObject) {
 	fieldType := fieldChain(ctx, doc, alloc, nil, annotDict).Type
-	var value ast.PdfObject
-	dict := annotDict
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if v, ok := dict["V"]; ok {
-			if resolved, err := document.ResolveObject(ctx, doc, v); err == nil {
-				value = resolved
-			}
-			break
-		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
+	v, ok := inheritedEntry(ctx, doc, alloc, annotDict, "V")
+	if !ok {
+		return fieldType, nil
+	}
+	value, err := document.ResolveObject(ctx, doc, v)
+	if err != nil {
+		return fieldType, nil
 	}
 	return fieldType, value
 }
@@ -1937,17 +1918,17 @@ func valueFont(ctx context.Context, doc *document.Document, alloc *writer.ObjAll
 // (ISO 32000-1, 12.7.3.3), or else the form's, inheritedDA. A field shown by
 // several widgets states it once, on the field.
 func widgetDefaultAppearance(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict, inheritedDA ast.PdfObject) string {
-	dict := annotDict
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if s, err := document.ResolveString(ctx, doc, dict["DA"]); err == nil && s != "" {
-			return document.DecodePdfString(s)
+	da := ""
+	climbField(ctx, doc, alloc, annotDict, func(dict ast.PdfDict) bool {
+		s, err := document.ResolveString(ctx, doc, dict["DA"])
+		if err != nil || s == "" {
+			return false
 		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
+		da = document.DecodePdfString(s)
+		return true
+	})
+	if da != "" {
+		return da
 	}
 	if s, ok := inheritedDA.(ast.PdfString); ok {
 		return document.DecodePdfString(s)

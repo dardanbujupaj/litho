@@ -16,6 +16,8 @@ const longTabStops = 64
 
 // TabStops keeps the long lists of tab stops of a text document, each once:
 // every paragraph makes a list, and those of one paragraph style are equal.
+//
+// A TabStops is not safe for concurrent use.
 type TabStops struct {
 	long map[uint64][][]css.TabStop
 }
@@ -23,7 +25,8 @@ type TabStops struct {
 // Sort puts stops in the order of their positions, equal ones once, and
 // returns them, or the equal list t keeps. A list of more than [longTabStops] is charged to mem
 // when t first keeps it; Sort returns the refusal, which ends the
-// conversion.
+// conversion. It sorts stops in place. A list longer than [longTabStops] that
+// it returns may be shared: the caller does not change it.
 func (t *TabStops) Sort(mem *limits.Budget, stops []css.TabStop) ([]css.TabStop, error) {
 	slices.SortStableFunc(stops, func(a, b css.TabStop) int { return cmp.Compare(a.Pos, b.Pos) })
 	stops = slices.Compact(stops)

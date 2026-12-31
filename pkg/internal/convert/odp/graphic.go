@@ -3,13 +3,13 @@ package odp
 import (
 	"context"
 	"math"
-	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -30,11 +30,6 @@ var (
 // sizes its arrowheads and dashes, and draws the line where a builder
 // does not honour Hairline: half a point, a device pixel at 150 dpi.
 const hairline = 0.5
-
-// cssColor converts an ODF colour to an opaque css.Color.
-func cssColor(c odf.Color) css.Color {
-	return css.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}
-}
 
 // opacity returns the opacity of a fill: draw:opacity, else 1 less
 // draw:transparency (ODF 1.3, Part 3, 20.152 and 20.169), 1 when
@@ -71,7 +66,7 @@ func (r *reader) fill(p odf.Props, def string) slides.Fill {
 		if !ok {
 			c = d
 		}
-		cc := cssColor(c)
+		cc := c.CSS()
 		cc.A = alpha
 		return cc
 	}
@@ -131,7 +126,7 @@ func (r *reader) fill(p odf.Props, def string) slides.Fill {
 		if h == nil {
 			return slides.Fill{}
 		}
-		f := slides.Fill{Kind: slides.FillPattern, Pattern: hatchPattern(h), Color: cssColor(h.Color)}
+		f := slides.Fill{Kind: slides.FillPattern, Pattern: hatchPattern(h), Color: h.Color.CSS()}
 		f.Color.A = alpha
 		if p.Get("draw:fill-hatch-solid") == "true" {
 			f.Background = color("draw:fill-color", poolFill)
@@ -142,79 +137,24 @@ func (r *reader) fill(p odf.Props, def string) slides.Fill {
 	return slides.Fill{}
 }
 
-// gradient maps a draw:gradient onto the model's stops as Impress draws
-// it, measured on the pinned LibreOffice: a linear gradient runs from
-// the start colour to the end colour along draw:angle, its draw:border
-// fraction painted in the start colour first, which Border carries; an
-// axial one has the start colour in the middle and the end colour at
-// both edges, the border in the end colour at the edges; a radial one
-// has the end colour at its centre, draw:cx and draw:cy as CenterX and
-// CenterY, and the start colour at half the box's diagonal, the border
-// in the start colour outside. The border of an axial or radial
-// gradient lies at both edges or outside, where Border, a band before
-// the first stop, cannot say it: the stops carry it. Ellipsoid, square
-// and rectangular gradients are drawn radial, with a warning.
+// gradient returns the model's gradient of the draw:gradient g ([odf.Gradient.Paint]),
+// its colours alpha opaque, with a warning for one drawn as another kind.
 func (r *reader) gradient(g *odf.Gradient, alpha float64) *slides.Gradient {
-	col := func(c odf.Color) css.Color {
-		cc := cssColor(c)
-		cc.A = alpha
-		return cc
+	p, near := g.Paint(alpha)
+	if near != "" {
+		r.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, near)
 	}
-	stops := g.Stops
-	if stops == nil {
-		stops = []odf.GradientStop{{Offset: 0, Color: g.Start}, {Offset: 1, Color: g.End}}
+	out := &slides.Gradient{Angle: p.Angle, Radial: p.Radial, Circle: p.Circle, Tile: p.Tile, CenterX: (1 + p.Off[0]) / 2, CenterY: (1 + p.Off[1]) / 2}
+	// Every shape of the style holds its own copy. A refusal stops the
+	// conversion, which reports it.
+	if !r.model.Take(len(p.Stops), slides.StopSize, "gradient stops") {
+		return out
 	}
-	b := g.Border
-	out := &slides.Gradient{CenterX: 0.5, CenterY: 0.5}
-	switch g.Style {
-	case "axial":
-		// Half the axis from an edge (the end) to the middle (the start).
-		if b > 0 {
-			out.Stops = append(out.Stops, slides.Stop{Position: 0, Color: col(stops[len(stops)-1].Color)})
-		}
-		for _, stop := range slices.Backward(stops) {
-			t := b + float64((1-b)*(1-stop.Offset))
-			out.Stops = append(out.Stops, slides.Stop{Position: t / 2, Color: col(stop.Color)})
-		}
-		for i := 1; i < len(stops); i++ {
-			t := b + float64((1-b)*(1-stops[i].Offset))
-			out.Stops = append(out.Stops, slides.Stop{Position: 1 - float64(t/2), Color: col(stops[i].Color)})
-		}
-		if b > 0 {
-			out.Stops = append(out.Stops, slides.Stop{Position: 1, Color: col(stops[len(stops)-1].Color)})
-		}
-		out.Angle = axisAngle(g.Angle)
-	case "radial", "ellipsoid", "square", "rectangular":
-		if g.Style != "radial" {
-			r.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, g.Style+" gradients are drawn radial")
-		}
-		out.Radial = true
-		out.CenterX, out.CenterY = g.CX, g.CY
-		for _, stop := range slices.Backward(stops) {
-			out.Stops = append(out.Stops, slides.Stop{Position: (1 - b) * (1 - stop.Offset), Color: col(stop.Color)})
-		}
-		if b > 0 {
-			out.Stops = append(out.Stops, slides.Stop{Position: 1, Color: col(stops[0].Color)})
-		}
-	default:
-		for _, s := range stops {
-			out.Stops = append(out.Stops, slides.Stop{Position: s.Offset, Color: col(s.Color)})
-		}
-		out.Border = min(b, 0.999)
-		out.Angle = axisAngle(g.Angle)
+	out.Stops = make([]slides.Stop, len(p.Stops))
+	for i, st := range p.Stops {
+		out.Stops[i] = slides.Stop{Position: st.Offset, Color: css.Color(st.Color)}
 	}
 	return out
-}
-
-// axisAngle converts a draw:angle, counterclockwise from a gradient
-// running top to bottom, into the model's angle, clockwise from one
-// running left to right.
-func axisAngle(a float64) float64 {
-	v := math.Mod(90-a, 360)
-	if v < 0 {
-		v += 360
-	}
-	return v
 }
 
 // hatchPattern maps a draw:hatch (ODF 1.3, Part 3, 16.42.5) onto the
@@ -275,13 +215,13 @@ func (r *reader) line(p odf.Props) slides.Line {
 	if !ok {
 		c = poolStroke
 	}
-	ln := slides.Line{Width: w, Color: cssColor(c)}
+	ln := slides.Line{Width: w, Color: c.CSS()}
 	if v, ok := odf.Percent(p.Get("svg:stroke-opacity")); ok {
 		ln.Color.A = math.Max(0, math.Min(1, v))
 	}
 	if stroke == "dash" {
 		if d := r.draw.Dashes[p.Get("draw:stroke-dash")]; d != nil {
-			ln.Dash = d.DashArray(w)
+			ln.Dash = r.dashArray(d, w)
 			if d.Style == "round" {
 				ln.Cap = slides.CapRound
 			}
@@ -307,6 +247,30 @@ func (r *reader) line(p odf.Props) slides.Line {
 	ln.Head = r.arrow(p, "start", ln.Width)
 	ln.Tail = r.arrow(p, "end", ln.Width)
 	return ln
+}
+
+// dashKey names the dash array of a stroke dash for a line width.
+type dashKey struct {
+	dash  *odf.StrokeDash
+	width float64
+}
+
+// dashArray returns the dash array of d for a line width wide, made once for
+// the lines that share it, which only read it. A refusal of its bytes stops
+// the conversion, which reports it.
+func (r *reader) dashArray(d *odf.StrokeDash, width float64) []float64 {
+	key := dashKey{dash: d, width: width}
+	if dash, ok := r.dashes[key]; ok {
+		return dash
+	}
+	if !r.model.Take(2*(d.Dots1+d.Dots2), slides.DashSize, "line dashes") { // fits int: a dash is read with 10,000 dots of each length at most
+		return nil
+	}
+	if r.dashes == nil {
+		r.dashes = map[dashKey][]float64{}
+	}
+	r.dashes[key] = d.DashArray(width)
+	return r.dashes[key]
 }
 
 // arrow reads a line end, draw:marker-start or draw:marker-end with its
@@ -504,13 +468,8 @@ func placedOnce(pic *layout.Picture, ref string, size fillImageSize) *layout.Pic
 			y = area.Y + area.Height - h
 		}
 		at := typeset.Rect{X: x, Y: y, Width: w, Height: h}
-		var content []typeset.Fragment
-		if src.Vector != nil {
-			content = src.Vector(ctx, at)
-		} else {
-			content = []typeset.Fragment{&typeset.Image{Rect: at, Source: src.Source}}
-		}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: shape.RectOps(area)}, Content: content}}
+		content := src.Paint(ctx, at)
+		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(area)}, Content: content}}
 	}}
 }
 
@@ -543,7 +502,7 @@ func (t tiling) plain() bool {
 	return (t.ref == "" || t.ref == "top-left") && t.refX == 0 && t.refY == 0 && t.offset == 0 && t.size.relW == 0 && t.size.relH == 0
 }
 
-// tile returns the size of one tile over area.
+// tile returns the size of one tile over area as the document gives it.
 func (t tiling) tile(area typeset.Rect) (w, h float64) {
 	w, h = t.size.w, t.size.h
 	if t.size.relW > 0 {
@@ -561,11 +520,16 @@ func tilesOver(area typeset.Rect, w, h float64) float64 {
 	return (area.Width/w + 2) * (area.Height/h + 2)
 }
 
-// stretched reports whether the picture of t draws one copy stretched over
-// area: its tiles have no size, or are more than [shape.MaxTileCells].
-func (t tiling) stretched(area typeset.Rect) bool {
+// stretched reports whether the picture of t draws one copy over the whole
+// area, its tiles having no size, or tiles larger than the document sizes them
+// ([shape.TileSize]).
+func (t tiling) stretched(area typeset.Rect) (stretched, larger bool) {
 	w, h := t.tile(area)
-	return w <= 0 || h <= 0 || tilesOver(area, w, h) > shape.MaxTileCells
+	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
+		return true, false
+	}
+	_, _, larger = shape.TileSize(area, w, h)
+	return false, larger
 }
 
 // picture returns a picture that, stretched over an area as the model
@@ -575,16 +539,11 @@ func (t tiling) picture(pic *layout.Picture) *layout.Picture {
 	src := pic
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: true, Vector: func(ctx context.Context, area typeset.Rect) []typeset.Fragment {
 		w, h := t.tile(area)
-		draw := func(at typeset.Rect) []typeset.Fragment {
-			if src.Vector != nil {
-				return src.Vector(ctx, at)
-			}
-			return []typeset.Fragment{&typeset.Image{Rect: at, Source: src.Source}}
-		}
-		if t.stretched(area) {
-			// Tiles too small to show are the picture stretched.
+		draw := func(at typeset.Rect) []typeset.Fragment { return src.Paint(ctx, at) }
+		if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
 			return draw(area)
 		}
+		w, h, _ = shape.TileSize(area, w, h)
 		// The tile aligned with the reference point, then moved.
 		x0, y0 := area.X+float64((area.Width-w)/2), area.Y+float64((area.Height-h)/2)
 		if strings.Contains(t.ref, "left") || t.ref == "" {
@@ -624,7 +583,7 @@ func (t tiling) picture(pic *layout.Picture) *layout.Picture {
 				content = append(content, draw(typeset.Rect{X: x, Y: y, Width: w, Height: h})...)
 			}
 		}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: shape.RectOps(area)}, Content: content}}
+		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(area)}, Content: content}}
 	}}
 }
 

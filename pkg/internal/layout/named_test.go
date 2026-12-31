@@ -132,7 +132,7 @@ func TestNamedPages_OverflowCountsAgainstEachPage(t *testing.T) {
 	// A block as wide as the wide page it lands on overflows nothing: the
 	// result's width is the first page's. One twice as wide as the wide
 	// page overflows it twice over, on the first page's scale.
-	w0, _ := areaOf(page(20, 30))
+	w0, _ := page(20, 30).Area()
 	for _, tt := range []struct {
 		name string
 		root *Node
@@ -157,8 +157,8 @@ func TestNamedPages_WidthFollowsTheNamedPage(t *testing.T) {
 	// The box whose name starts the wide page is laid out at that page's
 	// width, its child too, once: the first page's width stays the flow's
 	// and nothing overflows it.
-	w0, _ := areaOf(page(20, 30))
-	w1, _ := areaOf(page(40, 30))
+	w0, _ := page(20, 30).Area()
+	w1, _ := page(40, 30).Area()
 	kid := el(sty(height(5)))
 	kid.ID = "kid"
 	wide := el(sty(named("wide")), kid)
@@ -278,5 +278,101 @@ func TestNamedPages_AbsoluteBoxAmongWhiteSpace(t *testing.T) {
 	}
 	if rows := grid(render(t, res, 1)); !strings.Contains(strings.Join(rows, ""), "R") {
 		t.Errorf("first page:\n%s\nwant the absolute box on it", strings.Join(rows, "\n"))
+	}
+}
+
+// TestNamedPages_OverflowOfEachPage locks what a page of its own width is
+// measured by: what it holds, against its own area, on the first page's
+// scale. A page of 40 px that its content fills meets one of 20 px.
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium 156 prints each of these documents, a 600pt by
+//     800pt page before a 300pt by 400pt one, at the scale the case gives.
+func TestNamedPages_OverflowOfEachPage(t *testing.T) {
+	t.Parallel()
+	full := func(kids ...*Node) *Node { return el(sty(width(40), height(30), named("wide")), kids...) }
+	small := func(kids ...*Node) *Node { return el(sty(width(20), height(30)), kids...) }
+	after := func(s *css.Style) { s.BreakAfter = css.Page }
+	line := sty(font(10), func(s *css.Style) { s.WhiteSpace = css.Pre })
+	flipped := el(sty(width(40), height(30), abs(0, math.NaN(), math.NaN(), 0), func(s *css.Style) {
+		s.Transform = []css.TransformFunc{{Kind: css.TransformRotate, V: [6]float64{math.Pi}}}
+	}))
+	broken := full()
+	broken.Style.Height = css.Pts(px(20))
+	after(broken.Style)
+	floated := el(sty(float(css.FloatLeft), width(5), height(5)))
+	for _, tt := range []struct {
+		name string
+		root *Node
+		want float64
+	}{
+		{"nothing between", doc(full(), small()), 40},
+		{"white space between", doc(full(), txt(sty(), "\n"), small()), 40},
+		{"white space after a forced break", doc(broken, txt(sty(), "\n"), small()), 40},
+		{"a float in the white space", doc(full(), txt(sty(), "\n"), floated, txt(sty(), "\n"), small()), 40},
+		{"an empty block at the end of its page", doc(full(), el(sty(named("wide"))), small()), 40},
+		{"lines to the end of their page", doc(el(sty(named("wide")), txt(line, "aaaa\naaaa\naaaa")), small()), 40},
+		{"a turned box to the end of its page", doc(el(sty(width(40), height(30), named("wide"), func(s *css.Style) { s.Position = css.Relative }), flipped), small()), 40},
+		{"a box wider than its page, not than the first", doc(full(), txt(sty(), "\n"), small(el(sty(width(25), height(5))))), 50},
+		{"a box wider than the first page", doc(full(el(sty(width(50), height(5)))), txt(sty(), "\n"), small()), 50},
+		{"a fixed width around both", doc(el(sty(width(40)), full(), small())), 80},
+		{"a minimum width around both", doc(el(sty(minW(40)), full(), small())), 80},
+		{"a minimum width both hold", doc(el(sty(minW(10)), full(), small())), 40},
+		{"a fixed width around a page alone", doc(el(sty(width(40), named("wide")), full(), full()), small()), 40},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			res, _ := namedRun(t, tt.root)
+			if last := res.Pages[len(res.Pages)-1]; len(res.Pages) < 2 || !near(res.Pages[0].Width, px(40)) || !near(last.Width, px(20)) {
+				t.Fatalf("%d pages, the last %v wide, want a wide one and a narrow one", len(res.Pages), last.Width)
+			}
+			if !near(res.ContentWidth, px(tt.want)) {
+				t.Errorf("content width %v px, want %v", res.ContentWidth/px(1), tt.want)
+			}
+		})
+	}
+}
+
+// TestNarrowest_AnswersEveryRun holds the least width of each run of pages
+// to the one a scan of the run finds.
+func TestNarrowest_AnswersEveryRun(t *testing.T) {
+	t.Parallel()
+	widths := []float64{9, 7, 8, 3, 6, 6, 2, 5, 9, 4, 8}
+	g := geometry{tops: []float64{0}}
+	for i, w := range widths {
+		g.boxes = append(g.boxes, PageBox{Width: w, Height: 10})
+		g.tops = append(g.tops, float64(10*(i+1)))
+	}
+	var n narrowest
+	for p := range widths {
+		for q := p; q < len(widths); q++ {
+			if got, want := n.of(&g, p, g.tops[q+1]), slices.Min(widths[p:q+1]); got != want {
+				t.Errorf("pages %d to %d: %v, want %v", p, q, got, want)
+			}
+		}
+	}
+}
+
+// TestNamedPages_GroupsCostTheirPages locks that a page group resolves the
+// pages from its own on alone: twice the chapters allocate about twice as
+// much, not four times.
+func TestNamedPages_GroupsCostTheirPages(t *testing.T) {
+	allocs := func(n int) float64 {
+		chapter := sty(height(5), func(s *css.Style) { s.Page, s.BreakBefore = "chapter", css.Page })
+		kids := make([]*Node, 0, n)
+		for range n {
+			kids = append(kids, el(chapter))
+		}
+		root := doc(kids...)
+		pf := func(PageInfo) PageBox { return page(20, 20) }
+		return testing.AllocsPerRun(1, func() {
+			if _, err := Layout(t.Context(), root, ahem(t), Options{Page: page(20, 20), PageFor: pf, PageGroups: true}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if one, two := allocs(200), allocs(400); two > 2.5*one {
+		t.Errorf("400 chapters allocate %v times, 200 chapters %v times", two, one)
 	}
 }

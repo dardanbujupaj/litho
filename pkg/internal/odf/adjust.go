@@ -107,8 +107,11 @@ func AdjustPicture(ctx context.Context, memo *Adjusted, pic *layout.Picture, p P
 	if !memo.TakePixels(ctx, pic.Source) {
 		return pic
 	}
+	// A picture that cannot be redrawn, an embedded PDF page among them, is
+	// drawn in its own colours.
 	src, err := pic.Source.Decode(ctx)
 	if err != nil {
+		memo.fail(ctx)
 		return pic
 	}
 	b := src.Bounds()
@@ -119,6 +122,11 @@ func AdjustPicture(ctx context.Context, memo *Adjusted, pic *layout.Picture, p P
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	for y := b.Min.Y; y < b.Max.Y; y++ {
+		if ctx.Err() != nil {
+			typeset.ReleaseImage(ctx, out)
+			typeset.ReleaseImage(ctx, src)
+			return pic
+		}
 		for x := b.Min.X; x < b.Max.X; x++ {
 			c := typeset.NRGBAAt(src, x, y)
 			c.R, c.G, c.B = mapRGB(c.R, c.G, c.B)
@@ -128,6 +136,7 @@ func AdjustPicture(ctx context.Context, memo *Adjusted, pic *layout.Picture, p P
 	enc, err := typeset.EncodeImage(ctx, out)
 	typeset.ReleaseImage(ctx, src)
 	if err != nil {
+		memo.fail(ctx)
 		return pic
 	}
 	memo.keep(key, enc)
@@ -136,13 +145,38 @@ func AdjustPicture(ctx context.Context, memo *Adjusted, pic *layout.Picture, p P
 
 // Adjusted remembers the raster pictures [AdjustPicture] redrew for one
 // conversion, each under its adjustments, and counts their pixels. The
-// zero value is ready to use; a nil Adjusted remembers nothing.
+// zero value is ready to use; a nil Adjusted remembers nothing. It serves
+// one goroutine.
 type Adjusted struct {
 	done map[adjustKey]*typeset.ImageSource
 	// cut is set once a picture is drawn in its own colours past the
 	// pixels of the conversion ([Adjusted.TakePixels]), warned once
 	// [Adjusted.Cut] said so.
 	cut, warned bool
+	// unread is set once a picture is drawn in its own colors because it does
+	// not decode or its copy does not encode, unreadWarned once
+	// [Adjusted.Unread] said so.
+	unread, unreadWarned bool
+}
+
+// fail records that the picture ctx draws keeps its own colors, not having
+// been read or written anew; a conversion that ctx or its budget stopped says
+// so itself.
+func (m *Adjusted) fail(ctx context.Context) {
+	if m != nil && ctx.Err() == nil && limits.BudgetFrom(ctx).Err() == nil {
+		m.unread = true
+	}
+}
+
+// Unread returns the warning that a picture is drawn in its own colors because
+// it could not be adjusted, the first time it is asked after one was, and ""
+// otherwise.
+func (m *Adjusted) Unread() string {
+	if m == nil || !m.unread || m.unreadWarned {
+		return ""
+	}
+	m.unreadWarned = true
+	return effect.RecolorsUnread
 }
 
 // adjustKey names a redrawn picture: its source and the adjustments that

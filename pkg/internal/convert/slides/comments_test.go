@@ -47,7 +47,7 @@ func TestCommentMarks_OnTheSlidesPage(t *testing.T) {
 // its Form element under the slide's Sect.
 func TestFields_OnTheSlidesPage(t *testing.T) {
 	face := func(_ context.Context, box typeset.Rect) (typeset.Rect, []typeset.Fragment, []typeset.Fragment) {
-		return box, []typeset.Fragment{&typeset.Path{Ops: rectOps(box), Fill: &typeset.Fill{Color: typeset.Black}}}, nil
+		return box, []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(box), Fill: &typeset.Fill{Color: typeset.Black}}}, nil
 	}
 	s := &Slide{Fields: []FormField{{Box: typeset.Rect{X: 100, Y: 50, Width: 200, Height: 20}, Field: typeset.Field{Kind: typeset.FieldText, Name: "T"}, Face: face}}}
 	out := convert(t, deck(s), office.Options{PageWidth: 360, PageHeight: 270})
@@ -65,7 +65,7 @@ func TestFields_OnTheSlidesPage(t *testing.T) {
 // a slide of many controls is refused within it.
 func TestFields_ChargedAsTheyAreDrawn(t *testing.T) {
 	draw := func(box typeset.Rect) []typeset.Fragment {
-		return []typeset.Fragment{&typeset.Path{Ops: rectOps(box), Fill: &typeset.Fill{Color: typeset.Black}}}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(box), Fill: &typeset.Fill{Color: typeset.Black}}}
 	}
 	face := func(_ context.Context, box typeset.Rect) (typeset.Rect, []typeset.Fragment, []typeset.Fragment) {
 		return box, draw(box), draw(box)

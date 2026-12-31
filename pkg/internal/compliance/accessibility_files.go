@@ -99,50 +99,19 @@ func collectEmbeddedFilesTreeSpecs(ctx context.Context, doc *document.Document, 
 		return nil
 	}
 	specs := make(map[int]bool)
-	collectNameTreeSpecRefs(ctx, doc, efObj, specs, make(map[int]bool), 0)
+	collectNameTreeSpecRefs(ctx, doc, efObj, specs)
 	return specs
 }
 
-// maxEFNameTreeDepth caps the EmbeddedFiles name-tree recursion. Anti-DoS
-// guard, not spec-mandated: mirrors maxNameTreeDepth in
-// internal/core/document/nametree.go (64); real name trees rarely exceed a
-// handful of levels.
-const maxEFNameTreeDepth = 64
-
-// collectNameTreeSpecRefs walks a name tree, recording the object number of
-// every indirect value in leaf /Names arrays. Depth is capped by
-// [maxEFNameTreeDepth]; seen visits each node once so a /Kids tree whose every
-// node lists the same child twice cannot fan out 2^depth (a denial of service).
-func collectNameTreeSpecRefs(ctx context.Context, doc *document.Document, obj ast.PdfObject, specs, seen map[int]bool, depth int) {
-	if depth > maxEFNameTreeDepth || ctx.Err() != nil {
-		return
-	}
-	if ref, ok := obj.(ast.PdfIndirectRef); ok {
-		if seen[ref.ObjectNum] {
-			return
+// collectNameTreeSpecRefs records in specs the object number of every indirect
+// value the name tree obj holds.
+func collectNameTreeSpecRefs(ctx context.Context, doc *document.Document, obj ast.PdfObject, specs map[int]bool) {
+	if err := document.WalkNameTree(ctx, doc, obj, func(_ string, value ast.PdfObject) {
+		if ref, ok := value.(ast.PdfIndirectRef); ok {
+			specs[ref.ObjectNum] = true
 		}
-		seen[ref.ObjectNum] = true
-	}
-	node, err := document.ResolveDict(ctx, doc, obj)
-	if err != nil || node == nil {
-		return
-	}
-	if namesArr, err := document.ResolveArray(ctx, doc, node["Names"]); err == nil {
-		for i := 1; i < len(namesArr); i += 2 {
-			if ref, ok := namesArr[i].(ast.PdfIndirectRef); ok {
-				specs[ref.ObjectNum] = true
-			}
-		}
-	}
-	// A /Kids array written as an object of its own is walked once, as a node
-	// is: its direct nodes can each name it again ([document.VisitedBefore]).
-	if document.VisitedBefore(node["Kids"], seen) {
-		return
-	}
-	if kids, err := document.ResolveArray(ctx, doc, node["Kids"]); err == nil {
-		for _, kid := range kids {
-			collectNameTreeSpecRefs(ctx, doc, kid, specs, seen, depth+1)
-		}
+	}); err != nil {
+		doc.Logger.Debug("compliance: cannot read the whole name tree of the embedded files", "error", err)
 	}
 }
 
@@ -490,19 +459,7 @@ func enclosingStructElemHasAlt(ctx context.Context, doc *document.Document, tree
 	if treeRoot == nil {
 		return false
 	}
-	spObj, ok := annot["StructParent"]
-	if !ok {
-		return false
-	}
-	key, err := document.ResolveInt(ctx, doc, spObj)
-	if err != nil {
-		return false
-	}
-	ptDict, err := document.ResolveDict(ctx, doc, treeRoot["ParentTree"])
-	if err != nil || ptDict == nil {
-		return false
-	}
-	elemObj := numberTreeLookupObj(ctx, doc, ptDict, intconv.Clamp(key), 0, make(map[int]bool))
+	elemObj, _ := structParentEntry(ctx, doc, treeRoot, annot)
 	if elemObj == nil {
 		return false
 	}

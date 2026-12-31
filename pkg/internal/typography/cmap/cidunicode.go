@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // WithCIDValuesAsUnicode returns c with the cidchar and cidrange entries of
@@ -30,7 +32,7 @@ import (
 // ([byteLength]).
 //
 // It returns c unchanged when data holds no CID entry, and an error
-// wrapping [ErrCMapTooLarge] when its ranges pass the parse budget.
+// wrapping [ErrCMapTooLarge] when its ranges pass the parse budget under lim.
 //
 // # Corpus evidence
 //
@@ -44,11 +46,11 @@ import (
 //     matches PDF.js on.
 //   - All corpora: no other file of the six text corpora carries a CID
 //     entry in a /ToUnicode.
-func WithCIDValuesAsUnicode(ctx context.Context, c *CMap, data []byte) (*CMap, error) {
+func WithCIDValuesAsUnicode(ctx context.Context, c *CMap, data []byte, lim models.Limits) (*CMap, error) {
 	if c == nil || !bytes.Contains(data, []byte("begincid")) {
 		return c, nil
 	}
-	cids, err := ParseCID(ctx, data)
+	cids, err := parseCID(ctx, data, newParseBudget(lim))
 	if err != nil {
 		return c, fmt.Errorf("reading the CID entries of a /ToUnicode CMap: %w", err)
 	}

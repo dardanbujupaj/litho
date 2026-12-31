@@ -57,7 +57,7 @@ const textPathBaseline = 0.776
 //     ways to within 0.1 point, fills it with its gradient, strokes it
 //     with its stroke colour, and draws its shadow 3 points right and 3
 //     points down in the shadow's colour.
-func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *layout.Node {
+func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h, turn float64) *layout.Node {
 	tp := k.Child(ooxml.NSV, "textpath")
 	typ := d.vmlTypeElems[strings.TrimPrefix(attrOr(k, "type"), "#")]
 	ttp := typ.Child(ooxml.NSV, "textpath")
@@ -89,7 +89,10 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 		ts.Weight = 700
 	}
 	trim := on("trim")
-	ss := ooxml.VMLShapeStyle(k, typ)
+	ss := d.vmlShapeStyle(k, typ, turn)
+	if ss.LargerTiles(typeset.Rect{Width: w, Height: h}) {
+		d.warn(warn.LimitReached, warn.Approximated, shape.LargerTiles)
+	}
 	shadow, shadowDX, shadowDY := vmlShadow(k)
 	fonts := d.fonts
 	ps := d.inlineCopy(st)
@@ -107,10 +110,11 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 			width = max(width, lines[i].Width)
 		}
 		if err != nil || !numeric.Positive(width) {
+			d.stop(err)
 			return nil
 		}
 		var outlines text.Outlines
-		ops, warped := warpTextPath(ctx, lines, width, warp, r, &outlines)
+		ops, warped := d.warpTextPath(ctx, lines, width, warp, r, &outlines)
 		if !warped {
 			// Each line is centred on the widest and set at its line
 			// distance under the one above it, the baseline of the first
@@ -128,7 +132,7 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 					}
 				}
 				if x := (width - l.Width) / 2; x != 0 || y != 0 {
-					line = transformOps(line, typeset.Matrix{A: 1, D: 1, E: x, F: y})
+					line = typeset.MapOps(line, typeset.Translate(x, y))
 				}
 				ops = append(ops, line...)
 				if i < len(lines)-1 {
@@ -146,11 +150,11 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 				m = typeset.Matrix{A: r.Width / (x1 - x0), D: r.Height / (y1 - y0)}
 				m.E, m.F = r.X-float64(x0*m.A), r.Y-float64(y0*m.D)
 			}
-			ops = transformOps(ops, m)
+			ops = typeset.MapOps(ops, m)
 		}
 		var out []typeset.Fragment
 		if shadow != nil {
-			sh := transformOps(ops, typeset.Matrix{A: 1, D: 1, E: shadowDX, F: shadowDY})
+			sh := typeset.MapOps(ops, typeset.Translate(shadowDX, shadowDY))
 			out = append(out, shape.Fill(sh, r, shape.Paint{Kind: shape.PaintSolid, Color: *shadow})...)
 		}
 		return append(out, ss.PaintOps(ops, r)...)
@@ -179,7 +183,8 @@ func (d *document) vmlTextWarp(k, typ *ooxml.Element) *shape.TextWarp {
 // warpTextPath returns the outlines of the lines of a VML text path's
 // string, width at the widest, set along the path warp fitted to r, as officefx.WarpText sets
 // a body converted from WordArt, the lines stacked at their line
-// distance; false when warp is nil or draws nothing. The string is not
+// distance; false when warp is nil or draws nothing, and, with a warning,
+// for a string too large to warp ([document.warnWarp]). The string is not
 // kept as text: Word writes none for a VML text path, whose shape's
 // alternative text names it.
 //
@@ -192,8 +197,8 @@ func (d *document) vmlTextWarp(k, typ *ooxml.Element) *shape.TextWarp {
 //   - libreoffice/docx ooxmlimport/WordArt and ooxmlexport/fdo74110,
 //     litho/docx shapes-wordart: Word's PDFs hold no text for their VML
 //     text paths.
-func warpTextPath(ctx context.Context, lines []text.Line, width float64, warp *shape.TextWarp, r typeset.Rect, outlines *text.Outlines) ([]typeset.PathOp, bool) {
-	lanes := shape.WarpLanes(warp, r)
+func (d *document) warpTextPath(ctx context.Context, lines []text.Line, width float64, warp *shape.TextWarp, r typeset.Rect, outlines *text.Outlines) ([]typeset.PathOp, bool) {
+	lanes := d.warpLanes(warp, r)
 	if lanes == nil {
 		return nil, false
 	}
@@ -211,13 +216,17 @@ func warpTextPath(ctx context.Context, lines []text.Line, width float64, warp *s
 				// outline and kept as text, which takes a colour.
 				c := *t
 				c.Color = typeset.Black
-				frags = append(frags, &typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, E: x, F: y}, Opacity: 1, Content: []typeset.Fragment{&c}})
+				frags = append(frags, &typeset.Group{Transform: typeset.Translate(x, y), Opacity: 1, Content: []typeset.Fragment{&c}})
 			}
 		}
 		y += l.Descent + l.LineGap
 	}
-	out, _, err := officefx.WarpText(ctx, frags, typeset.Identity, &officefx.Warp{Lanes: lanes, Fit: true, Block: width}, outlines)
+	out, notes, err := officefx.WarpText(ctx, frags, typeset.Identity, &officefx.Warp{Lanes: lanes, Fit: true, Block: width}, outlines)
 	if err != nil {
+		d.stop(err)
+		return nil, false
+	}
+	if d.warnWarp(notes); notes.Unwarped != "" {
 		return nil, false
 	}
 	var ops []typeset.PathOp
@@ -226,17 +235,14 @@ func warpTextPath(ctx context.Context, lines []text.Line, width float64, warp *s
 		for _, f := range fs {
 			switch v := f.(type) {
 			case *typeset.Path:
-				ops = append(ops, transformOps(v.Ops, m)...)
+				ops = append(ops, typeset.MapOps(v.Ops, m)...)
 			case *typeset.Text:
 				if !v.Invisible {
-					ops = append(ops, transformOps(outlines.Run(nil, v), m)...)
+					ops = append(ops, typeset.MapOps(outlines.Run(nil, v), m)...)
 				}
 			case *typeset.Group:
-				gt := v.Transform
-				if gt == (typeset.Matrix{}) {
-					gt = typeset.Identity
-				}
-				walk(v.Content, compose(m, gt))
+				gt := v.Transform.OrIdentity()
+				walk(v.Content, gt.Then(m))
 			}
 		}
 	}
@@ -269,7 +275,7 @@ func vmlShadow(k *ooxml.Element) (*typeset.Color, float64, float64) {
 			dy = v
 		}
 	}
-	return &typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}, dx, dy
+	return new(typeset.Color(c)), dx, dy
 }
 
 // opsBounds returns the box of the points of ops, control points
@@ -277,30 +283,10 @@ func vmlShadow(k *ooxml.Element) (*typeset.Color, float64, float64) {
 func opsBounds(ops []typeset.PathOp) (x0, y0, x1, y1 float64, ok bool) {
 	x0, y0, x1, y1 = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-			n = 0
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, p := range op.P[:n] {
+		for _, p := range op.P[:op.Kind.Points()] {
 			x0, y0, x1, y1 = min(x0, p.X), min(y0, p.Y), max(x1, p.X), max(y1, p.Y)
 			ok = true
 		}
 	}
 	return x0, y0, x1, y1, ok
-}
-
-// transformOps returns ops mapped through m.
-func transformOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
-	out := make([]typeset.PathOp, len(ops))
-	for i, op := range ops {
-		out[i].Kind = op.Kind
-		for j, p := range op.P {
-			out[i].P[j] = typeset.Point{X: float64(m.A*p.X) + float64(m.C*p.Y) + m.E, Y: float64(m.B*p.X) + float64(m.D*p.Y) + m.F}
-		}
-	}
-	return out
 }

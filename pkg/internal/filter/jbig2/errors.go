@@ -1,9 +1,6 @@
 package jbig2
 
-import (
-	"errors"
-	"fmt"
-)
+import "errors"
 
 // Sentinel errors for JBIG2 decoding failures.
 var (
@@ -14,12 +11,9 @@ var (
 	// 7.4.14), which this decoder does not implement.
 	ErrUnsupported = errors.New("unsupported JBIG2 construct")
 
-	// ErrLimit indicates data that exceeds one of this package's anti-DoS
-	// limits.
-	ErrLimit = errors.New("JBIG2 data exceeds a decoding limit")
-
-	// ErrTooLarge indicates a bitmap of more bytes than the caller's cap: the
-	// page, a region, or one that a region or a dictionary is built from. It
-	// wraps [ErrLimit].
-	ErrTooLarge = fmt.Errorf("%w: bitmap too large", ErrLimit)
+	// ErrTooLarge indicates data past what the caller's cap admits: a bitmap of
+	// more bytes, be it the page, a region, or one that a region or a dictionary
+	// is built from, or bitmaps, symbols and instances that together take more
+	// than maxDecodedAreas or maxCodedPixels times it. A larger cap decodes it.
+	ErrTooLarge = errors.New("JBIG2 data exceeds a decoding limit")
 )

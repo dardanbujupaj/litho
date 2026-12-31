@@ -675,7 +675,7 @@ func encodeText(p textParams, instances []encInstance) []byte {
 
 	e := newMQEncoder()
 	var iadt, iafs, iads, iait encInt
-	iaid := newEncIAID(symbolCodeLen(len(p.syms)))
+	iaid := newEncIAID(symbolCodeLen(int64(len(p.syms))))
 	iadt.encode(e, 0, false)
 	var stripT, firstS int64
 	for _, st := range strips {
@@ -887,7 +887,7 @@ func halftoneSegment(number, dict uint32, h encHalftone, values []int, numPatter
 	data = binary.BigEndian.AppendUint32(data, uint32(h.gridY))
 	data = binary.BigEndian.AppendUint16(data, h.vectorX)
 	data = binary.BigEndian.AppendUint16(data, h.vectorY)
-	data = append(data, encodeGrayScale(values, h.gridW, h.gridH, symbolCodeLen(numPatterns), h.template, skip)...)
+	data = append(data, encodeGrayScale(values, h.gridW, h.gridH, symbolCodeLen(int64(numPatterns)), h.template, skip)...)
 
 	head := binary.BigEndian.AppendUint32(nil, number)
 	head = append(head, typeImmediateHalftone, 1<<5, byte(dict), 1)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
@@ -66,10 +67,11 @@ type DiagramShape struct {
 	Anchor  string
 	TextRot int
 
-	tmpl         *shapeTemplate
-	sub          string
-	zorder, zoff int
-	vcount       int64
+	tmpl   *shapeTemplate
+	sub    string
+	zorder int64
+	zoff   int
+	vcount int64
 	// atom is the layout node the shape lays out, parent the shape of the
 	// enclosing layout node, pt the presentation point; nil for none.
 	atom   *DiagramAtom
@@ -167,7 +169,10 @@ const (
 // (oox/source/drawingml/diagram).
 type engine struct {
 	*layoutWork
-	d       *Diagram
+	d *Diagram
+	// maxNest is [models.Limits.MaxConvertDepth], read once a layout:
+	// the limits are a large struct to copy at every atom.
+	maxNest int
 	presShp map[*DiagramPoint]*DiagramShape
 	// shpPres maps a shape to the earliest presentation point laid out
 	// with it, ptIndex a point to its place in the data model.
@@ -188,8 +193,11 @@ type engine struct {
 	// fontUsed is the size, by font size key, the lengths a layout sized
 	// from a font size were sized at.
 	fontUsed map[string]float64
-	// lists caches the constraints and rules of a layout node for a point.
+	// lists caches the constraints and rules of a layout node for a point,
+	// cons is where [engine.own] gathers the constraints before it knows
+	// how many there are.
 	lists    map[nodePoint]nodeLists
+	cons     []DiagramConstraint
 	root     *DiagramShape
 	rootAtom *DiagramAtom
 	// kidsByName holds [engine.presKids], nil until it is first read.
@@ -304,8 +312,10 @@ type walker struct {
 // cycle, hierChild, hierRoot, lin, pyra, snake, sp, tx), the constraints
 // and rules they read, its z-order offsets. The result is the diagram's
 // group: its first kid the background rectangle when the data model
-// gives the background a fill or a line, then the layout's shapes. nil
-// when the diagram has no layout or no document point.
+// gives the background a fill or a line, then the layout's shapes. A
+// diagram with no layout or no document point lays out none: its group
+// holds the background alone, if any. LayOut caches in d, so calls on one
+// diagram must not run concurrently.
 //
 // The text of each shape takes the size its layout definition's font size
 // constraints and rules give it (see [DiagramTextFit]); fit measures it,
@@ -482,7 +492,7 @@ const pointCost = 256
 func (d *Diagram) layOutOnce(work *layoutWork, w, h int64, fit DiagramTextFit, caps map[string]float64, known map[string][2]int64) (*DiagramShape, map[string]float64, map[string]float64, *engine) {
 	rootPt := d.root()
 	root := &DiagramShape{Group: true, W: w, H: h}
-	e := &engine{layoutWork: work, repeating: map[nodePoint]bool{}, siblings: map[[2]string]siblingPlaces{}, d: d, presShp: map[*DiagramPoint]*DiagramShape{}, shpPres: map[*DiagramShape]*DiagramPoint{}, ptIndex: map[*DiagramPoint]int{}, tmpls: map[*DiagramAtom]*shapeTemplate{}, children: map[[2]string]bool{}, fontCaps: maps.Clone(caps), fontUsed: map[string]float64{}, lists: map[nodePoint]nodeLists{}, root: root, rootAtom: d.Layout, hierDone: map[*DiagramShape]bool{}, known: known}
+	e := &engine{layoutWork: work, maxNest: work.mem.Limits().MaxConvertDepth, repeating: map[nodePoint]bool{}, siblings: map[[2]string]siblingPlaces{}, d: d, presShp: map[*DiagramPoint]*DiagramShape{}, shpPres: map[*DiagramShape]*DiagramPoint{}, ptIndex: map[*DiagramPoint]int{}, tmpls: map[*DiagramAtom]*shapeTemplate{}, children: map[[2]string]bool{}, fontCaps: maps.Clone(caps), fontUsed: map[string]float64{}, lists: map[nodePoint]nodeLists{}, root: root, rootAtom: d.Layout, hierDone: map[*DiagramShape]bool{}, known: known}
 	defer func() {
 		// The next layout, or the caller's copy of this one, takes its place.
 		work.mem.Release(work.held)
@@ -587,9 +597,9 @@ func (w *walker) visit(a *DiagramAtom) {
 	if w.e.step() {
 		return
 	}
-	if limit := w.e.mem.Limits().MaxConvertDepth; w.depth >= atomsPerLevel*limit {
+	if w.depth >= atomsPerLevel*w.e.maxNest {
 		w.e.spent = true
-		_ = w.e.mem.Refuse(limits.TooDeep(limit)) // the conversion ends with it
+		_ = w.e.mem.Refuse(limits.TooDeep(w.e.maxNest)) // the conversion ends with it
 		return
 	}
 	w.depth++
@@ -859,8 +869,8 @@ func (e *engine) bind(p *DiagramPoint, s *DiagramShape) {
 }
 
 // copyShape returns a new shape from a layout shape: copies share the
-// shape's preset and line, as LibreOffice's copies share their custom
-// shape and line properties.
+// shape's preset and adjust values, as LibreOffice's copies share their
+// custom shape properties.
 func (e *engine) copyShape(a *DiagramAtom) *DiagramShape {
 	t, ok := e.tmpls[a]
 	if !ok {
@@ -1043,9 +1053,10 @@ func parseConstraint(c DiagramConstraint, out []DiagramConstraint) []DiagramCons
 	return out
 }
 
-// decide evaluates an if (21.4.2.11) for a presentation point, as
-// LibreOffice does: the dir and hierBranch variables, the count of the
-// point's children and the depth below it; any other function holds.
+// decide evaluates an if (21.4.2.11) for a presentation point: the dir and
+// hierBranch variables, the count of the point's children and the depth
+// below it, as LibreOffice does, and its position among its siblings; any
+// other function holds.
 func (e *engine) decide(a *DiagramAtom, p *DiagramPoint) bool {
 	if a.Else {
 		return true
@@ -1062,7 +1073,7 @@ func (e *engine) decide(a *DiagramAtom, p *DiagramPoint) bool {
 			hb := p.HierBranch
 			if hb == "" {
 				hb = "std"
-				if par := e.d.byID[e.navigate("presParOf", p.ModelID, false)]; par != nil && par.HierBranch != "" {
+				if par := e.d.byID[e.d.presParent[p.ModelID]]; par != nil && par.HierBranch != "" {
 					hb = par.HierBranch
 				}
 			}
@@ -1103,7 +1114,7 @@ func (e *engine) decide(a *DiagramAtom, p *DiagramPoint) bool {
 //     centred in the levels either way.
 func (e *engine) position(a *DiagramAtom, p *DiagramPoint) (int, int) {
 	id := p.PresAssocID
-	parent := e.navigate("parOf", id, false)
+	parent := e.d.parent[id]
 	if parent == "" {
 		return 0, 0
 	}
@@ -1132,8 +1143,8 @@ func (e *engine) places(parent, typ string) siblingPlaces {
 	out := siblingPlaces{at: map[string]int{}}
 	for _, c := range sibs {
 		t := "node"
-		if dp := e.d.byID[c.Dest]; dp != nil {
-			t = dp.Type
+		if c.dest != nil {
+			t = c.dest.Type
 		}
 		switch typ {
 		case "", "all":
@@ -1169,7 +1180,7 @@ func (e *engine) dir(p *DiagramPoint) string {
 		if p.DirSet {
 			return p.Dir
 		}
-		p = e.d.byID[e.navigate("presParOf", p.ModelID, false)]
+		p = e.d.byID[e.d.presParent[p.ModelID]]
 	}
 	return "norm"
 }
@@ -1206,6 +1217,11 @@ func compareInts(op string, a, b int) bool {
 	return false
 }
 
+// maxFunctionVal is the value past which [toInt32] reads no further digit.
+// Anti-overflow guard, not spec-mandated: a val that large compares alike
+// with every count, depth and position of a diagram.
+const maxFunctionVal = 1 << 30
+
 // toInt32 parses the leading integer of s, 0 for none, as
 // OUString::toInt32 does.
 func toInt32(s string) int {
@@ -1215,20 +1231,15 @@ func toInt32(s string) int {
 		neg = s[0] == '-'
 		s = s[1:]
 	}
-	n := 0
-	for i := 0; i < len(s) && s[i] >= '0' && s[i] <= '9' && n < 1<<30; i++ {
-		n = n*10 + int(s[i]-'0')
+	// The last digit read may pass a 32-bit int.
+	var n int64
+	for i := 0; i < len(s) && s[i] >= '0' && s[i] <= '9' && n < maxFunctionVal; i++ {
+		n = n*10 + int64(s[i]-'0')
 	}
 	if neg {
-		return -n
+		n = -n
 	}
-	return n
-}
-
-// navigate follows the first connection of a type from a point, source
-// to destination or back; "" for none.
-func (e *engine) navigate(typ, from string, forward bool) string {
-	return e.d.links[linkEnd{typ, from, forward}]
+	return intconv.Clamp(n)
 }
 
 // nodeCount counts the children of a presentation point's data point
@@ -1244,7 +1255,12 @@ func (e *engine) navigate(typ, from string, forward bool) string {
 func (e *engine) nodeCount(a *DiagramAtom, p *DiagramPoint) int {
 	id := p.PresAssocID
 	if len(a.Iter.Axis) == 2 && a.Iter.Axis[0] == "ch" && a.Iter.Axis[1] == "ch" {
-		id = e.navigate("parOf", id, true)
+		// To its first child, "" for none.
+		kids := e.d.kids[id]
+		id = ""
+		if len(kids) > 0 {
+			id = kids[0].Dest
+		}
 	}
 	if id == "" {
 		return 0
@@ -1255,8 +1271,8 @@ func (e *engine) nodeCount(a *DiagramAtom, p *DiagramPoint) int {
 			break
 		}
 		typ := "node"
-		if dp := e.d.byID[c.Dest]; dp != nil {
-			typ = dp.Type
+		if c.dest != nil {
+			typ = c.dest.Type
 		}
 		switch a.Iter.PtType {
 		case "node", "asst":
@@ -1276,17 +1292,42 @@ func (e *engine) nodeCount(a *DiagramAtom, p *DiagramPoint) int {
 // maxDepth returns the length of the longest parOf chain below a data
 // point. Points whose parents run in a circle count those met before it
 // closes.
+//
+// It walks the points in a loop, not by recursion: a chain is as long as the
+// data model has connections.
 func (e *engine) maxDepth(id string) int {
-	if n, ok := e.d.below[id]; ok {
+	below := e.d.below
+	if n, ok := below[id]; ok {
 		return n
 	}
-	e.d.below[id] = 0
-	n := 0
-	for _, c := range e.d.kids[id] {
-		n = max(n, e.maxDepth(c.Dest)+1)
+	type frame struct {
+		id      string
+		next, n int // the next connection to follow, the longest chain so far
 	}
-	e.d.below[id] = n
-	return n
+	below[id] = 0
+	stack := []frame{{id: id}}
+	for {
+		f := &stack[len(stack)-1]
+		if kids := e.d.kids[f.id]; f.next < len(kids) {
+			kid := kids[f.next].Dest
+			n, ok := below[kid]
+			if !ok {
+				// Met again, the kid counts 0 while its own chains are
+				// walked, then its length.
+				below[kid] = 0
+				stack = append(stack, frame{id: kid})
+				continue
+			}
+			f.n = max(f.n, n+1)
+			f.next++
+			continue
+		}
+		n := f.n
+		below[f.id] = n
+		if stack = stack[:len(stack)-1]; len(stack) == 0 {
+			return n
+		}
+	}
 }
 
 // sortByZOrder orders a shape's kids by their z-order offsets (21.4.2.23
@@ -1305,19 +1346,20 @@ func sortByZOrder(s *DiagramShape, root bool) {
 	// moves holds at i what the place of every kid from i on moves by.
 	moves := make([]int, len(k)+1)
 	for i := range k {
-		k[i].zorder = i
+		// 64 bits: an offset is as large as an int32 holds.
+		k[i].zorder = int64(i)
 		off := k[i].zoff
 		k[i].zoff = 0
 		switch {
 		case off > 0:
-			k[i].zorder += off
+			k[i].zorder += int64(off)
 			moves[i+1]--
 			moves[min(int64(i)+1+int64(off), int64(len(k)))]++
 		case off < 0:
 			// A negative offset moves the kid under the ones before it.
 			k[i].sink = !root && off+i < 0
 			off = max(off, -i)
-			k[i].zorder += off
+			k[i].zorder += int64(off)
 			moves[i+off]++
 			moves[i]--
 		}
@@ -1325,7 +1367,7 @@ func sortByZOrder(s *DiagramShape, root bool) {
 	by := 0
 	for i := range k {
 		by += moves[i]
-		k[i].zorder += by
+		k[i].zorder += int64(by)
 	}
 	sort.SliceStable(k, func(a, b int) bool { return k[a].zorder < k[b].zorder })
 	for _, c := range k {
@@ -1379,12 +1421,5 @@ func removeEmptyGroups(s *DiagramShape) {
 
 // dropEmptyGroups returns kids without its group shapes that hold none.
 func dropEmptyGroups(kids []*DiagramShape) []*DiagramShape {
-	out := kids[:0]
-	for _, k := range kids {
-		if k.Group && len(k.Kids) == 0 {
-			continue
-		}
-		out = append(out, k)
-	}
-	return out
+	return dropEmptyGroupsBut(kids, nil)
 }

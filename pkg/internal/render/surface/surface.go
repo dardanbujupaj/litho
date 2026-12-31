@@ -59,12 +59,13 @@ func (c *Canvas) At(x, y int) (r, g, b, a float32) {
 
 // BlendOver composites the unpremultiplied colour r, g, b at alpha a over
 // pixel (x, y) with the Normal blend mode. Pixels outside the canvas are
-// ignored.
+// ignored, and an alpha above 1 counts as 1.
 func (c *Canvas) BlendOver(x, y int, r, g, b, a float32) {
 	if x < 0 || y < 0 || x >= c.Width || y >= c.Height || a <= 0 {
 		return
 	}
-	over((*[4]float32)(c.Pix[4*(y*c.Width+x):]), r, g, b, a) // fits int: a pixel of Pix, checked above
+	a = min(a, 1)
+	Over((*[4]float32)(c.Pix[4*(y*c.Width+x):]), float32(r*a), float32(g*a), float32(b*a), a) // fits int: a pixel of Pix, checked above
 }
 
 // BlendRow composites the unpremultiplied colour r, g, b over a row of pixels
@@ -84,22 +85,21 @@ func (c *Canvas) BlendRow(x, y int, cov []float32, r, g, b, a float32) {
 	for i, v := range cov {
 		if v > 0 {
 			// Two tiny values can multiply to zero.
-			if v = float32(a * v); v <= 0 {
+			if v = min(float32(a*v), 1); v <= 0 {
 				continue
 			}
-			over((*[4]float32)(pix[4*i:]), r, g, b, v)
+			Over((*[4]float32)(pix[4*i:]), float32(r*v), float32(g*v), float32(b*v), v)
 		}
 	}
 }
 
-// over composites the unpremultiplied colour r, g, b at alpha a, above 0, over
-// the premultiplied pixel p. An alpha above 1 counts as 1.
-func over(p *[4]float32, r, g, b, a float32) {
-	a = min(a, 1)
-	keep := 1 - a
-	p[0] = float32(r*a) + float32(p[0]*keep)
-	p[1] = float32(g*a) + float32(p[1]*keep)
-	p[2] = float32(b*a) + float32(p[2]*keep)
+// Over composites the premultiplied colour r, g, b, a over the premultiplied
+// pixel p with the Normal blend mode. An alpha above 1 covers p as 1 does.
+func Over(p *[4]float32, r, g, b, a float32) {
+	keep := 1 - min(a, 1)
+	p[0] = r + float32(p[0]*keep)
+	p[1] = g + float32(p[1]*keep)
+	p[2] = b + float32(p[2]*keep)
 	p[3] = a + float32(p[3]*keep)
 }
 

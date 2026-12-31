@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"log/slog"
 	"math"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -19,19 +21,19 @@ import (
 // name belongs to the page's resources and not to a form's.
 //
 // Use [ExtractImagesRecursive] to answer "which images does this page show",
-// which includes the ones drawn through a form XObject.
-func ExtractImages(ctx context.Context, doc *document.Document, page *document.Page) []models.ImageMeta {
-	xobjObj, ok := page.Resources["XObject"]
+// which includes the ones drawn through a form XObject. It fails as that one
+// does.
+func ExtractImages(ctx context.Context, doc *document.Document, page *document.Page) (_ []models.ImageMeta, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+	xobjObj, ok := page.MergedResources(ctx, doc)["XObject"]
 	if !ok {
-		return nil
+		return nil, nil
 	}
 
 	xobjDict, err := document.ResolveDict(ctx, doc, xobjObj)
-	if err != nil {
-		return nil
-	}
-	if xobjDict == nil {
-		return nil
+	if err != nil || xobjDict == nil {
+		return nil, ctx.Err()
 	}
 
 	var images []models.ImageMeta
@@ -44,8 +46,8 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 	sort.Strings(names)
 
 	for _, nameStr := range names {
-		if ctx.Err() != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		name := ast.PdfName(nameStr)
 		obj := xobjDict[name]
@@ -88,7 +90,7 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 		})
 	}
 
-	return images
+	return images, ctx.Err()
 }
 
 // ExtractImagesRecursive returns the images a page shows, including those drawn
@@ -107,8 +109,9 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 // once. An image named twice in one resource dictionary stays two entries: the
 // listing is keyed by resource name, and both names are real placements.
 //
-// The listing leaves out, without an error, what does not resolve and what
-// lies deeper than models.Limits.MaxFormDepth. A cancelled ctx cuts it short.
+// The listing leaves out, without an error, what does not resolve. It fails,
+// rather than cut the listing short, when ctx is done, when a limit refuses what
+// it reads and when forms nest past [limits.MaxFormDepthCeiling].
 //
 // # Corpus evidence
 //
@@ -116,15 +119,37 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 //     appearance and nothing else, and poppler draws it.
 //   - All corpora: reporting only the page's own resources missed the images
 //     nested in form XObjects on 583 pages of the pdfjs and govdocs corpora.
-func ExtractImagesRecursive(ctx context.Context, doc *document.Document, page *document.Page) []models.ImageMeta {
+func ExtractImagesRecursive(ctx context.Context, doc *document.Document, page *document.Page) (_ []models.ImageMeta, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	var images []models.ImageMeta
-	walkPageImages(ctx, doc, page, func(name string, objNum int, stream ast.PdfStream, resources ast.PdfDict) bool {
+	deeper := walkPageImages(ctx, doc, page, func(name string, objNum int, stream ast.PdfStream, resources ast.PdfDict) bool {
 		if meta, ok := imageMeta(ctx, doc, name, objNum, stream, colorContext{resources: resources, page: page.Dict}); ok {
 			images = append(images, meta)
 		}
 		return true
 	})
-	return images
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if deeper {
+		return nil, errFormsTooDeep
+	}
+	return images, nil
+}
+
+// errFormsTooDeep is the error of a walk that left out resources nested deeper
+// than its stack is safe for.
+var errFormsTooDeep = fmt.Errorf("form XObjects nested deeper than %d", limits.MaxFormDepthCeiling)
+
+// imageWalk is what a walk of a page's images keeps from one resource
+// dictionary to the next.
+type imageWalk struct {
+	// seen marks the forms and other streams walked, by object number.
+	seen map[int]bool
+	// deeper is set once the walk leaves out resources nested too deep that can
+	// name an image.
+	deeper bool
 }
 
 // imageVisitor receives each image stream a walk reaches, under the resource
@@ -134,22 +159,24 @@ type imageVisitor func(name string, objNum int, stream ast.PdfStream, resources 
 
 // walkPageImages visits the image XObjects a page shows, in the order
 // [ExtractImagesRecursive] lists them: its resources, then its annotations'
-// normal appearances.
-func walkPageImages(ctx context.Context, doc *document.Document, page *document.Page, visit imageVisitor) {
-	seen := make(map[int]bool)
-	if walkImages(ctx, doc, page.Resources, seen, 0, visit) {
-		walkAnnotationImages(ctx, doc, page, seen, visit)
+// normal appearances. It reports whether it left out resources nested too deep.
+func walkPageImages(ctx context.Context, doc *document.Document, page *document.Page, visit imageVisitor) (deeper bool) {
+	walk := &imageWalk{seen: make(map[int]bool)}
+	if walkImages(ctx, doc, page.MergedResources(ctx, doc), walk, 0, visit) {
+		walkAnnotationImages(ctx, doc, page, walk, visit)
 	}
+	return walk.deeper
 }
 
 // findImage returns the image the page shows under name, the first entry of
 // that name [ExtractImagesRecursive] lists, and the resource dictionary that
-// names it.
-func findImage(ctx context.Context, doc *document.Document, page *document.Page, name string) (ast.PdfStream, ast.PdfDict, bool) {
+// names it. It returns [ErrImageNotFound] for a name it does not find, and
+// [errFormsTooDeep] when the image may lie deeper than the walk went.
+func findImage(ctx context.Context, doc *document.Document, page *document.Page, name string) (ast.PdfStream, ast.PdfDict, error) {
 	var found ast.PdfStream
 	var foundIn ast.PdfDict
 	ok := false
-	walkPageImages(ctx, doc, page, func(n string, _ int, stream ast.PdfStream, resources ast.PdfDict) bool {
+	deeper := walkPageImages(ctx, doc, page, func(n string, _ int, stream ast.PdfStream, resources ast.PdfDict) bool {
 		if n != name {
 			return true
 		}
@@ -159,7 +186,13 @@ func findImage(ctx context.Context, doc *document.Document, page *document.Page,
 		found, foundIn, ok = stream, resources, true
 		return false
 	})
-	return found, foundIn, ok
+	switch {
+	case ok:
+		return found, foundIn, nil
+	case deeper:
+		return ast.PdfStream{}, nil, errFormsTooDeep
+	}
+	return ast.PdfStream{}, nil, ErrImageNotFound
 }
 
 // walkAnnotationImages visits the images an annotation draws through its
@@ -169,7 +202,7 @@ func findImage(ctx context.Context, doc *document.Document, page *document.Page,
 // held, and /R the rollover, so neither is what the page shows at rest
 // (ISO 32000-1, 12.5.5, Table 168). An annotation the viewer does not draw is
 // skipped, which is what the Hidden and NoView flags of Table 165 mean.
-func walkAnnotationImages(ctx context.Context, doc *document.Document, page *document.Page, seen map[int]bool, visit imageVisitor) bool {
+func walkAnnotationImages(ctx context.Context, doc *document.Document, page *document.Page, walk *imageWalk, visit imageVisitor) bool {
 	annotsObj, ok := page.Dict["Annots"]
 	if !ok {
 		return true
@@ -198,16 +231,16 @@ func walkAnnotationImages(ctx context.Context, doc *document.Document, page *doc
 		// images each time, the rule a form invoked from several places in the
 		// page content already follows.
 		if ref.ObjectNum != 0 {
-			if seen[ref.ObjectNum] {
+			if walk.seen[ref.ObjectNum] {
 				continue
 			}
-			seen[ref.ObjectNum] = true
+			walk.seen[ref.ObjectNum] = true
 		}
 		resources, err := document.ResolveDict(ctx, doc, stream.Dict["Resources"])
 		if err != nil || resources == nil {
 			continue
 		}
-		if !walkImages(ctx, doc, resources, seen, 1, visit) {
+		if !walkImages(ctx, doc, resources, walk, 1, visit) {
 			return false
 		}
 	}
@@ -263,8 +296,8 @@ func normalAppearance(ctx context.Context, doc *document.Document, annotDict ast
 		ref, _ := nObj.(ast.PdfIndirectRef)
 		return v, ref, true
 	case ast.PdfDict:
-		state, ok := annotDict["AS"].(ast.PdfName)
-		if !ok {
+		state, err := document.ResolveName(ctx, doc, annotDict["AS"])
+		if err != nil || state == "" {
 			// Without /AS the state is ambiguous, unless there is only one.
 			if len(v) != 1 {
 				return ast.PdfStream{}, none, false
@@ -294,19 +327,24 @@ func normalAppearance(ctx context.Context, doc *document.Document, annotDict ast
 // descending into its form XObjects, tiling patterns and soft-mask groups.
 //
 // depth is how many forms the resources sit below the page: 0 for the page's
-// own, 1 for a form the page paints or an annotation's appearance. Resources
-// deeper than the document's form budget, models.Limits.MaxFormDepth, are
-// not walked, which bounds a merely deep chain; ISO 32000-1, 8.10 puts no
-// limit on nesting. The seen set breaks a cycle.
-func walkImages(ctx context.Context, doc *document.Document, resources ast.PdfDict, seen map[int]bool, depth int, visit imageVisitor) bool {
+// own, 1 for a form the page paints or an annotation's appearance. ISO 32000-1,
+// 8.10 puts no limit on nesting, and each form is walked once, so the walk costs
+// what the document holds however deep it nests. Only the stack bounds it:
+// resources deeper than [limits.MaxFormDepthCeiling] are not walked, and those
+// that can name an image set walk.deeper.
+func walkImages(ctx context.Context, doc *document.Document, resources ast.PdfDict, walk *imageWalk, depth int, visit imageVisitor) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	if depth > doc.Limits().MaxFormDepth {
+	if depth > limits.MaxFormDepthCeiling {
+		for _, key := range []ast.PdfName{"XObject", "Pattern", "ExtGState"} {
+			_, ok := resources[key]
+			walk.deeper = walk.deeper || ok
+		}
 		return true
 	}
 
-	if !walkNestedResourceImages(ctx, doc, resources, seen, depth, visit) {
+	if !walkNestedResourceImages(ctx, doc, resources, walk, depth, visit) {
 		return false
 	}
 
@@ -354,16 +392,16 @@ func walkImages(ctx context.Context, doc *document.Document, resources ast.PdfDi
 			// the same images each time, while an image named twice in the same
 			// resource dictionary is two placements and stays two entries.
 			if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
-				if seen[ref.ObjectNum] {
+				if walk.seen[ref.ObjectNum] {
 					continue
 				}
-				seen[ref.ObjectNum] = true
+				walk.seen[ref.ObjectNum] = true
 			}
 			nested, err := document.ResolveDict(ctx, doc, stream.Dict["Resources"])
 			if err != nil || nested == nil {
 				continue
 			}
-			if !walkImages(ctx, doc, nested, seen, depth+1, visit) {
+			if !walkImages(ctx, doc, nested, walk, depth+1, visit) {
 				return false
 			}
 		}
@@ -387,7 +425,7 @@ func walkImages(ctx context.Context, doc *document.Document, resources ast.PdfDi
 //     mask and nothing else, and poppler draws it.
 //   - pdfjs issue16395.pdf: paints its images through a pattern, and poppler
 //     draws them.
-func walkNestedResourceImages(ctx context.Context, doc *document.Document, resources ast.PdfDict, seen map[int]bool, depth int, visit imageVisitor) bool {
+func walkNestedResourceImages(ctx context.Context, doc *document.Document, resources ast.PdfDict, walk *imageWalk, depth int, visit imageVisitor) bool {
 	for _, key := range []ast.PdfName{"Pattern", "ExtGState"} {
 		entryObj, ok := resources[key]
 		if !ok {
@@ -409,7 +447,7 @@ func walkNestedResourceImages(ctx context.Context, doc *document.Document, resou
 			}
 			obj := entries[ast.PdfName(nameStr)]
 			if key == "Pattern" {
-				if !walkStreamResources(ctx, doc, obj, seen, depth, visit) {
+				if !walkStreamResources(ctx, doc, obj, walk, depth, visit) {
 					return false
 				}
 				continue
@@ -424,7 +462,7 @@ func walkNestedResourceImages(ctx context.Context, doc *document.Document, resou
 				// dictionary and means no mask at all.
 				continue
 			}
-			if !walkStreamResources(ctx, doc, smask["G"], seen, depth, visit) {
+			if !walkStreamResources(ctx, doc, smask["G"], walk, depth, visit) {
 				return false
 			}
 		}
@@ -434,15 +472,15 @@ func walkNestedResourceImages(ctx context.Context, doc *document.Document, resou
 
 // walkStreamResources walks the /Resources of the stream obj names, once per
 // stream object.
-func walkStreamResources(ctx context.Context, doc *document.Document, obj ast.PdfObject, seen map[int]bool, depth int, visit imageVisitor) bool {
+func walkStreamResources(ctx context.Context, doc *document.Document, obj ast.PdfObject, walk *imageWalk, depth int, visit imageVisitor) bool {
 	if obj == nil {
 		return true
 	}
 	if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
-		if seen[ref.ObjectNum] {
+		if walk.seen[ref.ObjectNum] {
 			return true
 		}
-		seen[ref.ObjectNum] = true
+		walk.seen[ref.ObjectNum] = true
 	}
 	stream, err := document.ResolveStream(ctx, doc, obj)
 	if err != nil || stream.Dict == nil {
@@ -452,7 +490,7 @@ func walkStreamResources(ctx context.Context, doc *document.Document, obj ast.Pd
 	if err != nil || nested == nil {
 		return true
 	}
-	return walkImages(ctx, doc, nested, seen, depth+1, visit)
+	return walkImages(ctx, doc, nested, walk, depth+1, visit)
 }
 
 // usesJPXDecode reports whether the image stream is JPEG 2000 encoded.

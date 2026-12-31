@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/effect"
@@ -18,7 +19,7 @@ import (
 )
 
 // The slide size of a document that gives none, Impress's 4:3 screen
-// show, 28 by 21 centimetres.
+// show, 28 by 21 centimeters.
 const (
 	defaultSlideWidth  = 793.7
 	defaultSlideHeight = 595.28
@@ -101,6 +102,9 @@ type builder struct {
 	// effectPixels counts the pixels of the effect bitmaps of the slide
 	// being drawn.
 	effectPixels effect.Page
+	// measuring is set while a body is laid out only to be measured
+	// ([builder.measureBody]).
+	measuring bool
 	// effectBitmaps holds the effect bitmaps of the slides drawn so far.
 	effectBitmaps effectBitmaps
 	// outlines reads the glyph outlines of warped text.
@@ -136,25 +140,27 @@ func (b *builder) warn(code warn.Code, effect warn.Effect, msg string) {
 // slide pages when office.Options.Handouts asks, the slides' names as the
 // outline unless OmitOutline, the date and time fields showing PrintDate.
 // PageWidth and PageHeight, when set, are the page size, the slide scaled
-// to fit it and centred; Landscape turns a portrait page. It returns ctx's
+// to fit it and centered; Landscape turns a portrait page. It returns ctx's
 // error when ctx ends first, typeset.ErrInvalidOptions for options out of
-// range, Handouts other than 0, 1, 2, 3, 4, 6 or 9 or beside notes pages,
-// or a nil fonts or doc, text.ErrNoFonts for an index without faces, and
-// limits.ErrTooManyPages past the page cap. The output depends on doc,
-// fonts' index and opts alone.
+// range, comments in the margin, Handouts other than 0, 1, 2, 3, 4, 6 or 9
+// or beside notes pages, or a nil fonts or doc, text.ErrNoFonts for an
+// index without faces, and limits.ErrTooManyPages past the page cap. The
+// output depends on doc, fonts' index and opts alone.
 //
 // # Pages
 //
 // Each slide prints its background, then its shapes in stacking order. A
 // page of another size than the slide shows the slide scaled down to fit,
-// never up, centred. The outline holds an entry per slide written, titled
-// with the slide's name, and the same entries again after them when notes
-// pages print after the slides, as Impress writes them. Notes pages
-// printed alone take the slides' place: the outline entry of a slide and a
+// never up, centered. The outline holds an entry per slide printed, titled
+// with the slide's Bookmark, else its name, the slides of a section under
+// an entry of the section's name, and the same entries again after them
+// when notes pages print after the slides, as Impress writes them. Notes
+// pages printed alone take the slides' place: the outline entry of a slide and a
 // link to it lead to its notes page. A notes page is the notes paper of
 // the options, or its own size without one, with the notes page drawn at
-// its top-left corner: a slide with notes in the
-// notes master's boxes with its shapes, any other in Impress's default
+// its top-left corner: a slide with notes, or any slide
+// under [Document.NotesMasterAlways], in the notes master's boxes with its
+// shapes when the document gives them, any other in Impress's default
 // notes layout. A shape that jumps to a slide links to that slide's page.
 // The structure tree holds a Sect
 // per slide page and notes page: the paragraphs of its text as P, its tables as Table, its
@@ -179,7 +185,7 @@ func (b *builder) warn(code warn.Code, effect warn.Effect, msg string) {
 // # Shapes
 //
 // A geometry shape is filled and stroked along the paths of its geometry,
-// turned, sheared and mirrored about its box's centre; its text turns and
+// turned, sheared and mirrored about its box's center; its text turns and
 // shears with it but is not mirrored, a vertical flip turning it half a
 // turn, as Impress draws it. Fills are solid, gradients, pictures
 // stretched or tiled, clipped to the shape, and patterns; lines carry
@@ -190,43 +196,51 @@ func (b *builder) warn(code warn.Code, effect warn.Effect, msg string) {
 // # Text
 //
 // Paragraphs are laid out in the shape's text rectangle less its insets,
-// at the top, middle or bottom of it; a block anchored at the centre or
-// the end is as wide as its widest line and sits there. A line is 1.2
-// times the largest font size tall, the baseline the size below its top,
-// as Impress spaces a PPTX text body; proportional spacing above 100% adds
-// its room above the glyphs, below 100% shrinks the line and puts the
-// baseline at four fifths of it; exact spacing keeps the descent and moves
-// the baseline; a floor grows a shorter line to it. A body with
+// at the top, middle or bottom of it; a block anchored at the center or
+// the end is as wide as its widest line and sits there. The text follows
+// Impress's rules when [Document.Fallback] is [text.FallbackLibreOffice]
+// and PowerPoint's otherwise. A line is 1.2 times the largest font size on
+// it tall. Under Impress's rules the baseline is that size below its top;
+// proportional spacing above 100% adds its room above the glyphs, below
+// 100% shrinks the line and puts the baseline at four fifths of it; exact
+// spacing keeps the descent and moves the baseline. PowerPoint's rules put
+// the baseline where PowerPoint does. A floor grows a shorter line to it.
+// A body with
 // FontLineSpacing takes its faces' ascent and descent instead, as Impress
 // spaces an OpenDocument text body. The spacing before the first
 // paragraph and after the last is dropped; the spacing between two
 // paragraphs is the sum of the two, or the larger with
 // MaxParagraphSpacing. A bullet sits at the first line's indent, the text
 // at the left margin, or after the bullet when the indent leaves it no
-// room; a symbol bullet is centred on the line's text height, and a symbol
-// font's bullet draws in OpenSymbol as LibreOffice recodes it. Numbers
-// count per level across the body. A text body that shrinks to fit tries
-// Impress's scale levels in turn, font sizes rounded to whole points,
+// room; a character or picture bullet is centered on the line's text height
+// under Impress's rules and stands on the baseline under PowerPoint's, and
+// a symbol font's bullet draws in OpenSymbol as LibreOffice recodes it.
+// Numbers count per level across the body. A text body that shrinks to fit
+// takes the scale its file saved when it has [TextBody.SavedFit], else
+// tries Impress's scale levels in turn, font sizes rounded to whole points,
 // until the text fits, the bodies of a shrink group taking the smallest
 // scale any needs; a growing one stretches its box from its anchor; a
 // stretched one scales its unwrapped text to fill its rectangle.
 // Unwrapped lines wider than the text rectangle widen it, overflowing on
 // the side the first paragraph's alignment leaves free; a clipped body
 // leaves out the lines past its rectangle. Superscripts and subscripts are
-// 58% of the size, moved by their face's share of the size they give up
-// in OpenDocument text, by 30% up and 25% down in PresentationML text, or
+// 58% of the size under Impress's rules and two thirds under PowerPoint's,
+// moved by their face's share of the size they give up in OpenDocument
+// text, by 30% up and 25% down in PresentationML text, or
 // by the run's explicit rise. Date and time fields show the print date
 // through their number format. A run that jumps to a slide links to that
 // slide's page.
 //
 // # Not supported
 //
-// Vertical text is laid out horizontally and turned a quarter turn;
-// upright East Asian text turns with it. A paragraph's lines all take the
-// height of its largest font. Blurred text shadows, text glows, inner
-// shadows, reflections and 3D effects are not drawn, as Impress prints
-// none of them. A text rotated inside its shape and text highlighting are
-// not drawn either.
+// Vertical text is laid out horizontally and turned a quarter turn; in a
+// body whose [TextBody.Vertical] is css.VerticalRL or css.VerticalLR the
+// East Asian characters stand upright in the turned lines, and lines that
+// run from left to right are laid out from right to left unless stacked.
+// The lines of a stacked paragraph all take the measure of its largest
+// font. Under [EffectsImpress], blurred text shadows, inner shadows,
+// reflections, blurs, fill overlays and the effects and paints of a run are
+// not drawn, as Impress prints none of them.
 func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.Options) (*typeset.Document, error) {
 	if err := opts.Validate(); err != nil {
 		return nil, err
@@ -562,7 +576,7 @@ func (b *builder) pageSize(w, h float64) (float64, float64) {
 }
 
 // fitMatrix returns the transform that places a sheet of size w by h on a
-// page of size pw by ph: scaled down to fit, never up, and centred.
+// page of size pw by ph: scaled down to fit, never up, and centered.
 func fitMatrix(w, h, pw, ph float64) typeset.Matrix {
 	s := min(pw/w, ph/h, 1)
 	return typeset.Matrix{A: s, D: s, E: (pw - float64(w*s)) / 2, F: (ph - float64(h*s)) / 2}
@@ -582,7 +596,7 @@ func (b *builder) slidePage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 	} else {
 		pg.Content = []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: content}}
 		for _, l := range links {
-			l.Rect = transformRect(m, l.Rect)
+			l.Rect = m.Bounds(l.Rect)
 			pg.Links = append(pg.Links, l)
 		}
 	}
@@ -617,6 +631,9 @@ func (b *builder) fields(pg *typeset.Page, s *Slide, m typeset.Matrix, sect *typ
 		return true
 	}
 	for _, sf := range s.Fields {
+		if b.ctx.Err() != nil {
+			break
+		}
 		if sf.Page != nil {
 			page := sf.Page(b.ctx, sf.Box)
 			if !charge(page) {
@@ -635,7 +652,7 @@ func (b *builder) fields(pg *typeset.Page, s *Slide, m typeset.Matrix, sect *typ
 		if !charge(on, off) {
 			return out
 		}
-		r := transformRect(m, wr)
+		r := m.Bounds(wr)
 		if !numeric.PositiveFinite(r.Width) || !numeric.PositiveFinite(r.Height) || !numeric.Finite(r.X) || !numeric.Finite(r.Y) {
 			continue
 		}
@@ -677,10 +694,21 @@ func (b *builder) commentMarks(s *Slide, m typeset.Matrix, sect *typeset.StructE
 	sw, sh := b.slideSize()
 	for _, c := range s.Comments {
 		box := c.At
+		// A place that is no number is the slide's edge.
+		if math.IsNaN(box.X) {
+			box.X = 0
+		}
+		if math.IsNaN(box.Y) {
+			box.Y = 0
+		}
 		box.X = max(0, min(box.X, sw-box.Width))
 		box.Y = max(0, min(box.Y, sh-box.Height))
-		at := transformRect(m, box)
-		if c.Comment == nil || !numeric.PositiveFinite(at.Width) || !numeric.PositiveFinite(at.Height) || !numeric.Finite(at.X) || !numeric.Finite(at.Y) {
+		at := m.Bounds(box)
+		if c.Comment == nil {
+			continue
+		}
+		if !numeric.PositiveFinite(at.Width) || !numeric.PositiveFinite(at.Height) || !numeric.Finite(at.X) || !numeric.Finite(at.Y) {
+			b.warn(warn.ContentUnsupported, warn.Omitted, "a comment whose marker has no size on its slide is left out")
 			continue
 		}
 		annot := &typeset.StructElem{Role: "Annot"}
@@ -701,7 +729,7 @@ func (b *builder) slideContent(s *Slide, n int, w, h float64) ([]typeset.Fragmen
 	sect := &typeset.StructElem{Role: "Sect"}
 	var out []typeset.Fragment
 	area := typeset.Rect{Width: w, Height: h}
-	out = append(out, b.fill(&s.Background, area, rectOps(area), shape.FillNorm)...)
+	out = append(out, b.fill(&s.Background, area, typeset.RectOps(area), shape.FillNorm)...)
 	for _, sp := range s.Shapes {
 		if err := b.ctx.Err(); err != nil {
 			break

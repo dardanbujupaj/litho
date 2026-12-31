@@ -65,6 +65,7 @@ func (d *document) loadEmbeddedFonts(fontPart string, root *ooxml.Element) {
 	if fonts := set.Apply(d.fonts); fonts != d.fonts {
 		d.fonts = fonts
 		clear(d.lineFactors)
+		clear(d.familyLists)
 	}
 }
 

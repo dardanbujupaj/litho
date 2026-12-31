@@ -18,7 +18,7 @@ var ErrSyntax = errors.New("malformed number format code")
 
 // maxCodeBytes caps a format code. Anti-DoS guard, not spec-mandated:
 // ECMA-376 Part 1, 18.8.31 gives no limit, Excel stops at 255 characters,
-// and the longest built-in code is under 60.
+// and the longest built-in code of any locale is under 100 bytes.
 const maxCodeBytes = 1024
 
 // maxSections is the most sections a code holds: positive, negative,
@@ -141,6 +141,13 @@ type section struct {
 	// buddhist counts the years of the Thai Buddhist calendar under excel
 	// ([excelBuddhist]).
 	buddhist bool
+	// What the tokens decide of every value ([Format.prepare]): how many
+	// "_x" blanks and percent signs they hold, and the layout of a section
+	// of digit placeholders, of a fraction and of a date.
+	blankCount, percents int
+	num                  mantissa
+	frac                 fractionLayout
+	when                 dateLayout
 }
 
 // decimal returns the decimal separator the section writes.

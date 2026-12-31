@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/graphics/postscript"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
@@ -19,7 +21,7 @@ import (
 // # Corpus evidence
 //
 //   - All corpora: the largest tint transform sample table is 255 entries,
-//     far below the maxSampleCount bound.
+//     far below maxDecodedSamples.
 //   - All corpora: 336 files hold 10,516 function objects. The widest /Range
 //     declares 4 outputs, and the widest /C0 holds 5 values (govdocs
 //     thread_400_400932.pdf).
@@ -30,13 +32,20 @@ import (
 //     PDF/A DeviceN limits. The 33-input one is the only function past
 //     maxInputs.
 const (
-	// maxSampleCount bounds the points of a type 0 function's sample grid, the
-	// product of its /Size entries, which come from the file. Each point holds
-	// one value per output, so with [maxOutputs] outputs the decoded table
-	// reaches 256 MiB. A Separation tint transform samples one input, so its
-	// table is small; 1<<20 leaves room for a multi-input function. Anti-DoS,
-	// not spec-mandated.
-	maxSampleCount = 1 << 20
+	// maxDecodedSamples bounds the samples one [New] call decodes to float64,
+	// 32 MiB of them, which take up to 64 times the bytes the file packs them
+	// in. An evaluation reads a table past what is left of it from the packed
+	// bytes, at about twice the cost and to the same values. Anti-DoS, not
+	// spec-mandated.
+	maxDecodedSamples = 1 << 22
+
+	// maxCorners bounds the grid points one evaluation of a type 0 function
+	// reads, two to the power of the inputs it holds more than one point for.
+	// Anti-DoS, not spec-mandated: ISO 32000-1, 7.10.2 puts no bound on the
+	// inputs, and a grid of two points each doubles the work with every one. A
+	// function past it is refused with [ErrTooLarge], and a raised stream budget
+	// raises it in proportion.
+	maxCorners = 1 << 20
 
 	// maxOutputs bounds /Range, and /C0 and /C1 of a type 2 function.
 	// Anti-DoS, not spec-mandated: ISO 32000-1, 7.10 puts no bound on a
@@ -56,26 +65,21 @@ const (
 	// maxStitchDepth bounds how deep type 3 functions nest inside one
 	// another. A stitching function names its subfunctions by reference, so
 	// a file can chain them without end, and each level is a Go call frame.
-	// Anti-DoS, not spec-mandated: ISO 32000-1, 7.10.4 puts no bound on
-	// nesting. A gradient stitches plain type 2 or type 0 segments, one level
-	// deep; 8 leaves room for a producer that stitches stitched ramps.
-	maxStitchDepth = 8
-
-	// maxStitchFunctions bounds the functions compiled for one function
-	// object, across every nesting level. /Functions can name the same object
-	// in every slot at every level, so the tree a file describes grows as the
-	// fan-out raised to the depth while its bytes stay small: a depth bound
-	// alone does not stop that. Anti-DoS, not spec-mandated: ISO 32000-1,
-	// 7.10.4 puts no bound on k. A multi-stop gradient stitches one segment
-	// per pair of stops, a few dozen at most; 1024 leaves room for a ramp
-	// written one segment per sample of an 8-bit table, four times over.
-	maxStitchFunctions = 1024
+	// Anti-DoS guard, not spec-mandated, on that stack alone: ISO 32000-1, 7.10.4
+	// puts no bound on nesting, each function compiles once and an evaluation
+	// takes one path through them.
+	maxStitchDepth = 256
 )
 
 // stackInputs is how many inputs [Function.Eval] copies on the stack, the
 // widest /Domain in the corpora outside test fixtures. Every call zeroes that
 // room, so sizing it for [maxInputs] would slow the common one.
 const stackInputs = 8
+
+// maxGridPoints bounds the points of a type 0 function's grid: those of one
+// output of one bit a sample stream of [limits.MaxStreamBytesCeiling] holds, so a
+// grid past it names samples its stream lacks.
+const maxGridPoints = 8 * limits.MaxStreamBytesCeiling
 
 // samplesPerContextCheck is how many samples of a type 0 table are decoded
 // between two checks of the context.
@@ -96,6 +100,10 @@ type Function struct {
 	encode  []float64
 	decode  []float64
 	samples []float64 // normalised to [0,1], outputs vary fastest
+	// packed holds the samples as the stream packs them, bps bits each, when
+	// samples is nil ([maxDecodedSamples]).
+	packed []byte
+	bps    int
 
 	// Type 2.
 	c0, c1 []float64
@@ -107,17 +115,24 @@ type Function struct {
 	// Type 3. encode is shared with type 0: here it holds one pair per part.
 	bounds []float64
 	parts  []*Function
+	// nested is how many levels of type 3 functions f nests, itself included.
+	nested int
 }
 
 // compileState tracks one [New] call across the subfunctions a type 3
 // function nests: the objects on the current descent, which detect a function
-// that names itself, and how many functions have been compiled, which
-// [maxStitchFunctions] bounds. A subfunction shared by two slots is legal and
-// compiled once per slot, so only the current descent is tracked, not every
-// object seen.
+// that names itself, and the functions compiled, by object number. /Functions
+// can name the same object in every slot at every level, so the tree a file
+// describes grows as the fan-out raised to the depth while its bytes stay
+// small: each object is compiled once, whatever the slots that name it.
 type compileState struct {
 	onPath   map[int]bool
-	compiled int
+	compiled map[int]*Function
+	// decoded counts the samples decoded to float64, against
+	// [maxDecodedSamples], and read the bytes of the sample streams, against
+	// the stream budget.
+	decoded int
+	read    int64
 }
 
 // New compiles the PDF function object obj.
@@ -126,10 +141,18 @@ type compileState struct {
 // stream. Types 0, 2, 3 and 4 are evaluated; any other /FunctionType returns
 // [ErrUnsupportedType], and a malformed function object [ErrMalformed]. A type
 // 3 function compiles its subfunctions too, at most [maxStitchDepth] levels
-// deep and [maxStitchFunctions] in all: past either bound it returns
-// [ErrStitchTooLarge], and one that names itself returns [ErrStitchCycle].
+// deep: past them it returns [ErrStitchTooLarge], and one that names itself
+// returns [ErrStitchCycle].
+//
+// A function whose samples pass the stream budget together, or that reads more
+// than [maxCorners] of them at a time, returns [ErrTooLarge] and ends a reading
+// that must lose nothing ([limits.Refused]).
 func New(ctx context.Context, doc *document.Document, obj ast.PdfObject) (*Function, error) {
-	return newAt(ctx, doc, obj, &compileState{onPath: make(map[int]bool)}, 0)
+	f, err := newAt(ctx, doc, obj, &compileState{}, 0)
+	if errors.Is(err, ErrTooLarge) {
+		limits.Refused(ctx, err)
+	}
+	return f, err
 }
 
 // newAt compiles obj at nesting level depth of the [New] call st tracks.
@@ -137,18 +160,33 @@ func newAt(ctx context.Context, doc *document.Document, obj ast.PdfObject, st *c
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("compiling function: %w", err)
 	}
-	st.compiled++
-	if st.compiled > maxStitchFunctions {
-		return nil, fmt.Errorf("%w: more than %d functions", ErrStitchTooLarge, maxStitchFunctions)
+	ref, isRef := obj.(ast.PdfIndirectRef)
+	if !isRef {
+		return compile(ctx, doc, obj, st, depth)
 	}
-	if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
-		if st.onPath[ref.ObjectNum] {
-			return nil, fmt.Errorf("%w: object %d", ErrStitchCycle, ref.ObjectNum)
+	if f, ok := st.compiled[ref.ObjectNum]; ok {
+		if depth+f.nested > maxStitchDepth {
+			return nil, fmt.Errorf("%w: nested deeper than %d", ErrStitchTooLarge, maxStitchDepth)
 		}
-		st.onPath[ref.ObjectNum] = true
-		defer delete(st.onPath, ref.ObjectNum)
+		return f, nil
 	}
+	if st.onPath[ref.ObjectNum] {
+		return nil, fmt.Errorf("%w: object %d", ErrStitchCycle, ref.ObjectNum)
+	}
+	if st.onPath == nil {
+		st.onPath, st.compiled = make(map[int]bool), make(map[int]*Function)
+	}
+	st.onPath[ref.ObjectNum] = true
+	defer delete(st.onPath, ref.ObjectNum)
+	f, err := compile(ctx, doc, obj, st, depth)
+	if err == nil {
+		st.compiled[ref.ObjectNum] = f
+	}
+	return f, err
+}
 
+// compile compiles obj for [newAt], which has not met it before.
+func compile(ctx context.Context, doc *document.Document, obj ast.PdfObject, st *compileState, depth int) (*Function, error) {
 	resolved, err := document.ResolveObject(ctx, doc, obj)
 	if err != nil {
 		return nil, fmt.Errorf("resolving function object: %w", err)
@@ -205,7 +243,7 @@ func newAt(ctx context.Context, doc *document.Document, obj ast.PdfObject, st *c
 
 	switch f.kind {
 	case 0:
-		return f, f.initSampled(ctx, doc, dict, stream, isStream)
+		return f, f.initSampled(ctx, doc, dict, stream, isStream, st)
 	case 2:
 		return f, f.initExponential(ctx, doc, dict)
 	case 3:
@@ -228,6 +266,42 @@ func (f *Function) Outputs() int { return f.outputs }
 // rather than by a generic arity error from two layers down.
 func (f *Function) Inputs() int { return len(f.domain) / 2 }
 
+// GridPoints returns how many grid points [Function.Eval] reads at inputs, one
+// value per input: two to the power of those a type 0 function interpolates, and
+// 1 for any other type.
+func (f *Function) GridPoints(inputs []float64) int64 {
+	if f.kind != 0 || len(inputs) != len(f.size) {
+		return 1
+	}
+	in := append(make([]float64, 0, stackInputs), inputs...)
+	return 1 << len(f.cellAt(in, make([]int64, 0, stackInputs)).t)
+}
+
+// Size returns about how many bytes f holds, the same on every platform: its
+// numbers, its samples above all, its program and its subfunctions, each
+// counted once however many slots share it.
+func (f *Function) Size() int64 {
+	return f.sizeBeside(make(map[*Function]bool))
+}
+
+// sizeBeside is [Function.Size] without the functions of seen, which it adds f
+// to.
+func (f *Function) sizeBeside(seen map[*Function]bool) int64 {
+	if seen[f] {
+		return 0
+	}
+	seen[f] = true
+	numbers := len(f.domain) + len(f.rng) + len(f.size) + len(f.encode) + len(f.decode) + len(f.samples) + len(f.c0) + len(f.c1) + len(f.bounds)
+	n := int64(numbers)*8 + int64(len(f.packed))
+	if f.program != nil {
+		n += f.program.Size()
+	}
+	for _, part := range f.parts {
+		n += part.sizeBeside(seen)
+	}
+	return n
+}
+
 // initSampled reads the sample table of a type 0 function.
 //
 // Per ISO 32000-1, 7.10.2 the samples are packed most significant bit first
@@ -246,7 +320,7 @@ func (f *Function) Inputs() int { return len(f.domain) / 2 }
 //     fastest makes each single-colorant corner return its own ink (/Cyan
 //     gives 0,173,239 and /Magenta 236,0,140) while the transpose returns
 //     colours no colorant explains.
-func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict ast.PdfDict, stream ast.PdfStream, isStream bool) error {
+func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict ast.PdfDict, stream ast.PdfStream, isStream bool, st *compileState) error {
 	if !isStream {
 		return fmt.Errorf("%w: a type 0 function shall be a stream", ErrMalformed)
 	}
@@ -257,17 +331,23 @@ func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict
 	if len(sizes) != len(f.domain)/2 {
 		return fmt.Errorf("%w: /Size holds one entry per input", ErrMalformed)
 	}
-	total := 1
+	total, corners := int64(1), int64(1)
 	for _, s := range sizes {
-		n := numeric.ClampInt(s, 0, maxSampleCount+1)
+		n := numeric.ClampInt(s, 0, min(maxGridPoints, math.MaxInt))
 		if n < 1 {
 			return fmt.Errorf("%w: /Size entry %v is not positive", ErrMalformed, s)
 		}
 		f.size = append(f.size, n)
-		if total > maxSampleCount/n {
-			return fmt.Errorf("%w: /Size describes more than %d samples", ErrMalformed, maxSampleCount)
+		if total > maxGridPoints/int64(n) {
+			return fmt.Errorf("%w: /Size describes more than %d samples", ErrMalformed, int64(maxGridPoints))
 		}
-		total *= n
+		total *= int64(n)
+		if n > 1 {
+			corners *= 2
+		}
+	}
+	if limit := limits.ScaleStreamCap(doc.Limits(), maxCorners); corners > limit {
+		return fmt.Errorf("%w: each evaluation reads %d samples, more than %d", ErrTooLarge, corners, limit)
 	}
 	if f.outputs == 0 {
 		return fmt.Errorf("%w: a type 0 function requires /Range", ErrMalformed)
@@ -303,14 +383,23 @@ func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict
 	if err != nil {
 		return fmt.Errorf("decoding function samples: %w", err)
 	}
-	want := total * f.outputs                         // fits int: total <= maxSampleCount (2^20), outputs <= maxOutputs (32), checked
-	if need := (want*bps + 7) / 8; len(data) < need { // fits int: want <= 2^25 (2^20 samples x 32 outputs), bps <= 32
+	need := (total*int64(f.outputs)*int64(bps) + 7) / 8 // fits int64: at most maxGridPoints points of 32 outputs of 32 bits
+	if int64(len(data)) < need {
 		return fmt.Errorf("%w: sample stream holds %d bytes, want %d", ErrMalformed, len(data), need)
 	}
+	if st.read += need; st.read > doc.Limits().MaxStreamBytes {
+		return fmt.Errorf("%w: samples of %d bytes", ErrTooLarge, st.read)
+	}
+	if total*int64(f.outputs) > int64(maxDecodedSamples-st.decoded) {
+		f.packed, f.bps = data, bps
+		return nil
+	}
+	want := int(total) * f.outputs // fits int: at most maxDecodedSamples (2^22), checked above
+	st.decoded += want
 
 	// 1<<bps-1 is exact for every permitted depth: 32 is the widest and fits a
 	// float64 mantissa without loss.
-	maxVal := float64(uint64(1)<<uint(bps) - 1)
+	maxVal := sampleMax(bps)
 	f.samples = make([]float64, want)
 	for i := range want {
 		if i%samplesPerContextCheck == 0 {
@@ -318,7 +407,7 @@ func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict
 				return fmt.Errorf("decoding function samples: %w", err)
 			}
 		}
-		f.samples[i] = float64(bitsAt(data, i, bps)) / maxVal
+		f.samples[i] = float64(bitsAt(data, int64(i), bps)) / maxVal
 	}
 	return nil
 }
@@ -382,6 +471,7 @@ func (f *Function) initStitching(ctx context.Context, doc *document.Document, di
 	if len(f.domain) != 2 {
 		return fmt.Errorf("%w: a type 3 function takes one input, /Domain declares %d", ErrMalformed, len(f.domain)/2)
 	}
+	f.nested = 1
 	if depth >= maxStitchDepth {
 		return fmt.Errorf("%w: nested deeper than %d", ErrStitchTooLarge, maxStitchDepth)
 	}
@@ -392,9 +482,6 @@ func (f *Function) initStitching(ctx context.Context, doc *document.Document, di
 	k := len(parts)
 	if k == 0 {
 		return fmt.Errorf("%w: /Functions is empty", ErrMalformed)
-	}
-	if k > maxStitchFunctions {
-		return fmt.Errorf("%w: /Functions holds %d entries, more than %d", ErrStitchTooLarge, k, maxStitchFunctions)
 	}
 
 	// /Bounds is required even for k = 1, where it is the empty array.
@@ -434,6 +521,7 @@ func (f *Function) initStitching(ctx context.Context, doc *document.Document, di
 				ErrMalformed, i, sub.Outputs(), outputs)
 		}
 		f.parts = append(f.parts, sub)
+		f.nested = max(f.nested, 1+sub.nested)
 	}
 	if f.outputs == 0 {
 		f.outputs = outputs
@@ -510,45 +598,22 @@ func (f *Function) Eval(inputs []float64) ([]float64, error) {
 // common case is the two-corner line. It overwrites inputs, which is
 // [Function.Eval]'s own copy.
 func (f *Function) evalSampled(inputs []float64) []float64 {
-	// free marks the inputs with more than one grid point. A corner on the far
-	// side of any other input weighs nothing, so only the corners of free are
-	// visited: at most maxSampleCount, however many inputs /Domain declares.
-	var free uint
-	// base is the table index of the grid point below the inputs.
-	base, stride := 0, 1
-	for i, x := range inputs {
-		e := interpolate(x, f.domain[2*i], f.domain[2*i+1], f.encode[2*i], f.encode[2*i+1])
-		e = clamp(e, 0, float64(f.size[i]-1))
-		// e is NaN when the /Encode range overflows a float64.
-		lo := numeric.ClampInt(math.Floor(e), 0, max(f.size[i]-2, 0))
-		inputs[i] = e - float64(lo) // how far past that grid point it sits
-		if f.size[i] > 1 {
-			free |= 1 << uint(i) // at most maxInputs (32) bits
-		}
-		base += lo * stride
-		stride *= f.size[i]
-	}
-
+	c := f.cellAt(inputs, make([]int64, 0, stackInputs))
 	out := make([]float64, f.outputs)
-	for corner := uint(0); ; corner = (corner - free) & free {
-		weight := 1.0
-		idx, stride := base, 1
-		for i, t := range inputs {
-			if corner&(1<<uint(i)) != 0 {
-				weight *= t
-				idx += stride
-			} else {
-				weight *= 1 - t
+	if len(c.t) > smallCell {
+		f.sumLargeCell(out, c)
+	} else {
+		for corner := range uint(1) << len(c.t) {
+			weight, idx := c.weight, c.base
+			for i, t := range c.t {
+				if corner&(1<<i) != 0 {
+					weight *= t
+					idx += c.strides[i]
+				} else {
+					weight *= 1 - t
+				}
 			}
-			stride *= f.size[i]
-		}
-		if weight != 0 {
-			for j := range f.outputs {
-				out[j] += float64(weight * f.samples[idx*f.outputs+j])
-			}
-		}
-		if corner == free {
-			break
+			f.addSample(out, idx, weight)
 		}
 	}
 
@@ -560,6 +625,104 @@ func (f *Function) evalSampled(inputs []float64) []float64 {
 	return out
 }
 
+// cell is where in the grid of a type 0 function its inputs fall: the grid
+// points that surround them, but for the ones that weigh nothing.
+type cell struct {
+	// base is the index of the grid point below the inputs, or at an input
+	// that falls on a grid point.
+	base int64
+	// t holds how far past its grid point each input is that falls between
+	// two, above 0 and under 1, and strides how far apart in the table those
+	// two are.
+	t       []float64
+	strides []int64
+	// weight is 1, or NaN for an input that is.
+	weight float64
+}
+
+// cellAt returns the cell inputs fall in. It overwrites inputs, which c.t
+// shares, and appends to strides.
+func (f *Function) cellAt(inputs []float64, strides []int64) cell {
+	c := cell{t: inputs[:0], strides: strides, weight: 1}
+	stride := int64(1)
+	for i, x := range inputs {
+		e := interpolate(x, f.domain[2*i], f.domain[2*i+1], f.encode[2*i], f.encode[2*i+1])
+		e = clamp(e, 0, float64(f.size[i]-1))
+		// e is NaN when the /Encode range overflows a float64.
+		lo := numeric.ClampInt(math.Floor(e), 0, f.size[i]-1)
+		c.base += int64(lo) * stride
+		switch t := e - float64(lo); {
+		case t > 0:
+			c.t = append(c.t, t)
+			c.strides = append(c.strides, stride)
+		case t != 0:
+			c.weight = t
+		}
+		stride *= int64(f.size[i])
+	}
+	return c
+}
+
+// addSample adds to out, one value per output, the samples of the grid point at
+// idx times weight.
+func (f *Function) addSample(out []float64, idx int64, weight float64) {
+	if f.samples == nil {
+		for j := range out {
+			out[j] += float64(weight * (float64(bitsAt(f.packed, idx*int64(f.outputs)+int64(j), f.bps)) / sampleMax(f.bps)))
+		}
+		return
+	}
+	for j, v := range f.samples[int(idx)*f.outputs:][:len(out)] { // fits int: a decoded table holds at most maxDecodedSamples
+		out[j] += float64(weight * v)
+	}
+}
+
+// smallCell is how many inputs between grid points [Function.evalSampled] weighs
+// each corner of on its own, and tabledInputs how many of a larger cell
+// [Function.sumLargeCell] tables the corners of.
+const (
+	smallCell    = 3
+	tabledInputs = 6
+)
+
+// sumLargeCell adds the weighted samples of every corner of c to out, in the
+// order and to the values the loop of [Function.evalSampled] gives: the weights
+// and offsets of the first [tabledInputs] inputs are worked out once, for the
+// corners of the others to share.
+func (f *Function) sumLargeCell(out []float64, c cell) {
+	var weights [1 << tabledInputs]float64
+	var offsets [1 << tabledInputs]int64
+	low := min(len(c.t), tabledInputs)
+	weights[0], offsets[0] = c.weight, c.base
+	for i, t := range c.t[:low] {
+		n := 1 << i
+		for k := range n {
+			weights[n+k], offsets[n+k] = weights[k]*t, offsets[k]+c.strides[i]
+			weights[k] *= 1 - t
+		}
+	}
+	high, strides := c.t[low:], c.strides[low:]
+	for corner := range uint64(1) << len(high) {
+		offset := int64(0)
+		for i := range high {
+			if corner&(1<<i) != 0 {
+				offset += strides[i]
+			}
+		}
+		for k := range 1 << low {
+			weight := weights[k]
+			for i, t := range high {
+				if corner&(1<<i) != 0 {
+					weight *= t
+				} else {
+					weight *= 1 - t
+				}
+			}
+			f.addSample(out, offsets[k]+offset, weight)
+		}
+	}
+}
+
 // evalStitching picks the subfunction whose subdomain holds x, maps x through
 // that subfunction's /Encode pair and evaluates it.
 //
@@ -568,10 +731,8 @@ func (f *Function) evalSampled(inputs []float64) []float64 {
 // bound belongs to the subdomain it opens, and x = Domain1 to the last one. An
 // empty subdomain left by equal bounds is never selected, as in pdf.js.
 func (f *Function) evalStitching(x float64) ([]float64, error) {
-	i := 0
-	for i < len(f.bounds) && x >= f.bounds[i] {
-		i++
-	}
+	// The first bound above x, 0 for a NaN.
+	i := sort.Search(len(f.bounds), func(i int) bool { return !(x >= f.bounds[i]) })
 	lo, hi := f.domain[0], f.domain[1]
 	if i > 0 {
 		lo = f.bounds[i-1]
@@ -607,20 +768,24 @@ func (f *Function) evalExponential(x float64) []float64 {
 	return out
 }
 
+// sampleMax returns the highest value of a sample of bps bits, at most 32.
+func sampleMax(bps int) float64 { return float64(uint64(1)<<uint(bps) - 1) }
+
 // bitsAt reads the i-th sample of width bps, packed most significant bit first
 // with no padding, per ISO 32000-1, 7.10.2.
-func bitsAt(data []byte, i, bps int) uint64 {
-	start := i * bps // fits int: i < want <= 2^25, bps <= 32 (only caller initSampled)
-	end := start + bps
+func bitsAt(data []byte, i int64, bps int) uint64 {
+	start := i * int64(bps) // fits int64: the samples of a stream take at most eight times its bytes
+	end := start + int64(bps)
 	// At most 32 bits starting anywhere in a byte span five bytes.
 	var v uint64
 	for k := start / 8; k < (end+7)/8; k++ {
 		v <<= 8
-		if k < len(data) {
+		if k < int64(len(data)) {
 			v |= uint64(data[k])
 		}
 	}
-	return v >> uint(-end&7) & (1<<uint(bps) - 1)
+	return v >> uint(-end&7) & // fits int: 0 to 7
+		(1<<uint(bps) - 1)
 }
 
 // interpolate maps x from [xmin, xmax] onto [ymin, ymax]. A degenerate input

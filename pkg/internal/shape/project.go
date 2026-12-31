@@ -6,6 +6,8 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/render/geom"
+	"github.com/gotenberg/litho/pkg/internal/render/stroke"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -15,8 +17,8 @@ import (
 var ErrNearViewpoint = errors.New("shape: a 3-D shape reaches its camera's viewpoint")
 
 // ErrProjectionCapped reports a projection that stopped at
-// [MaxProjectedOps]: what lies past the cap is left out, text staying as
-// invisible text.
+// [MaxProjectedOps]: what lies past the cap is left out of what
+// [Scene.Project] returns.
 var ErrProjectionCapped = errors.New("shape: a 3-D projection reaches its cap")
 
 // MaxProjectedOps caps the path operations a projection writes for one
@@ -129,8 +131,8 @@ type projection struct {
 // at returns where the point q, in coordinates m maps to the box's, lands
 // on the page.
 func (pr *projection) at(m typeset.Matrix, q typeset.Point) typeset.Point {
-	x, y := applyMatrix(m, q.X, q.Y)
-	lx, ly := pr.p.local(x, y)
+	q = m.Apply(q)
+	lx, ly := pr.p.local(q.X, q.Y)
 	px, py, _ := pr.p.place(lx, ly, pr.z)
 	return typeset.Point{X: px, Y: py}
 }
@@ -165,11 +167,8 @@ func (pr *projection) frags(frags []typeset.Fragment, m typeset.Matrix) []typese
 				out = append(out, g)
 			}
 		case *typeset.Group:
-			t := v.Transform
-			if t == (typeset.Matrix{}) {
-				t = typeset.Identity
-			}
-			inner := mulMatrix(t, m)
+			t := v.Transform.OrIdentity()
+			inner := t.Then(m)
 			g := *v
 			g.Transform = typeset.Identity
 			g.Content = pr.frags(v.Content, inner)
@@ -207,8 +206,8 @@ func (pr *projection) reachable(ops []typeset.PathOp, m typeset.Matrix) []typese
 	for i, op := range ops {
 		out[i] = op
 		for k := range op.P {
-			x, y := applyMatrix(m, op.P[k].X, op.P[k].Y)
-			out[i].P[k] = typeset.Point{X: min(r.X+r.Width, max(r.X, x)), Y: min(r.Y+r.Height, max(r.Y, y))}
+			q := m.Apply(op.P[k])
+			out[i].P[k] = typeset.Point{X: min(r.X+r.Width, max(r.X, q.X)), Y: min(r.Y+r.Height, max(r.Y, q.Y))}
 		}
 	}
 	return out
@@ -247,8 +246,8 @@ func (pr *projection) curve(out []typeset.PathOp, m typeset.Matrix, p0, p1, p2, 
 	q1, q2, q3 := pr.at(m, p1), pr.at(m, p2), pr.at(m, p3)
 	if depth < maxCurveDepth {
 		q0 := pr.at(m, p0)
-		mid := pr.at(m, cubicAt(p0, p1, p2, p3, 0.5))
-		if got := cubicAt(q0, q1, q2, q3, 0.5); detmath.Hypot(got.X-mid.X, got.Y-mid.Y) > curveTolerance {
+		mid := pr.at(m, typeset.CubicAt(p0, p1, p2, p3, 0.5))
+		if got := typeset.CubicAt(q0, q1, q2, q3, 0.5); detmath.Hypot(got.X-mid.X, got.Y-mid.Y) > curveTolerance {
 			a1, a2, mm, b1, b2 := splitCubic(p0, p1, p2, p3)
 			out = pr.curve(out, m, p0, a1, a2, mm, depth+1)
 			return pr.curve(out, m, mm, b1, b2, p3, depth+1)
@@ -275,15 +274,7 @@ func splitCubic(p0, p1, p2, p3 typeset.Point) (a1, a2, mm, b1, b2 typeset.Point)
 func opsCentre(ops []typeset.PathOp) (typeset.Point, bool) {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.ClosePath:
-			n = 0
-		case typeset.CurveTo:
-			n = 3
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, q := range op.P[:n] {
+		for _, q := range op.P[:op.Kind.Points()] {
 			x0, y0, x1, y1 = min(x0, q.X), min(y0, q.Y), max(x1, q.X), max(y1, q.Y)
 		}
 	}
@@ -304,12 +295,12 @@ func (pr *projection) path(v *typeset.Path, m typeset.Matrix) []typeset.Fragment
 				a := pr.affineAt(m, c)
 				if f.Shading != nil {
 					sh := *f.Shading
-					sh.Transform = mulMatrix(orIdentity(sh.Transform), a)
+					sh.Transform = sh.Transform.OrIdentity().Then(a)
 					f.Shading = &sh
 				}
 				if f.Tiling != nil {
 					tl := *f.Tiling
-					tl.Transform = mulMatrix(orIdentity(tl.Transform), a)
+					tl.Transform = tl.Transform.OrIdentity().Then(a)
 					f.Tiling = &tl
 				}
 			}
@@ -322,7 +313,10 @@ func (pr *projection) path(v *typeset.Path, m typeset.Matrix) []typeset.Fragment
 		if numeric.PositiveFinite(st.Width) {
 			// The stroke's outline in the box's coordinates, projected,
 			// thickens and thins with the plane as the camera sees it.
-			line := strokeOutline(transformOps(v.Ops, m), st.Width*matrixScale(m), st.Cap, st.Join, st.Miter, scaleDash(st.Dash, matrixScale(m)), st.DashPhase*matrixScale(m))
+			line := pr.outline(typeset.MapOps(v.Ops, m), stroke.Style{
+				Width: st.Width * matrixScale(m), Cap: stroke.Cap(st.Cap), Join: stroke.Join(st.Join), MiterLimit: st.Miter,
+				Dash: scaleDash(st.Dash, matrixScale(m)), DashPhase: st.DashPhase * matrixScale(m),
+			})
 			if ops := pr.ops2(line, typeset.Identity); len(ops) > 0 {
 				out = append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: st.Color, Rule: typeset.NonZero}, Parent: v.Parent, Order: v.Order})
 			}
@@ -332,6 +326,22 @@ func (pr *projection) path(v *typeset.Path, m typeset.Matrix) []typeset.Fragment
 		}
 	}
 	return out
+}
+
+// outline returns the outline of ops stroked with st. One of more points than
+// the projection writes caps it. One that cannot be built, as one of points
+// that are not finite, paints nothing.
+func (pr *projection) outline(ops []typeset.PathOp, st stroke.Style) []typeset.PathOp {
+	if st.MiterLimit == 0 {
+		st.MiterLimit = stroke.DefaultMiterLimit
+	}
+	res, err := strokeOutline(ops, st, func(p geom.Path, tolerance float64) (geom.Path, error) {
+		return stroke.OutlineWithin(p, st, geom.Identity, tolerance, MaxProjectedOps)
+	})
+	if errors.Is(err, stroke.ErrTooComplex) {
+		pr.capped = true
+	}
+	return res
 }
 
 // text returns the run v, in coordinates m maps to the box's, as its
@@ -354,7 +364,7 @@ func (pr *projection) text(v *typeset.Text, m typeset.Matrix) []typeset.Fragment
 		out = append(out, p)
 	}
 	if pen := v.Outline; pen != nil && pen.Color.A > 0 && len(outline) > 0 {
-		line := strokeOutline(transformOps(outline, m), pen.Width*matrixScale(m), typeset.ButtCap, pen.Join, pen.Miter, nil, 0)
+		line := pr.outline(typeset.MapOps(outline, m), stroke.Style{Width: pen.Width * matrixScale(m), Cap: stroke.ButtCap, Join: stroke.Join(pen.Join), MiterLimit: pen.Miter})
 		if ops := pr.ops2(line, typeset.Identity); len(ops) > 0 {
 			out = append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: pen.Color, Rule: typeset.NonZero}})
 		}
@@ -384,8 +394,8 @@ func (pr *projection) image(v *typeset.Image, m typeset.Matrix) typeset.Fragment
 	for _, c := range [4][2]float64{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
 		q := corner(c[0], c[1])
 		got := pr.at(m, q)
-		x, y := applyMatrix(whole, q.X, q.Y)
-		strays = max(strays, detmath.Hypot(got.X-x, got.Y-y))
+		want := whole.Apply(q)
+		strays = max(strays, detmath.Hypot(got.X-want.X, got.Y-want.Y))
 	}
 	n := 1
 	if strays > meshTolerance {
@@ -421,8 +431,7 @@ func (pr *projection) image(v *typeset.Image, m typeset.Matrix) typeset.Fragment
 				if k == 0 {
 					kind = typeset.MoveTo
 				}
-				x, y := applyMatrix(inv, q.X, q.Y)
-				clip = append(clip, typeset.PathOp{Kind: kind, P: [3]typeset.Point{{X: x, Y: y}}})
+				clip = append(clip, typeset.PathOp{Kind: kind, P: [3]typeset.Point{inv.Apply(q)}})
 			}
 			clip = append(clip, typeset.PathOp{Kind: typeset.ClosePath})
 			piece := *v
@@ -459,25 +468,7 @@ func affineThrough(a, b, c, p, q, r typeset.Point) (typeset.Matrix, bool) {
 		return typeset.Matrix{}, false
 	}
 	dst := typeset.Matrix{A: q.X - p.X, B: q.Y - p.Y, C: r.X - p.X, D: r.Y - p.Y, E: p.X, F: p.Y}
-	return mulMatrix(inv, dst), true
-}
-
-// mulMatrix returns the map that applies a, then b, each product rounded
-// on its own so that every architecture computes the same matrix.
-func mulMatrix(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.B*b.C),
-		B: float64(a.A*b.B) + float64(a.B*b.D),
-		C: float64(a.C*b.A) + float64(a.D*b.C),
-		D: float64(a.C*b.B) + float64(a.D*b.D),
-		E: float64(a.E*b.A) + float64(a.F*b.C) + b.E,
-		F: float64(a.E*b.B) + float64(a.F*b.D) + b.F,
-	}
-}
-
-// applyMatrix returns m applied to (x, y).
-func applyMatrix(m typeset.Matrix, x, y float64) (float64, float64) {
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
+	return inv.Then(dst), true
 }
 
 // invertMatrix returns the inverse of m, false when it has none.
@@ -492,30 +483,10 @@ func invertMatrix(m typeset.Matrix) (typeset.Matrix, bool) {
 	return inv, true
 }
 
-// orIdentity returns m, the identity for the zero matrix.
-func orIdentity(m typeset.Matrix) typeset.Matrix {
-	if m == (typeset.Matrix{}) {
-		return typeset.Identity
-	}
-	return m
-}
-
 // matrixScale returns the factor by which m scales a length on average:
 // the square root of the area it scales by.
 func matrixScale(m typeset.Matrix) float64 {
 	return math.Sqrt(math.Abs(float64(m.A*m.D) - float64(m.B*m.C)))
-}
-
-// transformOps returns ops mapped by m.
-func transformOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
-	out := make([]typeset.PathOp, len(ops))
-	for i, op := range ops {
-		for k := range op.P {
-			op.P[k].X, op.P[k].Y = applyMatrix(m, op.P[k].X, op.P[k].Y)
-		}
-		out[i] = op
-	}
-	return out
 }
 
 // scaleDash returns the dash array d scaled by k, nil for none.

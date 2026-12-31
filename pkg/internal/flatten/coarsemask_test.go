@@ -43,46 +43,56 @@ func flattenWith(t *testing.T, data []byte, lim models.Limits) (*Report, error) 
 	return Document(ctx, writer.NewObjAllocator(doc.HighestObjectNumber(ctx)), doc, pages[:1], Options{})
 }
 
-// TestFlattenAcceptsCoarseMasks checks that a page whose soft mask's group
-// passes the render pixel budget at every resolution flattening tries is
-// composited with the mask drawn coarse at the last one, and reported,
-// rather than refused. The page is smaskbudget_2b.pdf's first: a 4000 pt
-// page, red through a luminosity mask white in a square and grey 0.5 in a
-// band, over blue, whose mask group needs 80 million pixels at 72 dpi.
-// The test draws it a quarter of the size under a sixteenth of the default
-// budget: every resolution flattening tries and every reduction of the
-// mask is the same, at a sixteenth of the pixels.
-func TestFlattenAcceptsCoarseMasks(t *testing.T) {
+// TestFlattenMaskPastBudget checks a page whose soft mask's group passes the
+// render pixel budget: a page of 1000 pt, red through a luminosity mask white
+// in a square and grey 0.5 in a band, over blue. Alone, the mask is composited at
+// full resolution, drawn in bands. Under a knockout group that holds most of
+// the budget at every resolution flattening tries, it is composited coarse at
+// the last one, and reported, rather than refused.
+func TestFlattenMaskPastBudget(t *testing.T) {
 	t.Parallel()
-	data := pagePDF(1000, "/ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >>",
-		"0 0 1 rg 0 0 1000 1000 re f /M gs 1 0 0 rg 0 0 1000 1000 re f",
-		stream("/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency /CS /DeviceGray >>",
-			"1 g 250 375 500 500 re f 0.5 g 250 125 500 200 re f"))
-	out, report := flattenBytesUnder(t, data, Options{}, models.Limits{MaxRenderPixels: limits.DefaultMaxRenderPixels / 16})
-	if len(report.Pages) != 1 || report.Pages[0].CoarseMasks == 0 || report.Pages[0].Regions == 0 {
-		t.Fatalf("report %+v, want one page composited with coarse masks", report.Pages)
-	}
-	// One pixel per 25 points, at the centre of each area.
-	before, after := renderAt(t, data, 2.88), renderAt(t, out, 2.88)
-	if share := differing(before, after, 64); share > 0.01 {
-		t.Errorf("%.2f%% of pixels differ from the source, want at most 1%%", share*100)
-	}
-	for _, p := range []struct {
-		x, y    int
-		r, g, b uint8
-	}{{20, 20, 255, 0, 0}, {20, 31, 128, 0, 128}, {5, 5, 0, 0, 255}} {
-		c := after.NRGBAAt(p.x, p.y)
-		if !near8(c.R, p.r) || !near8(c.G, p.g) || !near8(c.B, p.b) {
-			t.Errorf("flattened (%d,%d) = %v, want %d %d %d", p.x, p.y, c, p.r, p.g, p.b)
-		}
+	mask := stream("/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency /CS /DeviceGray >>",
+		"1 g 250 375 500 500 re f 0.5 g 250 125 500 200 re f")
+	masked := "/M gs 1 0 0 rg 0 0 1000 1000 re f"
+	state := "/ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >>"
+	for name, tc := range map[string]struct {
+		data   []byte
+		pixels int64
+		coarse bool
+		square [3]uint8
+	}{
+		"bands": {pagePDF(1000, state, "0 0 1 rg 0 0 1000 1000 re f "+masked, mask), limits.DefaultMaxRenderPixels / 16, false, [3]uint8{255, 0, 0}},
+		"coarse": {pagePDF(1000, "/XObject << /G 6 0 R >>", "0 0 1 rg 0 0 1000 1000 re f /G Do", mask,
+			stream("/Type /XObject /Subtype /Form /BBox [0 0 1000 300] /Group << /S /Transparency /I true /K true >> /Resources << "+state+" >>", masked)), 90_000, true, [3]uint8{0, 0, 255}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			out, report := flattenBytesUnder(t, tc.data, Options{}, models.Limits{MaxRenderPixels: tc.pixels})
+			if len(report.Pages) != 1 || (report.Pages[0].CoarseMasks > 0) != tc.coarse || report.Pages[0].Regions == 0 {
+				t.Fatalf("report %+v, want one page composited, with coarse masks: %v", report.Pages, tc.coarse)
+			}
+			// One pixel per 25 points, at the centre of each area.
+			before, after := renderAt(t, tc.data, 2.88), renderAt(t, out, 2.88)
+			if share := differing(before, after, 64); share > 0.01 {
+				t.Errorf("%.2f%% of pixels differ from the source, want at most 1%%", share*100)
+			}
+			for _, p := range []struct {
+				x, y int
+				want [3]uint8
+			}{{20, 20, tc.square}, {20, 31, [3]uint8{128, 0, 128}}, {5, 5, [3]uint8{0, 0, 255}}} {
+				c := after.NRGBAAt(p.x, p.y)
+				if !near8(c.R, p.want[0]) || !near8(c.G, p.want[1]) || !near8(c.B, p.want[2]) {
+					t.Errorf("flattened (%d,%d) = %v, want %v", p.x, p.y, c, p.want)
+				}
+			}
+		})
 	}
 }
 
-// TestFlattenRefusesHiddenMask checks that a page whose soft mask does not
-// fit the render pixel budget even coarse, which the renderer then draws as
-// hiding what it masks, is still refused: six nested knockout groups (ISO
+// TestFlattenRefusesMaskPastReduction checks that a page whose soft mask does
+// not fit the render pixel budget even coarse is refused: six nested knockout groups (ISO
 // 32000-1, 11.4.6) hold the budget the page-wide mask group would need.
-func TestFlattenRefusesHiddenMask(t *testing.T) {
+func TestFlattenRefusesMaskPastReduction(t *testing.T) {
 	t.Parallel()
 	sizes := []int{560, 320, 180, 160, 126, 80}
 	objs := []string{stream("/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency /CS /DeviceGray >>",

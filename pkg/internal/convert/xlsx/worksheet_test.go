@@ -16,6 +16,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/testlimit"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -464,10 +465,10 @@ func TestRead_TableStyles(t *testing.T) {
 		}
 		return c.Style
 	}
-	accent := rgb(0x4472C4)
+	accent := ooxml.RGB(0x4472C4)
 	band := tint(accent, 0.79998168889431442)
 	line := tint(accent, 0.39997558519241921)
-	if h := style(0, 1); !near(h.Fill.Color, accent) || !h.Font.Bold || !near(h.Font.Color, rgb(0xFFFFFF)) {
+	if h := style(0, 1); !near(h.Fill.Color, accent) || !h.Font.Bold || !near(h.Font.Color, ooxml.RGB(0xFFFFFF)) {
 		t.Errorf("header %+v", h)
 	}
 	if b := style(1, 0); !near(b.Fill.Color, band) || b.Border[css.Left].Line != sheet.LineSolid || !near(b.Border[css.Left].Color, line) || b.Border[css.Right].Line != sheet.LineNone {
@@ -483,7 +484,7 @@ func TestRead_TableStyles(t *testing.T) {
 		t.Errorf("A2 value %+v lost", c.Value)
 	}
 	mine := read("Mine")
-	if c, _ := cellAt(mine, 0, 0); c.Style == nil || !near(c.Style.Fill.Color, rgb(0x00FF00)) {
+	if c, _ := cellAt(mine, 0, 0); c.Style == nil || !near(c.Style.Fill.Color, ooxml.RGB(0x00FF00)) {
 		t.Errorf("workbook style header %+v", c.Style)
 	}
 	if c, ok := cellAt(mine, 1, 1); ok && c.Style != nil && c.Style.Fill.Color.A != 0 {

@@ -7,7 +7,8 @@ import (
 
 // newTagTree returns one tag tree over w x h leaves.
 func newTagTree(w, h int) *tagTree {
-	return &newTagTrees(w, h, 1)[0]
+	trees := newTagTrees(w, h)
+	return &trees[0]
 }
 
 // randomBits supplies the bits of a generator.
@@ -27,7 +28,7 @@ func TestTagTrees_Apart(t *testing.T) {
 
 	for _, size := range [][2]int{{1, 1}, {2, 1}, {1, 7}, {5, 3}, {8, 8}, {33, 2}} {
 		w, h := size[0], size[1]
-		pair := newTagTrees(w, h, 2)
+		pair := newTagTrees(w, h)
 		alone := []*tagTree{newTagTree(w, h), newTagTree(w, h)}
 		var bits, want [2]randomBits
 		for i := range bits {

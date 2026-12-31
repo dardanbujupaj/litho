@@ -16,7 +16,7 @@ import (
 const realLimit = 32767
 
 // maxFitShift bounds the power of two [fitScale] divides by: 2^30 leaves
-// every coordinate under about 3.5e13 points, 12 thousand kilometres,
+// every coordinate under about 3.5e13 points, 12 million kilometres,
 // within [realLimit], and writes the scale as an integer PDF 1.4 holds
 // (Table C.1 bounds integers at 2^31 - 1). A larger coordinate is written
 // as it is.
@@ -63,7 +63,7 @@ func (p *pageWriter) fitted(k float64, parent *StructElem, order int, draw func(
 	p.alpha = append(p.alpha, p.currentAlpha())
 	saved, savedLocal := p.off, p.local
 	p.off = Point{}
-	p.local = multiply(Matrix{A: k, D: k}, p.local)
+	p.local = Matrix{A: k, D: k}.Then(p.local)
 	err := draw()
 	p.off, p.local = saved, savedLocal
 	p.buf.WriteString("Q\n")
@@ -134,30 +134,18 @@ func scaledImage(img *Image, off Point, k float64) *Image {
 func opsExtent(ops []PathOp, off Point) float64 {
 	var m float64
 	for _, op := range ops {
-		for _, pt := range op.P[:opPoints(op.Kind)] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			m = max(m, math.Abs(pt.X+off.X), math.Abs(pt.Y+off.Y))
 		}
 	}
 	return m
 }
 
-// opPoints returns how many points an operator of kind k carries.
-func opPoints(k OpKind) int {
-	switch k {
-	case MoveTo, LineTo:
-		return 1
-	case CurveTo:
-		return 3
-	case ClosePath:
-	}
-	return 0
-}
-
 // scaledOps returns ops moved by off and scaled by 1/k.
 func scaledOps(ops []PathOp, off Point, k float64) []PathOp {
 	out := make([]PathOp, len(ops))
 	for i, op := range ops {
-		for j := range opPoints(op.Kind) {
+		for j := range op.Kind.Points() {
 			op.P[j] = Point{X: (op.P[j].X + off.X) / k, Y: (op.P[j].Y + off.Y) / k}
 		}
 		out[i] = op
@@ -187,8 +175,9 @@ func pathExtent(pa *Path, off Point) float64 {
 }
 
 // scaledPath returns a copy of pa moved by off and scaled by 1/k: its
-// points, its line width and dash pattern, and its shading: the matrix of
-// one with a transform, the coordinates of one without.
+// points, its line width and dash pattern, the matrix of its tiling
+// pattern, and its shading: the matrix of one with a transform, the
+// coordinates of one without.
 func scaledPath(pa *Path, off Point, k float64) *Path {
 	c := *pa
 	c.Ops = scaledOps(pa.Ops, off, k)
@@ -207,7 +196,7 @@ func scaledPath(pa *Path, off Point, k float64) *Path {
 		// takes the translation and the scale.
 		f := *pa.Fill
 		t := *pa.Fill.Tiling
-		m := tilingMatrix(&t)
+		m := t.Transform.OrIdentity()
 		m.E += off.X
 		m.F += off.Y
 		t.Transform = Matrix{A: m.A / k, B: m.B / k, C: m.C / k, D: m.D / k, E: m.E / k, F: m.F / k}

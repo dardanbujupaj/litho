@@ -44,6 +44,9 @@ type commentEntry struct {
 	reply bool
 	// el is the comment's office:annotation.
 	el *odf.Element
+	// drawn is set once the comment's open range covers something that
+	// draws.
+	drawn bool
 }
 
 // commentMark is what a marker node stands for: the start or the end of
@@ -93,6 +96,10 @@ func (b *builder) readComments(roots ...*odf.Element) {
 		}
 		e := it.e
 		switch {
+		case e.Is(odf.NSText, "tracked-changes"):
+			// What the view put back of a deletion stands in the body; the
+			// rest is not built, and an end there closes no range.
+			continue
 		case e.Is(odf.NSOffice, "annotation-end"):
 			cs.ended[e.A(odf.NSOffice, "name")] = true
 			continue
@@ -223,7 +230,9 @@ func (b *builder) commentMark(c *odf.Element, out *[]*layout.Node) {
 // wrapComments takes the comment markers out of kids, a paragraph's
 // inline content, and returns it with the content each comment's range
 // covers inside an Annot element carrying the comment (layout.Node
-// Comment), and an empty one at a comment's point. A range runs from its
+// Comment), and an empty one at a comment's point. A range that covers
+// nothing that draws, such as a paragraph break or a floating frame, has
+// an empty one at its end. A range runs from its
 // start marker to its end marker in document order, through the
 // paragraphs between them; content under several ranges sits in an Annot
 // element of each, nested in the order the ranges opened. A node that
@@ -249,6 +258,11 @@ func (b *builder) wrapComments(kids []*layout.Node, depth int) []*layout.Node {
 			nodes = []*layout.Node{annot(groupOpen[i].c, nodes)}
 		}
 		out = append(out, nodes...)
+		if slices.ContainsFunc(group, b.commentable) {
+			for _, ce := range groupOpen {
+				ce.drawn = true
+			}
+		}
 		group, groupOpen = nil, nil
 	}
 	for _, n := range kids {
@@ -268,11 +282,15 @@ func (b *builder) wrapComments(kids []*layout.Node, depth int) []*layout.Node {
 					out = append(out, annot(m.ce.c, nil))
 					break
 				}
+				m.ce.drawn = false
 				cs.open = append(cs.open, m.ce)
 			case markEnd:
 				if i := slices.Index(cs.open, m.ce); i >= 0 {
 					flush()
 					cs.open = slices.Delete(cs.open, i, i+1)
+					if !m.ce.drawn {
+						out = append(out, annot(m.ce.c, nil))
+					}
 				}
 			case markPoint:
 				flush()
@@ -306,6 +324,12 @@ func (b *builder) wrapComments(kids []*layout.Node, depth int) []*layout.Node {
 	}
 	flush()
 	return out
+}
+
+// commentable reports whether a comment's range can mark the inline node
+// n: an anchor and the node of a change bar draw nothing.
+func (b *builder) commentable(n *layout.Node) bool {
+	return n.Kind != layout.Element || len(n.Children) > 0 || !n.ChangeBar && n.Style != b.plain
 }
 
 // holdsMarks reports whether a comment marker lies in n's subtree.

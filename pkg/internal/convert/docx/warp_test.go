@@ -45,6 +45,11 @@ func TestShapes_WarpedText(t *testing.T) {
 	if paths == 0 || texts == 0 {
 		t.Errorf("the warped text draws %d outlines and keeps %d texts", paths, texts)
 	}
+	// The picture holds the text of its placements, charged once for all.
+	text := frags[len(frags)-1].(*typeset.Group).Content
+	if held := pics[0].Picture.Held; held == nil || held.Load() != typeset.ContentCost(text) {
+		t.Errorf("the picture is charged %v, want what its text holds, %d bytes", held, typeset.ContentCost(text))
+	}
 	b = build(t, box("textNoShape"), nil)
 	if pics := find(b.root, func(n *layout.Node) bool { return n.Kind == layout.Replaced }); len(pics) != 0 {
 		t.Errorf("a body of no shape draws %d pictures", len(pics))

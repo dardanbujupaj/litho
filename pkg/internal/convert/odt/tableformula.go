@@ -53,9 +53,10 @@ const maxTableFormulaDepth = 64
 
 // maxTableFormulaReads caps the cells the table formulas of one document
 // read through their references and ranges, every cell a range passes
-// counted. Anti-DoS guard, not spec-mandated: a table of 100,000 cells
-// each summing the column above it would read five billion; an invoice
-// reads a few hundred, and a million reads take a few milliseconds.
+// counted, and every row of no cell as one. Anti-DoS guard, not
+// spec-mandated: a table of 100,000 cells each summing the column above it
+// would read five billion; an invoice reads a few hundred, and a million
+// reads take a few milliseconds.
 const maxTableFormulaReads = 1_000_000
 
 // maxTableFormulas caps the formulas computed in one table. Anti-DoS
@@ -121,6 +122,12 @@ const (
 	calcDone
 )
 
+// wtext is what a formula reads from a cell's paragraph.
+type wtext struct {
+	it witem
+	st wstatus
+}
+
 // tableCalc computes the table formulas of one document, each formula
 // cell once.
 type tableCalc struct {
@@ -129,10 +136,11 @@ type tableCalc struct {
 	// a name; nil until a formula names another table.
 	byName map[string]*odf.Element
 	grids  map[*odf.Element]*wgrid
-	// owner maps a cell of a grid to its table.
-	owner map[*odf.Element]*odf.Element
-	state map[*odf.Element]uint8
-	done  map[*odf.Element]wresult
+	state  map[*odf.Element]uint8
+	done   map[*odf.Element]wresult
+	// text holds what each cell without a formula or a typed value was
+	// read as from its paragraph, read once.
+	text map[*odf.Element]wtext
 	// fields holds what the document's fields give a formula's names,
 	// nil until a formula names one.
 	fields *wfields
@@ -143,7 +151,7 @@ type tableCalc struct {
 // of table t, its status wRefused when litho does not compute it.
 func (b *builder) tableFormula(t, c *odf.Element) wresult {
 	if b.calc == nil {
-		b.calc = &tableCalc{b: b, grids: map[*odf.Element]*wgrid{}, owner: map[*odf.Element]*odf.Element{}, state: map[*odf.Element]uint8{}, done: map[*odf.Element]wresult{}}
+		b.calc = &tableCalc{b: b, grids: map[*odf.Element]*wgrid{}, state: map[*odf.Element]uint8{}, done: map[*odf.Element]wresult{}, text: map[*odf.Element]wtext{}}
 	}
 	r := b.calc.cell(t, c, 0)
 	if r.st == wRefused {
@@ -152,8 +160,9 @@ func (b *builder) tableFormula(t, c *odf.Element) wresult {
 	return r
 }
 
-// grid returns the cells of table t as its formulas name them, nil past
-// the budget.
+// grid returns the cells of table t as its formulas name them. The grid
+// stops short once the budget or the context ends the conversion, which
+// b.err then holds.
 //
 // # Corpus evidence
 //
@@ -169,10 +178,10 @@ func (tc *tableCalc) grid(t *odf.Element) *wgrid {
 	}
 	g := &wgrid{}
 	tc.grids[t] = g
-	// below holds, for each column of the grid, the rows a cell above
-	// still spans, the first column of that cell and its width.
-	type span struct{ rows, first, width int }
-	var below []span
+	// below holds, by the first column of a cell spanning rows, the row it
+	// starts in, the rows it spans and its width.
+	type span struct{ top, rows, width int }
+	below := map[int]span{}
 	widest := widestSpan(t)
 	// hold charges n boxes of the grid.
 	hold := func(n int) bool {
@@ -218,34 +227,23 @@ func (tc *tableCalc) grid(t *odf.Element) *wgrid {
 								continue
 							}
 							if covered {
-								if col < len(below) && below[col].rows > 0 && below[col].first == col {
-									row = append(row, wbox{l: col, r: col + below[col].width, top: len(g.rows), bot: len(g.rows) + 1})
+								if s, ok := below[col]; ok && len(g.rows)-s.top < s.rows {
+									row = append(row, wbox{l: col, r: col + s.width, top: len(g.rows), bot: len(g.rows) + 1})
 								}
 								col++
 								continue
 							}
-							w := min(max(attrInt(c, "number-columns-spanned"), 1), widest)
+							w := min(max(attrInt(c, "number-columns-spanned"), 1), widest, math.MaxInt-col)
 							h := max(attrInt(c, "number-rows-spanned"), 1)
-							row = append(row, wbox{cell: c, l: col, r: col + w, top: len(g.rows), bot: len(g.rows) + h})
-							tc.owner[c] = t
+							row = append(row, wbox{cell: c, l: col, r: col + w, top: len(g.rows), bot: len(g.rows) + min(h, math.MaxInt-len(g.rows))})
 							if h > 1 {
-								if !hold(max(col+w-len(below), 0)) {
+								if _, ok := below[col]; !ok && !hold(1) {
 									return
 								}
-								for len(below) < col+w {
-									below = append(below, span{})
-								}
-								for i := col; i < col+w; i++ {
-									below[i] = span{rows: h, first: col, width: w}
-								}
+								below[col] = span{top: len(g.rows), rows: h, width: w}
 							}
 							col += w
 							skip = w - 1
-						}
-					}
-					for i := range below {
-						if below[i].rows > 0 {
-							below[i].rows--
 						}
 					}
 					g.rows = append(g.rows, row)
@@ -616,23 +614,31 @@ func (tc *tableCalc) selection(g *wgrid, a, b wbox) ([]wbox, wstatus) {
 	first, last := u.t/wcol, min(u.b/wcol, len(g.rows)-1)
 	var firstBox, lastBox *wbox
 	for row := first; row <= last && firstBox == nil; row++ {
-		for i := range g.rows[row] {
+		boxes, st := tc.row(g, row)
+		if st != wOK {
+			return nil, st
+		}
+		for i := range boxes {
 			if st := tc.read(); st != wOK {
 				return nil, st
 			}
-			if u.holds(g.rows[row][i].rect()) {
-				firstBox = &g.rows[row][i]
+			if u.holds(boxes[i].rect()) {
+				firstBox = &boxes[i]
 				break
 			}
 		}
 	}
 	for row := last; row >= first && lastBox == nil; row-- {
-		for i := len(g.rows[row]) - 1; i >= 0; i-- {
+		boxes, st := tc.row(g, row)
+		if st != wOK {
+			return nil, st
+		}
+		for i := len(boxes) - 1; i >= 0; i-- {
 			if st := tc.read(); st != wOK {
 				return nil, st
 			}
-			if u.holds(g.rows[row][i].rect()) {
-				lastBox = &g.rows[row][i]
+			if u.holds(boxes[i].rect()) {
+				lastBox = &boxes[i]
 				break
 			}
 		}
@@ -644,7 +650,11 @@ func (tc *tableCalc) selection(g *wgrid, a, b wbox) ([]wbox, wstatus) {
 	u = wrect{l: min(f.l, l.l), t: min(f.t, l.t), r: max(f.r, l.r), b: max(f.b, l.b)}
 	var sel []wbox
 	for row := u.t / wcol; row <= min(u.b/wcol, len(g.rows)-1); row++ {
-		for _, bx := range g.rows[row] {
+		boxes, st := tc.row(g, row)
+		if st != wOK {
+			return nil, st
+		}
+		for _, bx := range boxes {
 			if st := tc.read(); st != wOK {
 				return nil, st
 			}
@@ -654,6 +664,15 @@ func (tc *tableCalc) selection(g *wgrid, a, b wbox) ([]wbox, wstatus) {
 		}
 	}
 	return sel, wOK
+}
+
+// row returns the boxes of row r of g, counting a row of none as a cell
+// read: a range walks it all the same.
+func (tc *tableCalc) row(g *wgrid, r int) ([]wbox, wstatus) {
+	if len(g.rows[r]) == 0 {
+		return nil, tc.read()
+	}
+	return g.rows[r], wOK
 }
 
 // read counts one cell read against [maxTableFormulaReads], checking the
@@ -752,6 +771,9 @@ func (tc *tableCalc) value(t, c *odf.Element, depth int) (witem, wstatus) {
 	case "time":
 		return witem{}, wRefused
 	}
+	if read, ok := tc.text[c]; ok {
+		return read.it, read.st
+	}
 	var para *odf.Element
 	for _, k := range c.Children {
 		if k.Is(odf.NSText, "p") || k.Is(odf.NSText, "h") {
@@ -763,17 +785,34 @@ func (tc *tableCalc) value(t, c *odf.Element, depth int) (witem, wstatus) {
 		return witem{blank: true}, wOK
 	}
 	dec, grp := numfmt.Separators(office.FieldLocale(tc.b.locale, ""))
-	return cellNumber(flatText(para, 0), dec, grp)
+	it, st := cellNumber(flatText(para, 0), dec, grp)
+	tc.text[c] = wtext{it: it, st: st}
+	return it, st
+}
+
+// plainSpaces turns the no-break spaces that separate groups of digits into
+// ordinary ones.
+var plainSpaces = strings.NewReplacer("\u00a0", " ", "\u202f", " ")
+
+// groupFollows reports whether s starts with a group of digits, after a
+// separator grp: three, or two before another group, as a lakh is written.
+func groupFollows(s, grp string) bool {
+	n := 0
+	for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+		n++
+	}
+	return n == 3 || n == 2 && strings.HasPrefix(s[n:], grp)
 }
 
 // cellNumber reads s, a cell's text, as Writer's number recognition does
 // for the plain numbers of the locale of decimal separator dec and group
 // separator grp: a sign, digits with group separators, a fraction, an
-// exponent and a percent sign. Text without a digit is a blank, but for
-// the words of a boolean; other text holding digits (a date, an amount with its currency, a number
-// with its unit) is past what litho reads.
+// exponent and a percent sign. A group separator that is a no-break space is
+// read as an ordinary one too. Text without a digit is a blank, but for the
+// words of a boolean; other text holding digits (a date, an amount with its
+// currency, a number with its unit) is past what litho reads.
 func cellNumber(s, dec, grp string) (witem, wstatus) {
-	s = strings.TrimSpace(strings.ReplaceAll(s, " ", " "))
+	s, grp = strings.TrimSpace(plainSpaces.Replace(s)), plainSpaces.Replace(grp)
 	if !strings.ContainsAny(s, "0123456789") {
 		if strings.EqualFold(s, "true") || strings.EqualFold(s, "false") {
 			// Writer reads its boolean words as 1 and 0, in the
@@ -799,7 +838,7 @@ func cellNumber(s, dec, grp string) (witem, wstatus) {
 			b.WriteByte(s[i])
 			digits = true
 			i++
-		case !inFraction && digits && grp != "" && strings.HasPrefix(s[i:], grp) && i+len(grp) < len(s) && s[i+len(grp)] >= '0' && s[i+len(grp)] <= '9':
+		case !inFraction && digits && grp != "" && strings.HasPrefix(s[i:], grp) && groupFollows(s[i+len(grp):], grp):
 			i += len(grp)
 		case !inFraction && strings.HasPrefix(s[i:], dec):
 			b.WriteByte('.')

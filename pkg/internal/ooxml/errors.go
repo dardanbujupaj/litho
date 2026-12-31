@@ -3,10 +3,12 @@ package ooxml
 import "errors"
 
 // ErrUnsupportedPicture reports a picture format the decoders do not
-// draw, such as EMF or WMF. The error message names the format.
+// draw, such as JPEG 2000. The error message names the format.
 var ErrUnsupportedPicture = errors.New("ooxml: unsupported picture format")
 
-// ErrNoPart reports a part the package does not hold.
+// ErrNoPart reports a part the package does not hold. A part added as a
+// tree ([Package.AddTree]) reports it to [Package.Read], and to every parse
+// after the first.
 var ErrNoPart = errors.New("ooxml: no such part")
 
 // ErrFontKey reports an embedded font's obfuscation key that is not a GUID.
@@ -21,5 +23,6 @@ var ErrFontTooShort = errors.New("ooxml: embedded font too short")
 var ErrFontCompressed = errors.New("ooxml: the embedded font is compressed with MicroType Express")
 
 // ErrFontContainer reports an embedded font part that is neither an sfnt
-// program nor an Embedded OpenType file.
+// program nor an Embedded OpenType file of a known version whose sizes fit
+// the part.
 var ErrFontContainer = errors.New("ooxml: the embedded font is neither sfnt nor EOT")

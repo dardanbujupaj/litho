@@ -12,9 +12,10 @@ import (
 // maxNotdefEntries caps the notdef mappings one encoding CMap holds, its own
 // and those its bases add. Anti-DoS guard, not spec-mandated: every code a
 // CMap leaves unmapped is checked against them in turn, so the cap bounds that
-// scan. Adobe's predefined CMaps declare at most a handful, so a CMap past it
-// is crafted; litho then drops its notdef mappings and leaves the codes they
-// would map unknown rather than guess.
+// scan. Adobe's predefined CMaps declare at most a handful. An embedded CMap
+// past it is refused ([limits.Refused]), and a raised stream budget raises the
+// cap in proportion ([newParseBudget]); a reading no refusal ends drops the
+// notdef mappings and leaves the codes they would map unknown rather than guess.
 const maxNotdefEntries = 1024
 
 // maxUseCMapOps caps the usecmap operators one CMap program runs. Anti-DoS

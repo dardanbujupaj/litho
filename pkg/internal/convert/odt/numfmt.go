@@ -3,6 +3,8 @@ package odt
 import (
 	"strconv"
 	"strings"
+
+	"github.com/gotenberg/litho/pkg/internal/numeral"
 )
 
 // formatNumber writes n in the style:num-format token format
@@ -38,10 +40,10 @@ func formatNumber(n int, format string) string {
 		}
 		return s
 	case "i", "I":
-		if n < 1 || n >= 4000 {
+		s := numeral.Roman(n)
+		if s == "" {
 			return strconv.Itoa(n)
 		}
-		s := roman(n)
 		if format == "i" {
 			s = strings.ToLower(s)
 		}
@@ -71,20 +73,6 @@ func alpha(n int) string {
 func alphaSync(n int) string {
 	n--
 	return strings.Repeat(string(rune('a'+n%26)), n/26+1)
-}
-
-// roman returns n, from 1 to 3999, in upper-case roman numerals.
-func roman(n int) string {
-	vals := []int{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
-	syms := []string{"M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"}
-	var b strings.Builder
-	for i, v := range vals {
-		for n >= v {
-			b.WriteString(syms[i])
-			n -= v
-		}
-	}
-	return b.String()
 }
 
 // oldHungarian returns n, at least 1, in Old Hungarian numerals as

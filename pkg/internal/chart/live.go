@@ -11,7 +11,8 @@ import (
 // bars. A range the cells do not give keeps its cache. A pivot chart
 // keeps its caches, its data being the pivot table's. Under
 // [Chart.OmitHidden] a series whose values the cells give none of is left
-// out. It returns c itself when it reads no cells, so c stays read-only.
+// out. With neither Cells nor [Chart.Resolver], it leaves out the series
+// uncachedHidden names. It never writes into c: what it changes it copies.
 //
 // A numeric point read where the cache held a string cache, which states
 // no number format, is written in the format of the range's first cell
@@ -70,8 +71,7 @@ func live(c *Chart) *Chart {
 
 // nameFromCells returns the text of the cells ref names, parted by
 // spaces, and whether the cells give one: a series name drawn from its
-// book's cells, as Excel draws it when the file caches none. The name
-// stops at maxLabelRunes, the most a chart lays out of one text.
+// book's cells, as Excel draws it when the file caches none.
 //
 // # Corpus evidence
 //

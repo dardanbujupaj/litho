@@ -41,7 +41,7 @@ func TestMarginNotes_PageAsWriterPrintsIt(t *testing.T) {
 	c := &typeset.Comment{Author: "Ada", Text: "Check this.", Date: time.Date(2026, 3, 1, 10, 30, 0, 0, time.UTC),
 		Replies: []*typeset.Comment{{Author: "Grace", Text: "Done."}}}
 	pg := &typeset.Page{Width: 600, Height: 800,
-		Content:  []typeset.Fragment{&typeset.Path{Ops: rectOps(typeset.Rect{X: 100, Y: 100, Width: 10, Height: 10}), Fill: &typeset.Fill{Color: typeset.Black}}},
+		Content:  []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 100, Y: 100, Width: 10, Height: 10}), Fill: &typeset.Fill{Color: typeset.Black}}},
 		Links:    []typeset.Link{{Rect: typeset.Rect{X: 100, Y: 200, Width: 40, Height: 20}, URI: "https://example.com"}},
 		Comments: []typeset.CommentMark{{Comment: c, Lines: []typeset.Rect{{X: 100, Y: 200, Width: 80, Height: 14}}, Parent: span}},
 	}

@@ -1,10 +1,12 @@
 package icc
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 )
 
@@ -61,6 +63,37 @@ func TestToV2KeepsSharedTags(t *testing.T) {
 	}
 	if len(out) > len(data) {
 		t.Errorf("ToV2 wrote %d bytes for a profile of %d", len(out), len(data))
+	}
+}
+
+// TestToV2CountsSharedTagsOnce checks that a profile six of whose tags share one
+// table, those of the three intents in both directions, converts, and that its
+// tags still share it.
+func TestToV2CountsSharedTagsOnce(t *testing.T) {
+	table := mustParse(t, CMYKPrinterProfile()).tags["A2B0"]
+	table = append(slices.Clone(table), make([]byte, 1<<20)...)
+	const tags = 6
+	start := 132 + 12*tags
+	data := slices.Concat(CMYKPrinterProfile()[:128], binary.BigEndian.AppendUint32(nil, tags), make([]byte, 12*tags), table)
+	data[8] = 4
+	for i, sig := range []string{"A2B0", "A2B1", "A2B2", "B2A0", "B2A1", "B2A2"} {
+		e := data[132+12*i:]
+		copy(e, sig)
+		binary.BigEndian.PutUint32(e[4:], uint32(start))
+		binary.BigEndian.PutUint32(e[8:], uint32(len(table)))
+	}
+	binary.BigEndian.PutUint32(data, uint32(len(data)))
+	out, err := ToV2(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) > len(data)+4 {
+		t.Errorf("ToV2 wrote %d bytes for a profile of %d", len(out), len(data))
+	}
+	for sig, tag := range mustParse(t, out).tags {
+		if !bytes.Equal(tag, table) {
+			t.Errorf("tag %q changed", sig)
+		}
 	}
 }
 

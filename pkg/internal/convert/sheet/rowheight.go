@@ -116,7 +116,7 @@ func (b *builder) optimalHeights(g *grid) error {
 				}
 				continue
 			}
-			if _, ok := g.covered[[2]int{ri, c.Column}]; ok {
+			if _, ok := g.covers.covering(ri, c.Column); ok {
 				continue
 			}
 			lastC := c.Column
@@ -340,7 +340,7 @@ func (b *builder) refits(g *grid, ri int, row *Row, cellFit func(int, *Cell) flo
 			}
 			continue
 		}
-		if _, ok := g.covered[[2]int{ri, c.Column}]; ok {
+		if _, ok := g.covers.covering(ri, c.Column); ok {
 			continue
 		}
 		if m, ok := g.merges[[2]int{ri, c.Column}]; ok && m.LastRow > m.FirstRow {
@@ -590,7 +590,7 @@ func (b *builder) thickHeight(g *grid, ri int, row *Row) (float64, bool) {
 		if !hasContent(c) && c.Style == nil {
 			continue
 		}
-		if _, ok := g.covered[[2]int{ri, c.Column}]; ok {
+		if _, ok := g.covers.covering(ri, c.Column); ok {
 			continue
 		}
 		if m, ok := g.merges[[2]int{ri, c.Column}]; ok && m.LastRow > m.FirstRow {

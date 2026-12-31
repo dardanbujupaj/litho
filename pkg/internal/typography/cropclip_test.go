@@ -121,9 +121,8 @@ func TestGlyphBaseline_Advance(t *testing.T) {
 // no elements are clipped.
 func TestIsClipped_NoCropBox(t *testing.T) {
 	// Build a minimal page with no CropBox (and no MediaBox = unbounded).
-	page := &document.Page{
-		Resources: ast.PdfDict{},
-	}
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{})
 
 	cropBox := boxRectFromArray(page.CropBox)
 	if cropBox != [4]float64{} {
@@ -141,10 +140,10 @@ func TestIsClipped_ViaExtractElements(t *testing.T) {
 
 	cropBox := ast.PdfArray{ast.PdfInt(100), ast.PdfInt(100), ast.PdfInt(500), ast.PdfInt(700)}
 	page := &document.Page{
-		CropBox:   cropBox,
-		MediaBox:  ast.PdfArray{ast.PdfInt(0), ast.PdfInt(0), ast.PdfInt(612), ast.PdfInt(792)},
-		Resources: ast.PdfDict{},
+		CropBox:  cropBox,
+		MediaBox: ast.PdfArray{ast.PdfInt(0), ast.PdfInt(0), ast.PdfInt(612), ast.PdfInt(792)},
 	}
+	page.SetResources(ast.PdfDict{})
 
 	machine := graphics.NewMachine(boxRectFromArray(cropBox))
 

@@ -18,19 +18,20 @@ import (
 // them (ECMA-376 Part 1, 20.1.8.34 grayscl, 20.1.8.42 lum, 20.1.8.23
 // duotone, 20.1.8.11 biLevel), every pixel's alpha kept; lum is left to
 // the caller unless lum is set, and color resolves the colours a duotone
-// holds. Each reads a pixel's
+// holds. grayscl, duotone and biLevel read a pixel's
 // luma, 0.2126 R + 0.7152 G + 0.0722 B of its sRGB channels, rounded:
 // grayscl paints it grey at its luma; duotone blends the first colour
 // into the second by it; biLevel paints it white at a luma of thresh or
-// more, black below; lum scales each channel about its middle by the
+// more, black below. lum scales each channel about its middle by the
 // contrast's factor k (1 / (1 - contrast) above 0, 1 + contrast below)
 // and adds the brightness times (1 + k) / 2, the result held to [0, 1]
 // and truncated to a level. A vector picture has its flat colours toned as
 // pixels of those colours are ([TonedVector]). It returns pic itself when
-// the blip asks for none of them, or pic does not decode, or the recoloured
-// pictures of the conversion reach their pixels ([BlipMemo.TakePixels]);
-// a picture memo has toned under the same effects before is not toned
-// again.
+// the blip asks for none of them, or pic does not decode or its toned copy
+// does not encode, or ctx ends while it tones, or the budget refuses the
+// bitmap, which stops the conversion, or the recoloured pictures of the
+// conversion reach their pixels ([BlipMemo.TakePixels]); a picture memo
+// has toned under the same effects before is not toned again.
 //
 // # Corpus evidence
 //
@@ -92,8 +93,8 @@ func BlipTones(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *E
 		case "duotone":
 			var duo []css.Color
 			for _, kid := range k.Kids() {
-				// SchemeColor reads the colour a container holds: each of
-				// the duotone's two colours is one.
+				// color reads the colour a container holds, so each
+				// colour of the duotone is wrapped in one.
 				if col, ok := color(&Element{Children: []*Element{kid}}); ok && len(duo) < 2 {
 					duo = append(duo, col)
 				}
@@ -149,11 +150,12 @@ func BlipTones(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *E
 	if enc := memo.get(key); enc != nil {
 		return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Source: enc}
 	}
-	if !memo.TakePixels(ctx, pic.Source) {
+	if !memo.takePasses(ctx, pic.Source, len(steps)) {
 		return pic
 	}
 	src, err := pic.Source.Decode(ctx)
 	if err != nil {
+		memo.Fail(ctx)
 		return pic
 	}
 	b := src.Bounds()
@@ -164,6 +166,11 @@ func BlipTones(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *E
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	for y := b.Min.Y; y < b.Max.Y; y++ {
+		if ctx.Err() != nil {
+			typeset.ReleaseImage(ctx, out)
+			typeset.ReleaseImage(ctx, src)
+			return pic
+		}
 		for x := b.Min.X; x < b.Max.X; x++ {
 			c := typeset.NRGBAAt(src, x, y)
 			for _, step := range steps {
@@ -175,6 +182,7 @@ func BlipTones(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *E
 	enc, err := typeset.EncodeImage(ctx, out)
 	typeset.ReleaseImage(ctx, src)
 	if err != nil {
+		memo.Fail(ctx)
 		return pic
 	}
 	memo.put(key, enc)

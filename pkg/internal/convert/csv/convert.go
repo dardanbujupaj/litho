@@ -192,6 +192,15 @@ func Read(ctx context.Context, data []byte, fonts *text.Fonts, opts office.Optio
 		}
 		var row sheet.Row
 		row.Index = ri
+		filled := 0
+		for _, f := range rec {
+			if f != "" {
+				filled++
+			}
+		}
+		if filled > 0 {
+			row.Cells = make([]sheet.Cell, 0, filled)
+		}
 		for ci, f := range rec {
 			if f == "" {
 				continue
@@ -208,7 +217,7 @@ func Read(ctx context.Context, data []byte, fonts *text.Fonts, opts office.Optio
 			if c.Value.Kind == sheet.Text {
 				numbers -= fieldCost + int64(len(f))
 			}
-			if d.kind == kDateUS && printDate.IsZero() && (lr == nil && !hasYear(f) || lr != nil && !lr.hasYear(f)) {
+			if !undated && d.kind == kDateUS && printDate.IsZero() && (lr == nil && !hasYear(f) || lr != nil && !lr.hasYear(f)) {
 				undated = true
 			}
 			cols.add(ci, ri, f, d)

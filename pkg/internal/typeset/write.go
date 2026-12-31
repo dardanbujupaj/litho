@@ -1,6 +1,7 @@
 package typeset
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -35,9 +36,9 @@ type Options struct {
 	// negative value never spools. The output is the same either way.
 	Spool int64
 	// MaxStructElems is the most elements of the structure tree a [Stream]
-	// tags its file with, [MaxStructElems] when zero: past it the file is
-	// written without tags. [Write] refuses a tree past [MaxStructElems]
-	// whatever it says.
+	// tags its file with, [MaxStructElems] when zero or negative: past it
+	// the file is written without tags. [Write] refuses a tree past
+	// [MaxStructElems] whatever it says.
 	MaxStructElems int
 }
 
@@ -55,13 +56,14 @@ const defaultSpool = 4 << 20
 // [ErrInvalidVersion] for a version it does not target, an error wrapping
 // [ErrInvalidFont] for a face whose program does not load or a glyph it
 // lacks, and an error wrapping ctx.Err() when ctx ends first. Nothing
-// reaches dst before the whole file is built, so a failure other than a
-// write error on dst leaves dst untouched.
+// reaches dst before the file is serialized, so an earlier failure leaves
+// dst untouched. A failure during serialization, such as a write error on
+// dst, ctx ending or the output bound, can leave part of the file on dst.
 //
-// Write reads doc and never mutates it. Its output depends on doc and opts
-// alone: two calls with equal input write equal bytes, whether the
-// streams went through the spool file or not. The document's Warnings are
-// not written; the caller surfaces them.
+// Write reads doc and never mutates it. Its output depends on doc, opts
+// and the conversion budget ctx carries alone: two calls with equal input
+// write equal bytes, whether the streams went through the spool file or
+// not. The document's Warnings are not written; the caller surfaces them.
 //
 // The streams Write makes past [Options.Spool] bytes are written to a
 // temp file in [Options.TempDir] as they are made and read back as the
@@ -220,8 +222,11 @@ type docWriter struct {
 	images    map[*ImageSource]ast.PdfIndirectRef
 	// profiles are the ICC profile streams written, by their bytes.
 	profiles map[string]ast.PdfIndirectRef
-	// shadings maps a [shadingKey] to the objects written for it.
-	shadings map[string]shadingRefs
+	// shadings maps the key of a shading ([appendShadingKey]) to the
+	// objects written for it, and shadingKey is the room the key of the one
+	// being drawn is built in.
+	shadings   map[string]shadingRefs
+	shadingKey []byte
 	// st is nil for an untagged document; untagged is set for one that
 	// lost its tags as it was written ([docWriter.untag]).
 	st       *structState
@@ -233,9 +238,9 @@ type docWriter struct {
 
 	// spool takes the streams queued past hold bytes, negative for never;
 	// held counts the bytes of those kept in memory. Objects from mark on
-	// have not been considered yet; shared holds the objects whose bytes
-	// are the model's own, the pictures, which spooling would copy without
-	// freeing anything.
+	// have not been considered yet; shared holds the objects spill passes
+	// over: the pictures with their masks and colour profiles, the forms of
+	// embedded pages, and the embedded files already in the spool.
 	spool  *writer.Spool
 	hold   int64
 	held   int64
@@ -250,6 +255,9 @@ type docWriter struct {
 	// it keeps between streams that charged holds.
 	deflate  writer.Deflater
 	deflated int64
+	// content is the room a page's content stream is written in, page after
+	// page, up to [contentKept] bytes.
+	content []byte
 	// lateForms are the forms the pages written paint what is not known yet
 	// with ([Late]), and lateOrder the same in the order of the pages.
 	lateForms map[*Late]*lateForm
@@ -268,6 +276,17 @@ type docWriter struct {
 //     4.5 MB of live heap in the page, resource and content dictionaries
 //     of its pages at the peak, 2.3 KB a page.
 const pageCost = 2 << 10
+
+// contentKept is the largest content buffer one page leaves the next: a
+// page of text or of table cells takes less, and the buffer of a larger one is
+// let go with it.
+const contentKept = 1 << 20
+
+// linkCost is what one link of a page written costs the conversion's memory
+// budget until the file is written: its [pendingLink], then its annotation's
+// dictionary, rectangle, border and action. Its address and description, in
+// ASCII, are the model's own strings.
+const linkCost = 1280
 
 // pendingLink is a link of a page written whose annotation is finished at
 // the end: its destination's page and element are resolved then.
@@ -366,7 +385,8 @@ func (w *docWriter) spill(ctx context.Context) error {
 // settle holds s, the stream of the object num that the writer built in
 // memory, or moves it to the spool file, and returns its length.
 func (w *docWriter) settle(ctx context.Context, num int, s ast.PdfStream) (int64, error) {
-	// The stream is in memory, so Bytes reads nothing.
+	// Bytes reads no disk: a stream copied from an embedded PDF page reads
+	// that file, which is in memory, as every other stream here is.
 	data, err := s.Bytes(ctx)
 	if err != nil {
 		return 0, err
@@ -401,6 +421,7 @@ func (w *docWriter) settle(ctx context.Context, num int, s ast.PdfStream) (int64
 // written, and tail has passed the checks of the end.
 func (w *docWriter) finish(ctx context.Context, tail *Document, producer string, dest func(Dest) Dest) (ast.PdfDict, error) {
 	n := len(w.heights)
+	w.content = nil
 	if w.st != nil {
 		w.st.number(tail.Structure)
 	}
@@ -441,8 +462,9 @@ func (w *docWriter) finish(ctx context.Context, tail *Document, producer string,
 	}
 
 	if w.st != nil && w.mem.TagsRefused() {
-		// The fonts, the last to be charged, took the tags' room. The
-		// comments alone are written with their keys in the parent tree.
+		// A charge made since the last page, such as a font's, took the
+		// tags' room. finishComments already gave the comments their keys
+		// in the parent tree: take them back.
 		if err := w.untag(ctx); err != nil {
 			return nil, err
 		}
@@ -450,7 +472,12 @@ func (w *docWriter) finish(ctx context.Context, tail *Document, producer string,
 			delete(pc.dict, "StructParent")
 		}
 	}
-	for _, pl := range w.links {
+	for i, pl := range w.links {
+		if i%ctxCheckInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("writing links: %w", err)
+			}
+		}
 		w.alloc.AllocAt(pl.ref.ObjectNum, w.linkDict(pl, n, dest))
 	}
 
@@ -513,9 +540,10 @@ func (w *docWriter) finish(ctx context.Context, tail *Document, producer string,
 	// A file identifier is optional in ISO 32000-1, 14.4 but required by
 	// PDF/A (ISO 19005-2, 6.1.3), and output bytes must depend on the input
 	// alone, so it is derived from the content rather than drawn at random:
-	// SHA-256 over every page's size and content stream and the Info
-	// values, cut to 16 bytes. Both entries are equal: the file is an
-	// original, not an update (14.4).
+	// SHA-256, cut to 16 bytes, over what w.id was fed, the pages' sizes,
+	// boxes and content streams, the form fields, the comments, the
+	// embedded files and the Info values among it. Both entries are equal:
+	// the file is an original, not an update (14.4).
 	sum := w.id.Sum(nil)[:16]
 	id := ast.PdfString(sum)
 	trailer := ast.PdfDict{
@@ -691,12 +719,22 @@ func (w *docWriter) page(ctx context.Context, page *Page, links []Link) error {
 		return fmt.Errorf("writing page %d: %w", i+1, err)
 	}
 	w.charged += pageCost
+	if err := w.mem.ChargeUnits(int64(len(links)), linkCost, "the links of the pages written"); err != nil {
+		return fmt.Errorf("writing page %d: %w", i+1, err)
+	}
+	w.charged += int64(len(links)) * linkCost
 	if w.st != nil {
 		w.st.addPage()
 	}
 	pw := newPageWriter(w, i, page)
 	pw.pageBuf = true
-	defer pw.releaseContent()
+	pw.buf = *bytes.NewBuffer(w.content[:0])
+	defer func() {
+		pw.releaseContent()
+		if pw.buf.Cap() <= contentKept {
+			w.content = pw.buf.Bytes()
+		}
+	}()
 	if err := pw.content(ctx, page.Content); err != nil {
 		return err
 	}

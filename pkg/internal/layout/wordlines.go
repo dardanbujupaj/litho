@@ -263,7 +263,7 @@ func linesSide(g *ditem, s css.Side, bdr css.Border, c typeset.Color, r typeset.
 			}
 		}
 		if band.Width > 0 && band.Height > 0 {
-			g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: rectOps(band), Fill: &typeset.Fill{Color: cols[i]}}})
+			g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: typeset.RectOps(band), Fill: &typeset.Fill{Color: cols[i]}}})
 		}
 	}
 }

@@ -71,7 +71,8 @@ type Box struct {
 
 // Draw returns the fragments of the formula drawn with the left end of
 // its baseline at x, y in the caller's coordinates, y downward. Each call
-// returns new fragments the caller may change.
+// returns new fragments the caller may change, but for the glyphs of
+// their text runs, which every call shares.
 func (b *Box) Draw(x, y float64) []typeset.Fragment {
 	if b == nil || b.root == nil {
 		return nil
@@ -82,9 +83,12 @@ func (b *Box) Draw(x, y float64) []typeset.Fragment {
 }
 
 // Layout lays root out, its style being st when root.Style is nil. The
-// box depends on the tree, st and the setter's fonts alone. It returns
-// ctx's error when ctx ends first, and an error when the fonts hold no
-// face at all.
+// box depends on the tree, st, the setter's fonts and
+// [Setter.BrowserRules] alone. A nil root gives an empty box. It returns
+// ctx's error when ctx ends first, an error when the fonts hold no face
+// at all, one wrapping [limits.ErrInputTooLarge] for elements nested deeper
+// than four times the [models.Limits.MaxConvertDepth] of the budget ctx
+// carries and one wrapping [limits.ErrMemoryBudget] past its memory.
 func (s *Setter) Layout(ctx context.Context, root *Element, st Style) (*Box, error) {
 	if root == nil {
 		return &Box{}, nil
@@ -95,7 +99,7 @@ func (s *Setter) Layout(ctx context.Context, root *Element, st Style) (*Box, err
 	if st.Size <= 0 {
 		return nil, fmt.Errorf("laying out a formula at size %g: %w", st.Size, errInvalidStyle)
 	}
-	l := &layouter{ctx: ctx, s: s, mem: limits.BudgetFrom(ctx)}
+	l := newLayouter(ctx, s)
 	b := l.layoutRoot(root, &st)
 	if l.err != nil {
 		return nil, l.err
@@ -109,10 +113,12 @@ var errInvalidStyle = errors.New("invalid formula style")
 // layouter lays one formula out. It does not outlive the [Setter.Layout]
 // call that makes it, whose context it holds.
 type layouter struct {
-	ctx      context.Context
-	s        *Setter
-	mem      *limits.Budget
-	err      error
+	ctx context.Context
+	s   *Setter
+	mem *limits.Budget
+	err error
+	// maxDepth is the deepest nesting it follows ([depthLimit]).
+	maxDepth int
 	warnings []typeset.Warning
 	warned   map[string]bool
 	// elements counts the elements laid out, charged those the budget
@@ -122,10 +128,22 @@ type layouter struct {
 	// [layouter.spaceLike] found of each element.
 	cores  map[*Element]*Element
 	spaces map[*Element]bool
+	// operators keeps what [layouter.operatorOf] read of each mo element, and
+	// prescripts what [layouter.prescriptsAt] found of each mmultiscripts.
+	operators  map[formOperator]dictionaryOperator
+	prescripts map[*Element]int
+	// looked counts the elements these read before the layout reaches them.
+	looked int
 	// boxes keeps the boxes a [Measurer] laid out, nil for a layouter that
 	// lays one formula out, and kept counts those of charged they hold.
 	boxes map[*Element]measuredBox
 	kept  int
+}
+
+// newLayouter returns a layouter of s under ctx and the budget it carries.
+func newLayouter(ctx context.Context, s *Setter) *layouter {
+	mem := limits.BudgetFrom(ctx)
+	return &layouter{ctx: ctx, s: s, mem: mem, maxDepth: depthLimit(mem)}
 }
 
 // warn records a warning once per message.
@@ -177,8 +195,8 @@ func textStyle(st *Style) text.Style {
 }
 
 // maxSize is the largest font size text is shaped at, the bound of
-// [text.Style.Size].
-const maxSize = 1000
+// [text.Style.Size], and the largest a mathsize sets.
+const maxSize = text.MaxFontSize
 
 // faceOf returns the first available font of st, nil when none loads.
 func (l *layouter) faceOf(st *Style) *face {
@@ -233,6 +251,10 @@ func (l *layouter) loadFace(tf *text.Face) *face {
 	f.xHeight = f.upem / 2
 	records, err := truetype.ParseTableDirectory(ts.Program)
 	if err != nil {
+		// The face keeps the metrics of a font that records none.
+		if l.s.logger != nil {
+			l.s.logger.Debug("formula: unreadable table directory", slog.String("face", ts.Key), slog.Any("error", err))
+		}
 		return f
 	}
 	if os2, err := truetype.TableData(ts.Program, records, "OS/2"); err == nil {

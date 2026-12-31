@@ -95,7 +95,7 @@ func TestResolveDestinationPageForms(t *testing.T) {
 	}
 }
 
-// TestResolveDestinationPageSelfReference pins the depth cap. A destination
+// TestResolveDestinationPageSelfReference pins that a cycle ends. A destination
 // dictionary whose /D points back at itself recursed until the goroutine stack
 // overflowed, and Go cannot recover from that: a 700-byte file killed the
 // process through the public Bookmarks and Annotations calls.

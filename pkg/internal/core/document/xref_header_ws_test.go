@@ -44,7 +44,7 @@ func TestValidateObjectHeaderFormat_WhiteSpaceSeparator(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewDocument: %v", err)
 		}
-		return doc.validateObjectHeaderFormat(int64(one), 1)
+		return doc.ValidateObjectHeaderFormat(t.Context(), int64(one), 1)
 	}
 
 	cases := []struct {
@@ -93,7 +93,7 @@ func TestValidateObjectHeaderFormat_StillReportsRealDefects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDocument: %v", err)
 	}
-	got := doc.validateObjectHeaderFormat(int64(one), 1)
+	got := doc.ValidateObjectHeaderFormat(t.Context(), int64(one), 1)
 	if len(got) == 0 {
 		t.Fatal("obj keyword followed by a space must still be reported")
 	}

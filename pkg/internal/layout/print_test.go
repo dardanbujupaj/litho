@@ -26,6 +26,12 @@ func TestContentWidth_ScrollableOverflow(t *testing.T) {
 		{"lines clipped by their box", doc(el(sty(width(10), hidden, white), txt(sty(white), "aaaaaaaa"))), px(20)},
 		{"margin-left moves the box", doc(el(sty(margin(0, 0, 0, 15), width(10), height(5)))), px(25)},
 		{"floats count", doc(el(sty(float(css.FloatLeft), width(30), height(5)))), px(30)},
+		{"an empty block", doc(el(sty(height(5))), el(sty(width(50)))), px(20)},
+		{"a block of no width past the edge", doc(el(sty(height(5))), el(sty(margin(0, 0, 0, 50), width(0), height(5)))), px(20)},
+		{"a block of no height with a block in it", doc(el(sty(width(50), height(0)), el(sty(width(10), height(0)), el(sty(width(5), height(5)))))), px(50)},
+		{"a block of no height with a float in it", doc(el(sty(width(50)), el(sty(float(css.FloatLeft), width(5), height(5))))), px(50)},
+		{"a block of no height with text in it", doc(el(sty(width(50), height(0)), txt(sty(), "a"))), px(50)},
+		{"a block of no height with a positioned box in it", doc(el(sty(height(5))), el(sty(width(50)), el(sty(abs(math.NaN(), math.NaN(), math.NaN(), math.NaN()), width(5), height(5))))), px(20)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

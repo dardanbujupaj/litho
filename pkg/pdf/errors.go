@@ -46,6 +46,16 @@ var (
 	// message reads "not a valid PDF document: <reason>". [Open] and
 	// [OpenFile] return it when no catalog is found; a method that needs the
 	// pages returns it when no page tree is.
+	//
+	// It is also returned, wrapped with the object number, for a stream of an
+	// encrypted document that the key does not decrypt, its data being no
+	// ciphertext (7.6.2). A write that copies the document in full fails on
+	// one, and so do [Split], [Merge], [Compose], [Reader.EmbeddedFiles] and
+	// the opening of a file it lists, rather than pass the encrypted bytes for
+	// content or leave out the pages the stream holds. [Reader.ExtractText],
+	// [Reader.RenderPage] and the validations go on without the stream, as
+	// they do without one damaged otherwise. A /Metadata stream stored in the
+	// clear is read as it is stored.
 	ErrMalformedPDF = document.ErrMalformedPDF
 
 	// ErrInternalPanic is returned when an unexpected panic was recovered
@@ -93,14 +103,16 @@ var (
 	ErrImageNotDecodable = errors.New("image cannot be decoded")
 
 	// ErrRenderTooLarge is returned, wrapped, by [Reader.RenderPage] when the
-	// render exceeds its budget. It does so in three cases:
+	// render exceeds a budget:
 	//
 	//   - the page at the requested resolution holds more than
 	//     [github.com/gotenberg/litho/pkg/models.Limits.MaxRenderPixels] pixels;
 	//   - the clips it keeps at once hold more than eight times that;
-	//   - its content runs more operators than one render allows.
+	//   - its content runs more operators than one render allows;
+	//   - content it draws passes a limit no reading of it fits. A
+	//     [LimitError] names the field to raise.
 	//
-	// Raising MaxRenderPixels or lowering the resolution reads the first two.
+	// Raising MaxRenderPixels or lowering the resolution draws the first two.
 	ErrRenderTooLarge = page.ErrTooLarge
 
 	// ErrInvalidRenderOptions is returned, wrapped, by [Reader.RenderPage]
@@ -538,9 +550,8 @@ var (
 	ErrInvalidRedactOptions = errors.New("invalid redaction options")
 
 	// ErrPageDeletionIncomplete is returned by [Writer.WriteTo] when
-	// [Writer.DeletePages] could not walk one of the document's reference
-	// structures to the bottom, because it nests deeper than that prune's depth
-	// bound.
+	// [Writer.DeletePages] could not walk the document's structure tree to the
+	// bottom, because it nests deeper than 16,384 levels.
 	//
 	// Deleting a page means unhooking every reference that reaches it:
 	//
@@ -555,8 +566,8 @@ var (
 	// bytes. That is worse than refusing for a caller deleting a page to remove
 	// what is on it. Nothing is written.
 	//
-	// Real documents nest a few dozen levels in any of these structures, so
-	// none of them reaches this.
+	// The other structures are walked to the bottom whatever their depth. Real
+	// structure trees nest a few dozen levels, so none of them reaches this.
 	ErrPageDeletionIncomplete = errors.New("page deletion incomplete: a prune stopped at its depth bound, so the deleted page would survive in the output")
 
 	// ErrAutoTagAlreadyTagged is what
@@ -600,20 +611,6 @@ var (
 	// [Writer.AutoTag] left the document alone because it would take more than
 	// 524,288 structure elements, which are 5,000 dense pages.
 	ErrAutoTagTooManyElements = tagging.ErrTooManyElements
-
-	// ErrAttachmentTreeIncomplete is returned by [Writer.WriteTo],
-	// [Split] and [Merge] when the document's /EmbeddedFiles name tree nests
-	// deeper than the attachment walk reads.
-	//
-	// Adding, removing, splitting and merging all rebuild that tree from what
-	// the walk collected, so an entry below the bound would be absent from the
-	// rebuilt tree: adding one attachment would destroy the others, and a split
-	// or merge would carry none of them across. The same truncation makes
-	// [Writer.RemoveAttachment] match nothing and report success having removed
-	// nothing. Every outcome is silent data loss or a false success, so litho
-	// refuses and writes nothing. Real trees nest two or three levels, so no
-	// ordinary document reaches this.
-	ErrAttachmentTreeIncomplete = errors.New("attachment tree incomplete: the embedded-files tree nests deeper than the attachment walk reads, so rebuilding it would drop entries")
 
 	// ErrNameHoldsNull is returned, wrapped with the name, by
 	// [Writer.WriteTo], [Split] and [Merge] when an object they write holds
@@ -996,8 +993,10 @@ var (
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes] bytes: by
 	// [Reader.DecodeImage] and an image's Decode function alongside
 	// [ErrImageNotDecodable], by [Writer.ConvertColors] alongside
-	// [ErrColorConversionRefused], and by the Open function of an image or an
-	// embedded file.
+	// [ErrColorConversionRefused], by the Open function of an image or an
+	// embedded file, and by the calls that read or draw a page, for a stream
+	// the page is made of: its content, a form, a pattern, a glyph procedure,
+	// a font program.
 	ErrStreamTooLarge = filter.ErrDecompressionBomb
 
 	// ErrDamagedStream is returned, wrapped in an error naming the filter and
@@ -1016,8 +1015,17 @@ var (
 	// than a quarter of
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes]: by
 	// [Reader.ExtractText] and the other calls that read a page's operators,
-	// and by [Writer.Redact] alongside [ErrRedactionRefused]. Validation and
-	// remediation read such a page as they read a damaged one instead.
+	// and by [Writer.Redact] alongside [ErrRedactionRefused]. The calls that
+	// read the text of a page, and [Writer.WriteTo] for a [Writer.AutoTag],
+	// return it too when the page draws a form nested deeper than
+	// [github.com/gotenberg/litho/pkg/models.Limits.MaxFormDepth], forms whose
+	// content, counted each time they are drawn, takes more than that quarter, or
+	// more glyphs than [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes]
+	// allows a page, 2,097,152 by default, and [Reader.ExtractTables] when a
+	// table has more cells than it allows, 4,194,304 by default.
+	// Validation answers for a page of more content than the quarter as for a
+	// damaged one instead, and reports it as not checked
+	// ([WithUncheckedReport]); remediation leaves it as it is.
 	// [Writer.WriteTo] for a [Writer.StampPDF], and [Compose], return it for
 	// a source page whose content takes more than the whole of MaxStreamBytes:
 	// they draw the page as one stream and parse none of its operators.
@@ -1028,11 +1036,12 @@ var (
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes], and
 	// never less than 16 MiB, in memory: by the calls that need that object,
 	// such as [Reader.PageCount] and every call that needs the pages when it
-	// is the root of the page tree. A page, a field, an annotation, a font
-	// or an outline item past it is skipped as a damaged one is, and the call
-	// succeeds without it. The same error wraps [ErrMalformedPDF] too, so a
-	// caller that only tests for a damaged file reads it as one. A Reader
-	// opened with a larger MaxStreamBytes reads the object.
+	// is a node of the page tree, those that list the form, the outline or
+	// the annotations it belongs to, those that read or draw a page made of
+	// it, and those that copy it ([Merge], [Split], [Writer.WriteTo]). The
+	// same error wraps [ErrMalformedPDF] too, so a caller that only tests for
+	// a damaged file reads it as one. A Reader opened with a larger
+	// MaxStreamBytes reads the object.
 	ErrObjectTooLarge = document.ErrObjectTooLarge
 
 	// ErrImageTooLarge is returned, wrapped alongside [ErrImageNotDecodable],
@@ -1211,20 +1220,26 @@ func (e *EditError) Unwrap() error {
 	return e.Err
 }
 
-// LimitError reports a limit a [Conversion] reached that a field of
+// LimitError reports a limit that a field of
 // [github.com/gotenberg/litho/pkg/models.Limits] raises. Use [errors.As] to
-// extract it: every conversion that fails on such a limit returns one. A
-// failure without one, such as a cap of the source's own format or a field
-// already at its ceiling, goes away with no larger limit.
+// extract it: every [Conversion] that fails on such a limit returns one, and so
+// does a call that reads a page, draws it, rewrites it or copies its objects
+// ([Reader.ExtractText], [Reader.RenderPage], [Writer.FlattenTransparency],
+// [Writer.Redact], [Writer.WriteTo], [Merge], [Split]): what a limit refuses is
+// sound, and no such call leaves it out. A failure without one, such as a cap
+// of the source's own format or a field already at its ceiling, goes away with
+// no larger limit.
 //
 // It wraps the sentinel of the limit: [ErrConvertInputTooLarge],
-// [ErrConvertMemoryBudget], [ErrConvertOutputTooLarge] or
-// [ErrConvertTooManyPages]. Concurrent reads of a value are safe.
+// [ErrConvertMemoryBudget], [ErrConvertOutputTooLarge],
+// [ErrConvertTooManyPages], [ErrRenderTooLarge], [ErrPageContentTooLarge],
+// [ErrStreamTooLarge], [ErrObjectTooLarge] or [ErrImageTooLarge].
+// Concurrent reads of a value are safe.
 type LimitError struct {
 	// Field is the name of the field of
 	// [github.com/gotenberg/litho/pkg/models.Limits] to raise, such as
 	// "MaxConvertPages". Its documentation gives the ceiling it can be raised
-	// to ([WithConvertLimits] sets it).
+	// to ([WithLimits] and [WithConvertLimits] set it).
 	Field string
 
 	err error
@@ -1246,7 +1261,7 @@ func (e *LimitError) Unwrap() error {
 	return e.err
 }
 
-// limitError returns err, the error a conversion under l ends with, as a
+// limitError returns err, the error an operation under l ends with, as a
 // [LimitError] when a field of the limits raises what it reports, one l does
 // not hold at its ceiling.
 func limitError(err error, l models.Limits) error {
@@ -1256,6 +1271,22 @@ func limitError(err error, l models.Limits) error {
 		return err
 	}
 	return &LimitError{Field: field, err: err}
+}
+
+// nameLimit has *err, the error a method reading readers ends with, name the
+// limit it reports, one a caller can still raise on a reader ([limitError]). A
+// method that reads content or copies objects defers it with the address of its
+// named error.
+func nameLimit(err *error, readers ...*Reader) {
+	for _, r := range readers {
+		var known *LimitError
+		if *err == nil || errors.As(*err, &known) {
+			return
+		}
+		if r != nil && r.doc != nil {
+			*err = limitError(*err, r.doc.Limits())
+		}
+	}
 }
 
 // invalidInputErrors lists the sentinels the caller causes: a document litho
@@ -1322,7 +1353,6 @@ var invalidInputErrors = []error{
 	ErrAutoTagUnreadableContent,
 	ErrAutoTagNothingToTag,
 	ErrAutoTagTooManyElements,
-	ErrAttachmentTreeIncomplete,
 	ErrNameHoldsNull,
 	ErrRemediationBrokePDF,
 	ErrRemediationUnverified,

@@ -1,23 +1,14 @@
 package ods
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	imgcolor "image/color"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
-	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/metafile"
 	"github.com/gotenberg/litho/pkg/internal/odf"
-	"github.com/gotenberg/litho/pkg/internal/svg"
-	"github.com/gotenberg/litho/pkg/internal/text"
-	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -54,37 +45,44 @@ func (r *reader) drawing(ts *tableState, el *odf.Element, at *sheet.Anchor, dept
 		case el.Is(odf.NSDraw, "control"):
 			r.control(ts, el, at)
 		case shapeElement(el):
+			r.shadowLeftOut(el)
 			r.shape(ts, el, at)
 		default:
 			r.warn("shapes", warn.ContentUnsupported, warn.Omitted, "drawing shapes of this kind are not drawn")
 		}
 		return
 	}
+	r.shadowLeftOut(el)
 	d := sheet.Drawing{Name: el.A(odf.NSDraw, "name"), Alt: odf.Describe(el), Decorative: r.decorative(el), Unbounded: true}
+	img := el.Child(odf.NSDraw, "image")
+	// read is set for an object of a kind the conversion draws: what it
+	// does not draw of it is warned of.
+	read := false
 	if obj := el.Child(odf.NSDraw, "object"); obj != nil {
 		if pic, alt, ok := r.formula(obj); ok {
+			read = true
 			d.Picture, d.Formula = pic, pic != nil
 			if d.Alt == "" {
 				d.Alt = alt
 			}
 		} else {
-			d.Chart = r.object(obj)
+			d.Chart, read = r.object(obj, img != nil)
 		}
 	}
 	if d.Chart == nil && !d.Formula {
-		img := el.Child(odf.NSDraw, "image")
 		if img == nil {
 			if tb := el.Child(odf.NSDraw, "text-box"); tb != nil {
 				r.textBox(ts, el, tb, at)
-			} else if el.Child(odf.NSDraw, "object") == nil && el.Child(odf.NSDraw, "object-ole") != nil {
-				r.warn("ole-objects", warn.ContentUnsupported, warn.Omitted, "embedded OLE objects are not drawn")
+			} else {
+				r.undrawnFrame(el, read)
 			}
 			return
 		}
+		r.replaced(el, read)
 		// A frame whose picture is not drawn, linked from outside the
 		// package or in a format litho does not read, keeps its place:
 		// Calc prints the pages it covers ([sheet.Drawing.Picture] nil).
-		d.Picture = r.framePicture(el)
+		d.Picture = r.styledPicture(el, r.framePicture(el))
 	}
 	x, _ := odf.Length(el.A(odf.NSSVG, "x"))
 	y, _ := odf.Length(el.A(odf.NSSVG, "y"))
@@ -119,23 +117,24 @@ func (r *reader) drawing(ts *tableState, el *odf.Element, at *sheet.Anchor, dept
 // object returns the chart a draw:object embeds (ODF 1.3, Part 3,
 // 10.4.6): the object directory its xlink:href names whose manifest media
 // type is a chart's, or the inline office:document of a flat document
-// that says it is one; nil for any other object, whose replacement
-// picture, a sibling draw:image, is drawn instead.
-func (r *reader) object(obj *odf.Element) *chart.Chart {
+// that says it is one, nil for one that does not parse; false for any other
+// object. The replacement picture of an object that is not drawn, a sibling
+// draw:image, which replaced says it has, is drawn instead.
+func (r *reader) object(obj *odf.Element, replaced bool) (*chart.Chart, bool) {
 	if inline := obj.Child(odf.NSOffice, "document"); inline != nil {
 		if inline.A(odf.NSOffice, "mimetype") == odf.MimeChart {
-			return r.chartOf("", inline)
+			return r.chartOf("", inline, replaced), true
 		}
-		return nil
+		return nil, false
 	}
 	dir := strings.TrimSuffix(strings.TrimPrefix(obj.A(odf.NSXLink, "href"), "./"), "/")
 	if dir == "" || strings.Contains(dir, "://") {
-		return nil
+		return nil, false
 	}
 	if r.pkg.MediaType(dir+"/") == odf.MimeChart || r.pkg.MediaType(dir) == odf.MimeChart {
-		return r.chartOf(dir, nil)
+		return r.chartOf(dir, nil, replaced), true
 	}
-	return nil
+	return nil, false
 }
 
 // chartOf reads the chart document of a draw:object: the package
@@ -143,7 +142,7 @@ func (r *reader) object(obj *odf.Element) *chart.Chart {
 // nil with a warning when it does not parse. The chart's warnings become
 // the document's, and its series read the sheets' cells through
 // [reader.rangeValues] when the chart holds no data table of its own.
-func (r *reader) chartOf(dir string, inline *odf.Element) *chart.Chart {
+func (r *reader) chartOf(dir string, inline *odf.Element, replaced bool) *chart.Chart {
 	var (
 		c   *chart.Chart
 		err error
@@ -155,6 +154,10 @@ func (r *reader) chartOf(dir string, inline *odf.Element) *chart.Chart {
 	}
 	if err != nil {
 		if r.stop(err) {
+			return nil
+		}
+		if replaced {
+			r.warn("chart-malformed", warn.PartMalformed, warn.Approximated, "a chart does not parse and is drawn as its replacement picture: "+err.Error())
 			return nil
 		}
 		r.warn("chart-malformed", warn.PartMalformed, warn.Omitted, "a chart does not parse and is left out: "+err.Error())
@@ -341,12 +344,12 @@ func (r *reader) liveValues(ref string, visible bool) []chart.Value {
 		return nil
 	}
 	if visible {
-		if out := sheet.ChartVisibleValues(limits.BudgetFrom(r.ctx), sh, rg); out != nil {
+		if out := sheet.ChartVisibleValues(r.ctx, sh, rg); out != nil {
 			return out
 		}
 		return []chart.Value{}
 	}
-	return sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, rg)
+	return sheet.ChartValues(r.ctx, sh, rg)
 }
 
 // liveGrid returns the cells of the range ref of rows and columns row by
@@ -359,7 +362,7 @@ func (r *reader) liveGrid(ref string, visible bool) [][]chart.Value {
 		return nil
 	}
 	rows, cols := rg.LastRow-rg.FirstRow+1, rg.LastColumn-rg.FirstColumn+1
-	vals := sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, rg)
+	vals := sheet.ChartValues(r.ctx, sh, rg)
 	if int64(len(vals)) != int64(rows)*int64(cols) || visible && len(r.visibleValues(sh, rg)) != len(vals) {
 		return nil
 	}
@@ -373,8 +376,7 @@ func (r *reader) liveGrid(ref string, visible bool) [][]chart.Value {
 // visibleValues is [sheet.ChartVisibleValues] for a caller that only
 // counts them.
 func (r *reader) visibleValues(sh *sheet.Sheet, rg sheet.Range) []chart.Value {
-	mem := limits.BudgetFrom(r.ctx)
-	return sheet.ReleaseChartValues(mem, sheet.ChartVisibleValues(mem, sh, rg))
+	return sheet.ReleaseChartValues(limits.BudgetFrom(r.ctx), sheet.ChartVisibleValues(r.ctx, sh, rg))
 }
 
 // rangeValues returns the values of the cells the cell range address ref
@@ -387,7 +389,7 @@ func (r *reader) rangeValues(ref string) []chart.Value {
 	if !ok {
 		return nil
 	}
-	return sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, rg)
+	return sheet.ChartValues(r.ctx, sh, rg)
 }
 
 // cellRange returns the sheet and the cells a cell range address names,
@@ -492,156 +494,12 @@ func (r *reader) framePicture(el *odf.Element) *layout.Picture {
 // decodePicture reads and decodes one picture: PNG, JPEG, GIF, BMP, TIFF,
 // SVG, EMF or WMF; the StarView metafile is not drawn.
 func (r *reader) decodePicture(img *odf.Element) *layout.Picture {
-	data, err := r.pkg.PictureBytes(r.ctx, img)
-	switch {
-	case errors.Is(err, odf.ErrExternalPicture):
-		r.warn("external-picture", warn.PictureMissing, warn.Omitted, "a linked picture outside the package is not fetched")
-		return nil
-	case r.stop(err):
-		return nil
-	case err != nil:
-		r.warn("missing-picture", warn.PictureMissing, warn.Omitted, fmt.Sprintf("a picture is not read: %v", err))
-		return nil
-	}
-	if odf.IsPDF(data) {
-		// Calc prints an embedded PDF's first page as the page itself, its
-		// text text, ahead of the frame's bitmap replacement.
-		src, err := typeset.PDFPageImage(r.ctx, data, 0)
-		if err != nil {
-			if r.stop(err) {
-				return nil
-			}
-			// The frame warns, drawing its replacement picture if it has
-			// one (see [reader.framePicture]).
-			r.pdfErr = err
-			return nil
-		}
-		return &layout.Picture{Width: float64(src.Width), Height: float64(src.Height), Source: src}
-	}
-	if name := metafile.Format(data); name != "" {
-		mf, err := metafile.Parse(r.ctx, data, metafile.Options{Fonts: r.fonts, Fallback: text.FallbackLibreOffice})
-		if err != nil {
-			if r.stop(err) {
-				return nil
-			}
-			r.warn("picture-"+strings.ToLower(name), warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture is not drawn: %v", name, err))
-			return nil
-		}
-		svg.Collect(r.ctx, mf, metafile.Label(data, img.A(odf.NSXLink, "href")))
-		return &layout.Picture{Width: max(mf.Width, minMetafileSide), Height: max(mf.Height, minMetafileSide), Vector: mf.Draw, Held: &mf.Held}
-	}
-	if vectorFormat(data) == "SVM" {
-		r.warn("picture-svm", warn.PictureFormatUnsupported, warn.Omitted, "SVM pictures are not drawn")
-		return nil
-	}
-	if imagefile.Sniff(data) == imagefile.SVG {
-		doc, err := svg.Parse(r.ctx, data, svg.Options{Fonts: r.fonts})
-		if err != nil {
-			if r.stop(err) {
-				return nil
-			}
-			r.warn("svg", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("an SVG picture is not drawn: %v", err))
-			return nil
-		}
-		svg.Collect(r.ctx, doc, svg.PictureLabel(img.A(odf.NSXLink, "href")))
-		s := doc.Size()
-		w, h := s.Width, s.Height
-		if !s.HasWidth || !s.HasHeight || w <= 0 || h <= 0 {
-			w, h = svgDefaultWidth, svgDefaultHeight
-		}
-		return &layout.Picture{Width: w, Height: h, Vector: doc.Draw}
-	}
-	if name := odf.UndrawnFormat(data); name != "" {
-		r.warn("picture-"+strings.ToLower(name), warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("%s pictures are not drawn", name))
-		return nil
-	}
-	cfg, format, err := imagefile.DecodeConfig(data)
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		r.warn("picture-format", warn.PictureFormatUnsupported, warn.Omitted, "a picture in an unknown format is not drawn")
-		return nil
-	}
-	tooLarge := limits.BudgetFrom(r.ctx).CheckPicture(cfg.Width, cfg.Height)
-	pic := &layout.Picture{Width: float64(cfg.Width) * css.Pt, Height: float64(cfg.Height) * css.Pt}
-	if limits.Stops(tooLarge) {
-		// Strict limits: the picture is not read reduced.
-		r.stop(fmt.Errorf("%s: %w", odf.PictureLabel(img.A(odf.NSXLink, "href")), tooLarge))
-		return nil
-	}
-	if tooLarge != nil {
-		pic, _ = r.reducedPicture(pic, data, tooLarge)
-		return pic
-	}
-	if format == "jpeg" && (cfg.ColorModel == imgcolor.GrayModel || cfg.ColorModel == imgcolor.YCbCrModel || cfg.ColorModel == imgcolor.CMYKModel) {
-		src, err := typeset.JPEGImage(r.ctx, data)
-		if err != nil {
-			if r.stop(err) {
-				return nil
-			}
-			r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, "a jpeg picture does not decode")
-			return nil
-		}
-		pic.Source = src
-		return pic
-	}
-	if format == "png" {
-		src, ok, err := typeset.PNGImage(r.ctx, data, nil)
-		if err != nil {
-			if r.stop(err) {
-				return nil
-			}
-			r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a png picture does not encode: %v", err))
-			return nil
-		}
-		if ok {
-			pic.Source = src
-			return pic
-		}
-	}
-	if !imagefile.DecodeFits(r.ctx, data, cfg) {
-		if pic, done := r.reducedPicture(pic, data, nil); done {
-			return pic
-		}
-	}
-	im, err := imagefile.Decode(r.ctx, data)
-	if err != nil {
-		if r.stop(err) {
-			return nil
-		}
-		r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture does not decode", format))
-		return nil
-	}
-	src, err := imagefile.EncodeDecoded(r.ctx, im)
-	if err != nil {
-		if r.stop(err) {
-			return nil
-		}
-		r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture does not encode: %v", format, err))
-		return nil
-	}
-	pic.Source = src
+	d := odf.PictureDecoder{Fonts: r.fonts, Warn: r.warn, Stop: r.stop}
+	// The frame warns of a PDF that does not draw, drawing its replacement
+	// picture if it has one (see [reader.framePicture]).
+	pic, err := d.Picture(r.ctx, r.pkg, img.A(odf.NSXLink, "href"), img.Child(odf.NSOffice, "binary-data"))
+	r.pdfErr = err
 	return pic
-}
-
-// svgDefaultWidth and svgDefaultHeight are the size of an SVG picture that
-// gives none: 300 by 150 pixels, a replaced element's default object size
-// (CSS 2.1, 10.3.2 and 10.6.2).
-const (
-	svgDefaultWidth  = 300 * css.Pt
-	svgDefaultHeight = 150 * css.Pt
-)
-
-// minMetafileSide is the smallest side a metafile picture takes, in
-// points: the layout refuses a picture without a positive size.
-const minMetafileSide = 1e-3
-
-// vectorFormat names the StarView metafile, which is not drawn: "SVM", ""
-// for anything else. The Windows metafiles, EMF and WMF, are drawn by
-// package metafile.
-func vectorFormat(d []byte) string {
-	if bytes.HasPrefix(d, []byte("VCLMTF")) {
-		return "SVM"
-	}
-	return ""
 }
 
 // ref is a cell address, 0-based.
@@ -777,28 +635,4 @@ func splitRanges(v string) []string {
 // marks it as carrying no meaning ([odf.Decorative]).
 func (r *reader) decorative(el *odf.Element) bool {
 	return odf.Decorative(r.styles.Resolve(odf.ScopeContent, odf.FamilyGraphic, el.A(odf.NSDraw, "style-name"), odf.GraphicProps))
-}
-
-// reducedPicture reads the picture data reduced into pic
-// (imagefile.ReducedPicture): one past the pixel cap, which tooLarge
-// reports, or else one the memory budget cannot hold decoded. It returns
-// pic with a warning, or nil when the picture does not decode, with a
-// warning, or stops the conversion, as one past the pixel cap that cannot be
-// read reduced does; done is false only for a picture the budget
-// cannot hold that cannot be read reduced, which the caller decodes as
-// before, so that the budget refuses it.
-func (r *reader) reducedPicture(pic *layout.Picture, data []byte, tooLarge error) (_ *layout.Picture, done bool) {
-	src, note, err := imagefile.ReducedPicture(r.ctx, data, tooLarge != nil)
-	switch {
-	case err == nil:
-		pic.Source = src
-		r.warn("picture-reduced", warn.LimitReached, warn.Approximated, note)
-		return pic, true
-	case r.stop(err):
-	case tooLarge == nil && errors.Is(err, imagefile.ErrUnreducible):
-		return nil, false
-	default:
-		r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture does not decode: %v", err))
-	}
-	return nil, true
 }

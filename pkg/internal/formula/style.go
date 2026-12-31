@@ -1,6 +1,7 @@
 package formula
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -72,7 +73,7 @@ func (l *layouter) derive(e *Element, p *Element, i int, pst *Style) *Style {
 			(p.Name == "mover" || p.Name == "munderover") && nth == 1 && p.attrIs("accent", "true"):
 			st.Cramped = true
 		case p.Name == "mmultiscripts":
-			st.Cramped = multiscriptCramped(p, i, pst.Cramped)
+			st.Cramped = l.multiscriptCramped(p, i, pst.Cramped)
 		}
 	}
 	switch e.Name {
@@ -140,6 +141,7 @@ func (l *layouter) derive(e *Element, p *Element, i int, pst *Style) *Style {
 	case !inheritSize:
 		st.Size = float64(pst.Size * l.depthScale(pst, pst.Depth, st.Depth))
 	}
+	st.Size = settableSize(st.Size, pst.Size)
 	if e.Name == "mtd" {
 		// mtd { padding: 0.5ex 0.4em }, in the cell's own font.
 		ex := st.Size / 2
@@ -155,15 +157,10 @@ func (l *layouter) derive(e *Element, p *Element, i int, pst *Style) *Style {
 // mmultiscripts p (MathML Core, 3.4.4): compact at an even position before
 // mprescripts and at an odd one after it, inherited at an even one after
 // it.
-func multiscriptCramped(p *Element, i int, inherited bool) bool {
+func (l *layouter) multiscriptCramped(p *Element, i int, inherited bool) bool {
 	nth := i + 1
-	after := false
-	for _, c := range p.Children[:i] {
-		if c.Name == "mprescripts" {
-			after = true
-			break
-		}
-	}
+	at := l.prescriptsAt(p)
+	after := at >= 0 && at < i
 	switch {
 	case after && nth%2 == 0:
 		return inherited
@@ -173,6 +170,20 @@ func multiscriptCramped(p *Element, i int, inherited bool) bool {
 		return true
 	}
 	return inherited
+}
+
+// prescriptsAt returns the index of the first mprescripts among the children
+// of p, -1 for none. Results are kept, since each child asks.
+func (l *layouter) prescriptsAt(p *Element) int {
+	if at, ok := l.prescripts[p]; ok {
+		return at
+	}
+	at := slices.IndexFunc(p.Children, func(c *Element) bool { return !l.look() || c.Name == "mprescripts" })
+	if l.prescripts == nil {
+		l.prescripts = map[*Element]int{}
+	}
+	l.prescripts[p] = at
+	return at
 }
 
 // depthScale returns the factor font-size: math scales the inherited font
@@ -220,6 +231,20 @@ func (l *layouter) depthScale(pst *Style, a, b int) float64 {
 // by. Not spec-mandated: 0.71 to that power is below the smallest font
 // size anything prints at, and the exponent stays a small integer.
 const maxDepthSteps = 64
+
+// minSize is the smallest font size an element derives from its parent's, a
+// billionth of a point. Overflow guard, not spec-mandated: MathML Core bounds
+// neither math-depth nor the sizes it gives (4.5), and sixty-odd scripts nested
+// in one another at 10 points, where a formula has a few, stay above it. Nothing
+// so small shows on a page, and a division by it stays finite.
+const minSize = 1e-9
+
+// settableSize returns the font size of an element whose parent's is
+// inherited, size held between [minSize] and [maxSize]: script levels nested in
+// one another multiply it without end. A larger inherited size may stay.
+func settableSize(size, inherited float64) float64 {
+	return min(max(size, minSize), max(maxSize, inherited))
+}
 
 // parseScriptLevel reads a scriptlevel attribute: +U, -U or U, U an
 // unsigned integer (MathML Core, 2.1.6). rel reports +U and -U, which add

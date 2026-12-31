@@ -3,6 +3,8 @@ package css
 import (
 	"maps"
 	"math"
+
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // propID names a longhand. The cascade computes longhands in this order:
@@ -677,7 +679,7 @@ func parseOpacity(v []token, _ *declCtx) (any, bool) {
 	if !ok {
 		return nil, false
 	}
-	return clamp01(n), true
+	return numeric.Unit(n), true
 }
 
 // borderWidthKeywords are thin, medium and thick (CSS Backgrounds 3,
@@ -1244,7 +1246,7 @@ var breakValues = map[string]Break{
 var boxEdges = map[string]BoxEdge{"border-box": BorderEdge, "padding-box": PaddingEdge, "content-box": ContentEdge}
 
 // parseBgClip parses background-clip, a box or text a layer.
-func parseBgClip(v []token, _ *declCtx) (any, bool) { return bgList(v, bgClipValue) }
+func parseBgClip(v []token, _ *declCtx) (any, bool) { return layerList(v, bgClipValue) }
 
 // bgClipValue parses one layer of background-clip: a <visual-box> or
 // text (CSS Backgrounds 4, 2.1).
@@ -1533,7 +1535,7 @@ func textAlignLastProp() propDef {
 // keyword computes to it.
 func originProp() propDef {
 	def := bgListProp("background-origin", func(v []token, _ *declCtx) (any, bool) {
-		return bgList(v, func(p []token) (BoxEdge, bool) {
+		return layerList(v, func(p []token) (BoxEdge, bool) {
 			k, ok := keyword(p)
 			e, known := boxEdges[k]
 			return e, ok && known

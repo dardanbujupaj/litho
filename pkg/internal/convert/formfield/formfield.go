@@ -176,11 +176,7 @@ const (
 // field's rectangle, and appends the field to the page's Fields, in the
 // order of controls. A control whose Form element it does not find, whose
 // content spans pages, or that shows nothing it can measure, stays printed
-// as it is, with no field; missed counts those. A control past
-// [typeset.MaxFieldsPerPage] fields on its page or [typeset.MaxFields] in
-// the document stays printed as it is too, as a sheet's and a slide's do,
-// rather than failing the conversion; capped counts those, for the
-// converter to warn with [CapMessage]. It fails with an error wrapping
+// as it is, with no field; missed counts those. It fails with an error wrapping
 // typeset.ErrInvalidFont when a face the controls show does not load,
 // which the PDF backend refuses too, and with ctx's error once ctx ends,
 // the fields attached so far left in place.
@@ -235,7 +231,7 @@ func attach(res *layout.Result, c *Control, byPage map[int]formIndex, m *typeset
 	area := typeset.Rect{X: anchor.X - flowSlack, Y: anchor.Y - flowSlack, Width: 2 * flowSlack, Height: flowSlack + maxBaselineDrop}
 	if c.Box && hasBox {
 		const slack = 1
-		area = typeset.Rect{X: box.X - slack, Y: box.Y - slack, Width: box.Width + 2*slack, Height: box.Height + 2*slack}
+		area = box.Grow(slack)
 	}
 	best := byPage[page].nearest(area, typeset.Point{X: anchor.X, Y: anchor.Y})
 	if best == nil || best.pages != 1 {
@@ -403,11 +399,8 @@ func locate(ctx context.Context, pages []*typeset.Page, forms []*formElem, owner
 					}
 				case *typeset.Group:
 					if v != nil && depth < limits.MaxGroupDepth {
-						g := v.Transform
-						if g == (typeset.Matrix{}) {
-							g = typeset.Identity
-						}
-						walk(v.Content, then(g, t), depth+1)
+						g := v.Transform.OrIdentity()
+						walk(v.Content, g.Then(t), depth+1)
 					}
 					continue
 				}
@@ -423,23 +416,11 @@ func locate(ctx context.Context, pages []*typeset.Page, forms []*formElem, owner
 				}
 				if f.page < 0 {
 					f.page = i
-					f.at = typeset.Point{X: float64(t.A*at.X) + float64(t.C*at.Y) + t.E, Y: float64(t.B*at.X) + float64(t.D*at.Y) + t.F}
+					f.at = t.Apply(at)
 				}
 			}
 		}
 		walk(pg.Content, typeset.Identity, 0)
 	}
 	return ctx.Err()
-}
-
-// then returns the transform that applies a, then b.
-func then(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.B*b.C),
-		B: float64(a.A*b.B) + float64(a.B*b.D),
-		C: float64(a.C*b.A) + float64(a.D*b.C),
-		D: float64(a.C*b.B) + float64(a.D*b.D),
-		E: float64(a.E*b.A) + float64(a.F*b.C) + b.E,
-		F: float64(a.E*b.B) + float64(a.F*b.D) + b.F,
-	}
 }

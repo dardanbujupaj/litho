@@ -75,7 +75,7 @@ func FuzzOutline(f *testing.F) {
 			s.Dash = []float64{dashOn, dashOff}
 		}
 		ctm := geom.Matrix{sx, shear, 0, 1, 0, 0}
-		out, err := Outline(path, s, ctm, 0.5)
+		out, err := Outline(nil, path, s, ctm, 0.5)
 		if err != nil {
 			if !errors.Is(err, ErrInvalidStyle) && !errors.Is(err, ErrNonFinite) && !errors.Is(err, ErrTooComplex) {
 				t.Fatalf("unexpected error %v", err)

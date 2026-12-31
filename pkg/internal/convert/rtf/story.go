@@ -64,7 +64,7 @@ func (r *reader) push(s *story, done func(blocks []*ooxml.Element)) {
 	if s.charge == nil {
 		s.charge = r.story.charge
 	}
-	fields := r.fields
+	fields, last, lastNum := r.fields, r.lastLabel, r.lastNum
 	r.story, r.fields = s, nil
 	g := r.group()
 	g.dest, g.para = inBody, r.pard()
@@ -72,6 +72,8 @@ func (r *reader) push(s *story, done func(blocks []*ooxml.Element)) {
 		r.finish(true)
 		blocks := s.blocks
 		r.story, r.fields = s.parent, fields
+		// The paragraphs of another story end no list of this one.
+		r.lastLabel, r.lastNum = last, lastNum
 		done(blocks)
 	})
 }
@@ -95,9 +97,12 @@ func (r *reader) finish(after bool) {
 // addText adds text to the open paragraph. A tab and a line's end, which a
 // source may write as \'09, \'0d and \'0a, are what \tab and \par are.
 func (r *reader) addText(s string) {
-	if n := len(r.fields); n > 0 && r.fields[n-1].code {
-		if f := r.fields[n-1]; len(f.text)+len(s) <= maxSymbolCode {
+	if n := len(r.fields); n > 0 {
+		switch f := r.fields[n-1]; {
+		case f.code && len(f.text)+len(s) <= maxSymbolCode:
 			f.text += s
+		case f.result && strings.TrimSpace(s) != "":
+			f.shown = true
 		}
 	}
 	for s != "" {
@@ -236,7 +241,7 @@ func (r *reader) runPr(p *charProps) *ooxml.Element {
 // paraPr returns the w:pPr of a paragraph of properties p and mark
 // formatted as mark.
 func (r *reader) paraPr(p *paraProps, mark *charProps) *ooxml.Element {
-	key := paraKey{p: *p, mark: *mark}
+	key := paraKey{p: *p, mark: *mark, framed: p.frame.on && r.story.kind != boxStory}
 	key.p.tabKind, key.p.tabLeader = 0, 0
 	if e, ok := r.paraCache[key]; ok {
 		return e

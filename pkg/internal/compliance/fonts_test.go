@@ -103,7 +103,7 @@ func TestCheckSimpleFontWidths_UsedGlyphGating(t *testing.T) {
 	// Explicit code→GID mapping. The check no longer assumes identity for a
 	// nil map (an unresolved cmap must not misread a proportional font), so the
 	// usage-gating cases below supply the mapping they exercise.
-	identMap := map[uint16]uint16{32: 32, 65: 65}
+	identMap := &codeGlyphs{program: map[uint16]uint16{32: 32, 65: 65}}
 
 	t.Run("used char with mismatch fires", func(t *testing.T) {
 		t.Parallel()

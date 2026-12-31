@@ -110,7 +110,9 @@ func (v *validator) comment(m CommentMark) error {
 // the comment covers on the page, or its point. The first mark of a
 // comment carries its thread: a Text annotation in reply to it for each
 // reply (/IRT, Table 170), and, for a resolved comment, a state
-// annotation setting it to Completed in the Review model (12.5.6.3).
+// annotation setting it to Completed in the Review model (12.5.6.3). A
+// PDF 1.4 file has neither: a reply is a comment of its own at its
+// thread's place, and a resolved comment writes no state.
 // Every annotation draws nothing: its appearance stream is empty, so the
 // page shows what it shows without it, and PDF/A's rule that every
 // annotation has one holds (ISO 19005-2, 6.3.3).
@@ -141,7 +143,7 @@ func (w *docWriter) comments(ctx context.Context, page int, height float64, mark
 		if len(m.Lines) > 0 {
 			rect = m.Lines[0]
 			for _, r := range m.Lines[1:] {
-				rect = union(rect, r)
+				rect = rect.Union(r)
 			}
 		}
 		ref, err := w.commentAnnot(ctx, page, height, m, m.Comment, rect, ast.PdfIndirectRef{})
@@ -157,6 +159,9 @@ func (w *docWriter) comments(ctx context.Context, page int, height float64, mark
 		}
 		w.threaded[m.Comment] = true
 		for _, r := range m.Comment.Replies {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("writing page %d: %w", page+1, err)
+			}
 			rr, err := w.commentAnnot(ctx, page, height, m, r, rect, ref)
 			if err != nil {
 				return nil, err
@@ -182,7 +187,7 @@ func (w *docWriter) comments(ctx context.Context, page int, height float64, mark
 // reference. Its dictionary waits for the end of the file
 // ([docWriter.finishComments]).
 func (w *docWriter) commentAnnot(ctx context.Context, page int, height float64, m CommentMark, c *Comment, rect Rect, irt ast.PdfIndirectRef) (ast.PdfIndirectRef, error) {
-	cost := int64(commentCost + len(c.Text) + len(c.Author))
+	cost := commentCost + int64(len(c.Text)) + int64(len(c.Author))
 	if err := w.mem.ChargeUnits(cost, 1, "the comments of the pages written"); err != nil {
 		return ast.PdfIndirectRef{}, fmt.Errorf("writing page %d: %w", page+1, err)
 	}
@@ -278,11 +283,4 @@ func pdfDate(t time.Time, zoned bool) ast.PdfString {
 		}
 	}
 	return ast.PdfString(sb.String())
-}
-
-// union returns the smallest rectangle holding a and b.
-func union(a, b Rect) Rect {
-	x0, y0 := min(a.X, b.X), min(a.Y, b.Y)
-	x1, y1 := max(a.X+a.Width, b.X+b.Width), max(a.Y+a.Height, b.Y+b.Height)
-	return Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }

@@ -34,10 +34,9 @@ import (
 // default text size, 18 points.
 const defaultFontSize = 18
 
-// maxFontSize caps a run's font size, in points. Anti-DoS guard, not
-// spec-mandated: DrawingML stops at 4000 points (20.1.10.81
-// ST_TextFontSize), the text stack at 1000.
-const maxFontSize = 1000
+// maxFontSize caps a run's font size, in points, at the bound of the text
+// stack: DrawingML stops at 4000 points (20.1.10.81 ST_TextFontSize).
+const maxFontSize = text.MaxFontSize
 
 // FallbackFamily is the face a run falls back to when none of its
 // families is installed and no metric alias serves them, the face Impress
@@ -100,8 +99,8 @@ const (
 const powerPointScriptScale = 2.0 / 3
 
 // scriptScale returns the size of a superscript or a subscript over the
-// text's, by the judging engine's rule: PowerPoint's two thirds, else
-// Impress's [scriptScale].
+// text's: PowerPoint's two thirds under its rules, else Impress's
+// [scriptScale].
 func (b *builder) scriptScale() float64 {
 	if powerPointLinesOutside(b.doc) {
 		return powerPointScriptScale
@@ -109,9 +108,10 @@ func (b *builder) scriptScale() float64 {
 	return scriptScale
 }
 
-// maxRise caps a run's shift as a fraction of its size. Anti-DoS guard,
-// not spec-mandated: PowerPoint and Impress offer shifts of up to 100% of
-// the size, a run so shifted standing a line above or below its own.
+// maxRise is the largest shift a run takes, as a fraction of its size, a
+// larger one leaving the shift of its [Script]. Anti-DoS guard, not
+// spec-mandated: PowerPoint and Impress offer shifts of up to 100% of the
+// size, a run so shifted standing a line above or below its own.
 const maxRise = 1
 
 // scriptShift returns how far a superscript or a subscript of a text of
@@ -307,20 +307,31 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 		lw, lh = lh, lw
 	}
 	if body.Autofit == AutofitStretch && !vertical {
+		b.warnCappedSize(body, noFit.font)
 		return b.stretchText(body, inner, res)
 	}
-	f := b.fitBody(body, lw, lh)
-	if g, ok := b.groupFit[body.ShrinkGroup]; ok && body.ShrinkGroup != 0 && body.Autofit == AutofitShrink {
-		f = g
+	// A body of a shrink group takes the group's fit, which [builder.groupFits]
+	// measured.
+	f, grouped := b.groupFit[body.ShrinkGroup]
+	if !grouped || body.ShrinkGroup == 0 || body.Autofit != AutofitShrink {
+		f = b.fitBody(body, lw, lh)
 	}
+	b.warnCappedSize(body, f.font)
 	dx := 0.0
 	centred := powerPointCentresBlock(b.doc, body)
-	if body.HorizontalAnchor != HorizontalStart && (!vertical || centred || impressTurnsBlock(b.doc, body)) {
+	anchored := body.HorizontalAnchor != HorizontalStart && (!vertical || centred || impressTurnsBlock(b.doc, body))
+	// The widest line, unwrapped, places an anchored block and widens an
+	// unwrapped one.
+	natural := 0.0
+	if anchored || !body.Wrap {
+		natural = b.naturalWidth(body, f)
+	}
+	if anchored {
 		// A block of lines anchored at the centre or the end is as wide as
 		// its widest line, each line aligned in it, and sits at the
 		// rectangle's centre or end (SdrTextObj::TakeTextRect,
 		// SDRTEXTHORZADJUST_CENTER and _RIGHT).
-		if nat := b.naturalWidth(body, f) + blockSlack; nat < lw {
+		if nat := natural + blockSlack; nat < lw {
 			dx = lw - nat
 			if body.HorizontalAnchor == HorizontalCenter {
 				dx /= 2
@@ -335,13 +346,13 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 		// both sides of a centred one, left of an end-aligned one
 		// (SdrObjCustomShape::TakeTextRect), and past the end of a vertical
 		// text's lines alike.
-		if nat := b.naturalWidth(body, f); nat > lw {
+		if natural > lw {
 			share := overflowShare(body)
 			if centred {
 				share = 0.5
 			}
-			dx = (lw - nat) * share
-			lw = nat
+			dx = (lw - natural) * share
+			lw = natural
 		}
 	}
 	lay := b.layoutBody(body, lw, lh, f)
@@ -398,7 +409,7 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 	var m typeset.Matrix
 	switch body.Vertical {
 	case css.HorizontalTB:
-		m = translate(inner.X+dx, inner.Y+dy)
+		m = typeset.Translate(inner.X+dx, inner.Y+dy)
 	case css.SidewaysLR:
 		// Turned a quarter turn counter-clockwise: the lines read bottom
 		// to top and stack left to right (21.1.10.83 vert270).
@@ -418,10 +429,17 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 		// and stack right to left (vert, eaVert).
 		m = typeset.Matrix{A: 0, B: 1, C: -1, D: 0, E: inner.X + inner.Width - dy, F: inner.Y + dx}
 	default:
-		m = translate(inner.X+dx, inner.Y+dy)
+		m = typeset.Translate(inner.X+dx, inner.Y+dy)
 	}
 	if body.Rotation != 0 {
-		m = then(m, skewedAboutCentre(shape.TextRect(g, box), body.Rotation, 0, false, false))
+		m = m.Then(skewedAboutCentre(shape.TextRect(g, box), body.Rotation, 0, false, false))
+	}
+	for _, l := range lay.links {
+		if !b.resolveJump(&l) {
+			continue
+		}
+		l.Rect = m.Bounds(l.Rect)
+		res.links = append(res.links, l)
 	}
 	frags := lay.frags
 	if body.Warp != nil {
@@ -447,18 +465,11 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 		r := shape.TextRect(g, box)
 		res.frags = []typeset.Fragment{&typeset.Group{
 			Transform: typeset.Identity, Opacity: 1,
-			Clip:    &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{}},
+			Clip:    &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}},
 			Content: group(m, frags),
 		}}
 	} else {
 		res.frags = group(m, frags)
-	}
-	for _, l := range lay.links {
-		if !b.resolveJump(&l) {
-			continue
-		}
-		l.Rect = transformRect(m, l.Rect)
-		res.links = append(res.links, l)
 	}
 	res.structure = lay.structure
 	return res
@@ -472,7 +483,7 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 func (b *builder) warpText(body *TextBody, box typeset.Rect, m typeset.Matrix, block float64, frags []typeset.Fragment) ([]typeset.Fragment, bool) {
 	lanes, cut := shape.WarpLanesCut(body.Warp, box)
 	if cut {
-		b.warn(warn.LimitReached, warn.Approximated, "warped text follows the start of a path of too many points or lines")
+		b.warn(warn.LimitReached, warn.Approximated, shape.WarpCut)
 	}
 	if lanes == nil {
 		if body.Warp.Custom != nil || body.Warp.Preset != "textNoShape" {
@@ -488,16 +499,18 @@ func (b *builder) warpText(body *TextBody, box typeset.Rect, m typeset.Matrix, b
 	if err != nil {
 		return nil, false
 	}
-	if notes.Capped {
-		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("warped text of more than %d glyphs is drawn unwarped", officefx.MaxWarpGlyphs))
+	if notes.Unwarped != "" {
+		b.warn(warn.LimitReached, warn.Approximated, notes.Unwarped)
 	}
 	if notes.Effects {
 		b.warn(warn.ContentUnsupported, warn.Omitted, "the effects of warped text are not drawn")
 	}
 	// The warped outlines hold path operations a document can multiply
-	// by its glyphs; the page holds them until it is handed over.
+	// by its glyphs; the page holds them until it is handed over. A glyph set
+	// on a path is a run of its own, which the page gives back as one.
 	cost := typeset.ContentCost(out)
-	if err := b.mem.Charge(cost, "warped text"); err != nil {
+	runs := typeset.TextHeld(&typeset.Page{Content: out}) - typeset.TextHeld(&typeset.Page{Content: frags})
+	if err := b.mem.Charge(cost+max(runs, 0), "warped text"); err != nil {
 		// The refusal stops the conversion, which reports it.
 		return nil, true
 	}
@@ -521,7 +534,7 @@ func (b *builder) paintWarped(body *TextBody, box typeset.Rect, frags []typeset.
 				continue
 			}
 			if body.WarpFill != nil {
-				fill := b.fill(body.WarpFill, box, rectOps(box), shape.FillNorm)
+				fill := b.fill(body.WarpFill, box, typeset.RectOps(box), shape.FillNorm)
 				out = append(out, &typeset.Group{Transform: typeset.Identity, Opacity: 1, Clip: &typeset.Path{Ops: v.Ops, Fill: &typeset.Fill{Rule: v.Fill.Rule}}, Content: fill})
 			} else {
 				out = append(out, v)
@@ -641,7 +654,7 @@ func (b *builder) widestWrapped(body *TextBody, lay *laidBody, lw, lh float64, f
 	for i := range nb.Paragraphs {
 		nb.Paragraphs[i].Align = css.AlignLeft
 	}
-	l := b.layoutBody(&nb, lw, lh, f)
+	l := b.measureBody(&nb, lw, lh, f)
 	if l == nil {
 		return lw
 	}
@@ -671,11 +684,8 @@ func (b *builder) widestLine(frags []typeset.Fragment) float64 {
 					right = max(right, float64(m.A*x)+m.E)
 				}
 			case *typeset.Group:
-				gm := v.Transform
-				if gm == (typeset.Matrix{}) {
-					gm = typeset.Identity
-				}
-				walk(v.Content, then(gm, m))
+				gm := v.Transform.OrIdentity()
+				walk(v.Content, gm.Then(m))
 			}
 		}
 	}
@@ -710,7 +720,7 @@ func (b *builder) stretchText(body *TextBody, inner typeset.Rect, res *textResul
 		if !b.resolveJump(&l) {
 			continue
 		}
-		l.Rect = transformRect(m, l.Rect)
+		l.Rect = m.Bounds(l.Rect)
 		res.links = append(res.links, l)
 	}
 	res.structure = lay.structure
@@ -724,17 +734,14 @@ func keepLines(frags []typeset.Fragment, m typeset.Matrix, top, bottom float64) 
 	for _, f := range frags {
 		switch v := f.(type) {
 		case *typeset.Text:
-			_, y := apply(m, v.Origin.X, v.Origin.Y)
+			_, y := m.ApplyXY(v.Origin.X, v.Origin.Y)
 			if y < top-0.01 || y > bottom+0.01 {
 				continue
 			}
 		case *typeset.Group:
-			t := v.Transform
-			if t == (typeset.Matrix{}) {
-				t = typeset.Identity
-			}
+			t := v.Transform.OrIdentity()
 			g := *v
-			g.Content = keepLines(v.Content, then(t, m), top, bottom)
+			g.Content = keepLines(v.Content, t.Then(m), top, bottom)
 			out = append(out, &g)
 			continue
 		}
@@ -862,7 +869,7 @@ func (b *builder) fitBody(body *TextBody, w, h float64) fit {
 		paras = paras[:len(paras)-1]
 	}
 	fits := func(f fit) bool {
-		lay := b.layoutBody(&TextBody{
+		lay := b.measureBody(&TextBody{
 			Paragraphs: paras, Wrap: body.Wrap, RightToLeft: body.RightToLeft, ColumnsRightToLeft: body.ColumnsRightToLeft,
 			FontLineSpacing: body.FontLineSpacing, MaxParagraphSpacing: body.MaxParagraphSpacing,
 		}, colW, h, f)
@@ -911,16 +918,38 @@ func roundPt(v float64) float64 {
 }
 
 // scaledSize returns the size s at the font scale k: s rounded to a
-// point, scaled, and rounded again when k is not 1.
+// point, scaled, and rounded again when k is not 1, [maxFontSize] at most.
 func scaledSize(s, k float64) float64 {
 	if !numeric.Positive(s) {
 		s = defaultFontSize
 	}
-	s = min(s, maxFontSize)
 	if k == 1 {
-		return s
+		return min(s, maxFontSize)
 	}
 	return min(roundPt(roundPt(s)*k), maxFontSize)
+}
+
+// warnCappedSize warns when a run of body asks for more than [maxFontSize] at
+// the font scale k its text is drawn at, in the words the layout warns with.
+func (b *builder) warnCappedSize(body *TextBody, k float64) {
+	for i := range body.Paragraphs {
+		for j := range body.Paragraphs[i].Runs {
+			r := &body.Paragraphs[i].Runs[j]
+			if (r.Text != "" || r.Field != FieldNone) && float64(r.Style.Size*k) > maxFontSize {
+				b.warn(warn.LimitReached, warn.Approximated, text.LargerSize)
+				return
+			}
+		}
+	}
+}
+
+// measureBody is [builder.layoutBody] for a layout that is only measured: the
+// effects of its runs, which take no room, are not drawn, nor their pixels
+// taken from the slide's.
+func (b *builder) measureBody(body *TextBody, w, h float64, f fit) *laidBody {
+	b.measuring = true
+	defer func() { b.measuring = false }()
+	return b.layoutBody(body, w, h, f)
 }
 
 // layoutBody lays the body out at the origin in a box w wide and h tall
@@ -1018,7 +1047,7 @@ func (l *laidBody) drop() {
 //     prints whole above its line's top.
 func unclipped(frags []typeset.Fragment, w, h float64) []typeset.Fragment {
 	out := make([]typeset.Fragment, len(frags))
-	open := &typeset.Path{Ops: rectOps(typeset.Rect{X: 0, Y: -office.MaxPageSide, Width: w, Height: 2*office.MaxPageSide + h}), Fill: &typeset.Fill{}}
+	open := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: -office.MaxPageSide, Width: w, Height: 2*office.MaxPageSide + h}), Fill: &typeset.Fill{}}
 	for i, f := range frags {
 		if g, ok := f.(*typeset.Group); ok && g.Clip != nil {
 			c := *g
@@ -1566,7 +1595,7 @@ func (b *builder) drawnMetrics(runs []Run, ts text.Style, k float64, fc *text.Fa
 	if len(runs) == 0 || ownFaceDraws(runs, ts, k, fc, big) {
 		return text.Metrics{}, false
 	}
-	key := drawnKey{run: &runs[0], size: ts.Size}
+	key := drawnKey{run: &runs[0], n: len(runs), size: ts.Size}
 	if d, ok := b.drawn[key]; ok {
 		return d.m, d.ok
 	}
@@ -1603,9 +1632,11 @@ func ownFaceDraws(runs []Run, ts text.Style, k float64, fc *text.Face, big *RunS
 }
 
 // drawnKey and drawnBounds cache drawnMetrics: a paragraph is laid out
-// once a scale level a fit tries.
+// once a scale level a fit tries, and its first run is measured alone too
+// ([builder.runLineBox]).
 type drawnKey struct {
 	run  *Run
+	n    int
 	size float64
 }
 
@@ -1760,8 +1791,17 @@ func (b *builder) faceMetrics(ts text.Style) text.Metrics {
 // faceAndMetrics returns the metrics of the face ts matches at its size
 // and the face, nil when none matches.
 func (b *builder) faceAndMetrics(ts text.Style) (text.Metrics, *text.Face) {
-	k := fmt.Sprintf("%s|%d|%v|%g", strings.Join(ts.Families, ","), ts.Weight, ts.Italic, ts.Size)
-	if e, ok := b.metrics[k]; ok {
+	// The key is written on the stack: a run asks for its metrics several
+	// times at each scale a fit tries.
+	var buf [128]byte
+	k := buf[:0]
+	for _, f := range ts.Families {
+		k = append(append(k, f...), ',')
+	}
+	k = append(append(append(k, '|'), ts.Lang...), '|')
+	k = append(strconv.AppendBool(strconv.AppendInt(k, int64(ts.Weight), 10), ts.Italic), '|')
+	k = strconv.AppendFloat(k, ts.Size, 'g', -1, 64)
+	if e, ok := b.metrics[string(k)]; ok {
 		return e.m, e.fc
 	}
 	m := text.Metrics{Ascent: ts.Size * 0.9, Descent: ts.Size * 0.2}
@@ -1772,7 +1812,7 @@ func (b *builder) faceAndMetrics(ts text.Style) (text.Metrics, *text.Face) {
 		}
 	}
 	if len(b.metrics) < maxMetrics {
-		b.metrics[k] = faceEntry{m: m, fc: fc}
+		b.metrics[string(k)] = faceEntry{m: m, fc: fc}
 	}
 	return m, fc
 }
@@ -1880,7 +1920,7 @@ func (b *builder) textStyle(rs *RunStyle, k float64) text.Style {
 	if lang == "" {
 		lang = b.lang
 	}
-	return text.Style{Families: b.families(rs.Families), Weight: w, Italic: rs.Italic, Size: scaledSize(rs.Size, k), Lang: lang, Color: colorOf(textColor(rs.Color)), NoKerning: rs.NoKerning}
+	return text.Style{Families: b.families(rs.Families), Weight: w, Italic: rs.Italic, Size: scaledSize(rs.Size, k), Lang: lang, Color: typeset.Color(textColor(rs.Color)), NoKerning: rs.NoKerning}
 }
 
 // powerPointPlainTranslucent reports a run of a presentation PowerPoint
@@ -1948,7 +1988,9 @@ func (b *builder) inline(ps *css.Style, rs *RunStyle, k float64) *css.Style {
 	if rs.Highlight.A > 0 {
 		st.BackgroundColor = rs.Highlight
 	}
-	st.TextEffects = b.textEffects(rs)
+	if !b.measuring {
+		st.TextEffects = b.textEffects(rs)
+	}
 	st.TextPaint = b.textPaint(rs)
 	// PowerPoint draws emoji in Segoe UI Emoji, at its advances, and
 	// breaks no line between an emoji and an emoji or a letter.
@@ -2354,8 +2396,8 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 		hang = min(indent+shift, 0)
 	}
 	for _, t := range p.TabStops {
-		if pos := t - ml; pos >= hang && !math.IsInf(pos, 0) {
-			stops = append(stops, css.TabStop{Pos: pos})
+		if t.Pos -= ml; t.Pos >= hang && !math.IsInf(t.Pos, 0) {
+			stops = append(stops, t)
 		}
 	}
 	if hang < 0 {

@@ -118,12 +118,12 @@ func TestResolveAllObjects_ReportsCancel(t *testing.T) {
 	}
 }
 
-// TestStructValueWalk_StopsBetweenKids pins that the walk of a /K array stops
+// TestStructElementValues_StopsBetweenKids pins that the walk of a /K array stops
 // at the first kid after the context ends. A lookup on the ended context
 // fails, so the walk read nothing more, but it went on to try every kid of an
 // element listing every cell of a large table. The test counts the walk's
 // looks at the context, not time.
-func TestStructValueWalk_StopsBetweenKids(t *testing.T) {
+func TestStructElementValues_StopsBetweenKids(t *testing.T) {
 	t.Parallel()
 	const kids = 2000
 	objs := []string{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", ""}
@@ -139,16 +139,14 @@ func TestStructValueWalk_StopsBetweenKids(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	live := &structValueWalk{doc: doc, seen: make(map[int]bool)}
-	live.children(context.Background(), propertyListSite{objNum: 3}, table, 0)
-	if len(live.values) != 2*kids {
-		t.Fatalf("live context: %d values, want %d", len(live.values), 2*kids)
+	live := structElementValues(context.Background(), doc, propertyListSite{objNum: 3}, table)
+	if len(live) != 2*kids {
+		t.Fatalf("live context: %d values, want %d", len(live), 2*kids)
 	}
 	ctx := &endingContext{Context: context.Background(), after: 100}
-	w := &structValueWalk{doc: doc, seen: make(map[int]bool)}
-	w.children(ctx, propertyListSite{objNum: 3}, table, 0)
-	if len(w.values) >= kids {
-		t.Fatalf("cancelled walk: %d values, want it to stop well before %d kids", len(w.values), kids)
+	got := structElementValues(ctx, doc, propertyListSite{objNum: 3}, table)
+	if len(got) >= kids {
+		t.Fatalf("cancelled walk: %d values, want it to stop well before %d kids", len(got), kids)
 	}
 	// The walk ends at the check that first reports the cancel, and its
 	// callers each look once more on the way out.

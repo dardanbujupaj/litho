@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typography/cff"
 	"github.com/gotenberg/litho/pkg/internal/typography/truetype"
 	"github.com/gotenberg/litho/pkg/internal/typography/type1"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // glyphRef names one glyph of a program: by glyph ID for a TrueType or CFF
@@ -66,25 +67,21 @@ const (
 // the program type). The format is read off the bytes: a collection tag gives
 // the collection's first face, an sfnt version tag a TrueType or OpenType
 // program, a CFF header a bare CFF program, and anything else a Type 1
-// program.
-func parseProgram(ctx context.Context, data []byte) (program, error) {
+// program. lim bounds what one glyph of it may run.
+func parseProgram(ctx context.Context, data []byte, lim models.Limits) (program, error) {
 	switch {
 	case truetype.IsCollection(data):
 		// ISO 32000-1, 9.9 embeds one program, not a collection, but
 		// producers embed a whole .ttc; PDF.js draws its first face
 		// (fonts.js, TrueTypeCollection), and so does litho. The face is no
 		// larger than the collection holding it.
-		faces, err := truetype.Faces(bytes.NewReader(data), int64(len(data)))
-		if err != nil {
-			return nil, fmt.Errorf("%w: reading the collection: %w", ErrBadProgram, err)
-		}
-		face, err := truetype.ExtractFace(bytes.NewReader(data), int64(len(data)), faces[0], int64(len(data)))
+		face, err := truetype.FirstFace(data)
 		if err != nil {
 			return nil, fmt.Errorf("%w: extracting the first face: %w", ErrBadProgram, err)
 		}
-		return parseSfnt(face)
+		return parseSfnt(face, lim)
 	case truetype.IsSfnt(data):
-		return parseSfnt(data)
+		return parseSfnt(data, lim)
 	case len(data) >= 4 && data[0] == cffMajorVersion && data[2] >= cffMinHeaderSize:
 		// The version byte and hdrSize tell a CFF header from the "%!" or
 		// the PFB segment marker 0x80 a Type 1 program opens with.
@@ -92,13 +89,13 @@ func parseProgram(ctx context.Context, data []byte) (program, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBadProgram, err)
 		}
-		return &cffProgram{font: f, n: len(data)}, nil
+		return &cffProgram{font: f.WithLimits(lim), n: len(data)}, nil
 	default:
 		f, err := type1.ParseFont(ctx, data)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBadProgram, err)
 		}
-		return &type1Program{font: f, n: len(data)}, nil
+		return &type1Program{font: f.WithLimits(lim), n: len(data)}, nil
 	}
 }
 
@@ -107,12 +104,12 @@ func parseProgram(ctx context.Context, data []byte) (program, error) {
 // (OpenType specification, CFF table) or its CFF2 table (CFF2 table). The
 // program's cmap subtables are left to [sfntTables.readSimple] and
 // [sfntTables.readSubstitute].
-func parseSfnt(data []byte) (program, error) {
+func parseSfnt(data []byte, lim models.Limits) (program, error) {
 	tables := newSfntTables(data)
 	if bytes.HasPrefix(data, []byte("OTTO")) {
 		table, err := truetype.CFFTable(data)
 		if errors.Is(err, truetype.ErrTableNotFound) {
-			return parseCFF2Sfnt(data, tables)
+			return parseCFF2Sfnt(data, tables, lim)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBadProgram, err)
@@ -121,13 +118,13 @@ func parseSfnt(data []byte) (program, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBadProgram, err)
 		}
-		return &cffProgram{font: f, tables: tables, n: len(data)}, nil
+		return &cffProgram{font: f.WithLimits(lim), tables: tables, n: len(data)}, nil
 	}
 	f, err := truetype.ParseFont(data)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBadProgram, err)
 	}
-	return &trueTypeProgram{font: f, tables: tables, n: len(data)}, nil
+	return &trueTypeProgram{font: f.WithLimits(lim), tables: tables, n: len(data)}, nil
 }
 
 // trueTypeProgram is a TrueType program with glyf outlines.

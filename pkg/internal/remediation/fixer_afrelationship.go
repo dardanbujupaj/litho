@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // matchAFRelationship matches the file-specification /AFRelationship violations
@@ -147,7 +148,7 @@ type inlineFileSpecAF struct {
 	relationships int
 }
 
-func (r *inlineFileSpecAF) repair(_ int, _ string, spec ast.PdfDict) (ast.PdfObject, bool) {
+func (r *inlineFileSpecAF) repair(_ int, _ *treewalk.Path, spec ast.PdfDict) (ast.PdfObject, bool) {
 	patched, added := spec, false
 	if _, ok := spec["AFRelationship"]; !ok {
 		patched = maps.Clone(spec)
@@ -247,7 +248,14 @@ func fixAFInEmbeddedFilesTree(ctx context.Context, doc *document.Document, alloc
 	if !ok {
 		return 0
 	}
-	return fixAFInNameTree(ctx, doc, alloc, efObj, make(map[int]bool), 0, specs)
+	count := 0
+	walkLiveNameTree(ctx, alloc, doc, efObj, func(value ast.PdfObject) {
+		count += fixFileSpecAFRelationship(ctx, doc, alloc, value)
+		if ref, ok := value.(ast.PdfIndirectRef); ok && ref.ObjectNum > 0 && resolveFromAllocOrDoc(ctx, alloc, doc, ref) != nil {
+			specs[ref.ObjectNum] = true
+		}
+	})
+	return count
 }
 
 // fixAFInFileAttachmentAnnots repairs the file specification referenced by each
@@ -290,54 +298,6 @@ func fixAFInFileAttachmentAnnots(ctx context.Context, doc *document.Document, al
 			}
 		}
 	}
-	return count
-}
-
-// fixAFInNameTree walks an EmbeddedFiles name tree, adding /AFRelationship to
-// each filespec and recording in specs the object number of each indirect one
-// that resolves to a dictionary. seen visits each node once and depth is
-// capped: a name tree is a strict tree, so a /Kids tree whose every node lists
-// the same child twice would otherwise fan out 2^depth (a denial of service).
-func fixAFInNameTree(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, obj ast.PdfObject, seen map[int]bool, depth int, specs map[int]bool) int {
-	if depth > maxNameTreeWalkDepth {
-		return 0
-	}
-	if ref, ok := obj.(ast.PdfIndirectRef); ok {
-		if seen[ref.ObjectNum] {
-			return 0
-		}
-		seen[ref.ObjectNum] = true
-	}
-	d, err := document.ResolveDict(ctx, doc, obj)
-	if err != nil || d == nil {
-		return 0
-	}
-
-	count := 0
-
-	// Process /Names array (leaf node): [name1, ref1, name2, ref2, ...]
-	if namesArr, ok := d["Names"]; ok {
-		if arr, err := document.ResolveArray(ctx, doc, namesArr); err == nil {
-			for i := 1; i < len(arr); i += 2 {
-				count += fixFileSpecAFRelationship(ctx, doc, alloc, arr[i])
-				if ref, ok := arr[i].(ast.PdfIndirectRef); ok && ref.ObjectNum > 0 && resolveFromAllocOrDoc(ctx, alloc, doc, ref) != nil {
-					specs[ref.ObjectNum] = true
-				}
-			}
-		}
-	}
-
-	// Recurse into /Kids (intermediate nodes). An array written as an object
-	// of its own is walked once, as a node is: its direct nodes can each name
-	// it again ([document.VisitedBefore]).
-	if kidsArr, ok := d["Kids"]; ok && !document.VisitedBefore(kidsArr, seen) {
-		if arr, err := document.ResolveArray(ctx, doc, kidsArr); err == nil {
-			for _, kid := range arr {
-				count += fixAFInNameTree(ctx, doc, alloc, kid, seen, depth+1, specs)
-			}
-		}
-	}
-
 	return count
 }
 

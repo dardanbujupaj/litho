@@ -31,7 +31,7 @@ import (
 // Concurrent use. Document is safe for concurrent use by multiple
 // goroutines after construction completes. All mutable caches
 // (objectCache, fontCache, cmapCache, objStmCache, fontProgCache, colorCache,
-// formCache, textVisCache),
+// formCache, formUses, textVisCache),
 // the cross-reference entries, which a resolution that misses them rewrites
 // (see [Document.XRefEntries]), and the format-violation record are protected
 // by internal locks, and ComplianceMode is atomic. The record is keyed by
@@ -62,7 +62,8 @@ type Document struct {
 	xrefEntries      map[int]xref.XRefEntry // cross-reference entries by object number, see [Document.XRefEntries]
 	objectCache      objectCache            // parsed objects by object number, at most maxCacheSize
 	fontCache        map[int]any
-	cmapCache        map[int]any         // parsed CMap by ToUnicode stream object number
+	cmapCache        map[[2]int]any      // parsed CMap by ToUnicode stream object number and parse variant
+	cmapCacheBytes   int64               // bytes retained by cmapCache, bounded by limits.MaxCMapCacheBytes
 	objStmCache      map[int]*objStmData // parsed object streams by ObjStm object number
 	resident         *limits.Resident    // what a memory pool counts the document for, nil without one, see [Document.CountIn]
 	keptValues       atomic.Int64        // the part of resident that is no stream's data
@@ -74,9 +75,11 @@ type Document struct {
 	colorCacheBytes  int                 // bytes held in colorCache, bounded by limits.MaxColorCacheBytes
 	formCache        map[[2]int]any      // parsed form XObject content by form object number and parse variant
 	formCacheBytes   int64               // bytes retained by formCache, bounded by limits.MaxFormCacheBytes
+	formUses         map[[2]int]any      // what drawing an XObject does, by object number and parse variant
 	textVisCache     map[int]any         // text visibility verdicts by page object number
 	textVisBytes     int64               // bytes retained by textVisCache, bounded by limits.MaxTextVisibilityCacheBytes
-	mu               sync.RWMutex        // protects objectCache, fontCache, cmapCache, objStmCache, fontProgCache, colorCache, formCache, textVisCache, formatViolations and xrefEntries once construction completes
+	mu               sync.RWMutex        // protects objectCache, fontCache, cmapCache, objStmCache, fontProgCache, colorCache, formCache, formUses, textVisCache, formatViolations and xrefEntries once construction completes
+	merged           mergedResources     // the resources merged last, see [Page.MergedResources]
 	runMu            sync.Mutex          // serializes compliance-engine validation runs
 	xrefAugment      xrefAugmentation    // runs the raw-bytes augmentation of xrefEntries to completion at most once
 	xrefAugmented    bool                // the augmentation added or overrode an entry; protected by mu
@@ -266,6 +269,19 @@ type Document struct {
 	// object number, once [Document.PartMetadata] has walked it. The map is
 	// never modified once stored. Nil before.
 	docParts atomic.Pointer[map[int]*docPart]
+
+	// beads holds the article beads of each page once [Document.PageBeads] has
+	// read them. The map is never modified once stored. Nil before.
+	beads atomic.Pointer[map[ast.PdfIndirectRef][]Bead]
+
+	// trees indexes the name and number trees the lookups read over and over,
+	// and destinations what the long chains of destinations lead to.
+	trees        treeIndexes
+	destinations destinationEnds
+
+	// visibility keeps the state of the membership dictionaries and of the
+	// visibility expressions evaluated.
+	visibility visibilityStates
 
 	// promotedDone records that [Document.PromoteDirectKids] ran to the end,
 	// so a later call returns at once.
@@ -541,6 +557,7 @@ func (d *Document) DecodeStreamReport(ctx context.Context, stream ast.PdfStream)
 	// a skipped filter is logged whether or not plugins are registered.
 	data, report, err := d.Filters.DecodeStreamReport(ctx, stream)
 	err = panicerr.Log(d.Logger, err)
+	limits.Refused(ctx, err)
 	switch {
 	case report.Incomplete():
 		// The bytes are only partially decoded: a skipped filter left them
@@ -556,6 +573,34 @@ func (d *Document) DecodeStreamReport(ctx context.Context, stream ast.PdfStream)
 	return data, report, err
 }
 
+// errImageContent reports a content stream that an image codec encodes.
+var errImageContent = errors.New("content stream behind an image filter holds no operators")
+
+// DecodeContent is [Document.DecodeStream] for a stream read for its operators:
+// the content of a page, a form, a pattern or a glyph. An image codec
+// gives samples, never operators (ISO 32000-1, 7.8.2), so a stream behind one
+// ([filter.BehindImageCodec]) is damaged and is refused before it is decoded, whatever
+// the samples would take.
+//
+// # Corpus evidence
+//
+//   - pdfjs bomb_giant.pdf: three of the four streams of its page's content are
+//     JBIG2 images of 100,000 x 100,000 pixels, past every limit, and the page
+//     reads by the fourth.
+func (d *Document) DecodeContent(ctx context.Context, stream ast.PdfStream) ([]byte, error) {
+	data, _, err := d.DecodeContentReport(ctx, stream)
+	return data, err
+}
+
+// DecodeContentReport is [Document.DecodeContent] with the report of
+// [Document.DecodeStreamReport].
+func (d *Document) DecodeContentReport(ctx context.Context, stream ast.PdfStream) ([]byte, filter.DecodeReport, error) {
+	if filter.BehindImageCodec(d.resolveFilterKeys(ctx, stream).Dict) {
+		return nil, filter.DecodeReport{}, errImageContent
+	}
+	return d.DecodeStreamReport(ctx, stream)
+}
+
 // DecodeStreamUpTo decodes stream through its filter chain, stopping before
 // the first stop filter, and returns the bytes that filter itself receives.
 // found reports whether stop appears in the chain. See
@@ -569,6 +614,7 @@ func (d *Document) DecodeStreamReport(ctx context.Context, stream ast.PdfStream)
 func (d *Document) DecodeStreamUpTo(ctx context.Context, stream ast.PdfStream, stop ast.PdfName) ([]byte, bool, error) {
 	stream = d.resolveStreamFilterKeys(ctx, stream)
 	data, found, err := d.Filters.DecodeStreamUpTo(ctx, stream, stop)
+	limits.Refused(ctx, err)
 	return data, found, panicerr.Log(d.Logger, err)
 }
 
@@ -1161,7 +1207,6 @@ func newDocument(ctx context.Context, r io.ReaderAt, size int64, logger *slog.Lo
 		size:         size,
 		xrefEntries:  make(map[int]xref.XRefEntry),
 		fontCache:    make(map[int]any),
-		cmapCache:    make(map[int]any),
 		maxCacheSize: lim.MaxCachedObjects,
 		limits:       lim,
 		Filters:      filter.NewDecoder(nil, lim),
@@ -1206,7 +1251,7 @@ func newDocument(ctx context.Context, r io.ReaderAt, size int64, logger *slog.Lo
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
-			return nil, fmt.Errorf("%w: %v (rebuild also failed: %v)", ErrDamagedXRef, err, rebuildErr)
+			return nil, fmt.Errorf("%w: %w (rebuild also failed: %w)", ErrDamagedXRef, err, rebuildErr)
 		}
 		doc.Rebuilt = true
 	}
@@ -1398,6 +1443,7 @@ func (d *Document) Authenticate(password string) error {
 // to those same parses, so it goes with them; whatever is re-parsed re-records.
 func (d *Document) resetParsedObjectCaches() {
 	d.docParts.Store(nil)
+	d.beads.Store(nil)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.objectCache = objectCache{}
@@ -1513,20 +1559,20 @@ func (d *Document) IsLinearized() bool {
 }
 
 // ClearCaches releases the object, object stream, font, CMap, font program,
-// colour transform, form content, text visibility and document part caches, and
-// the sorted
-// snapshot of the cross-reference index ([Document.OpenedXRefEntries]), to free
-// memory. Caches are transparently rebuilt on the next access. The records of
-// format violations and integer overflows are dropped with them, since
-// re-parsing an object is what records them again (see
-// [Document.ResetFormatViolations]).
+// colour transform, form content, text visibility, tree index, destination,
+// optional content state, document part and article bead caches, and the sorted snapshot of
+// the cross-reference index ([Document.OpenedXRefEntries]), to free memory.
+// Caches are transparently rebuilt on the next access. The records of format
+// violations and integer overflows are dropped with them, since re-parsing an
+// object is what records them again (see [Document.ResetFormatViolations]).
 //
 // ClearCaches must not be called concurrently with other [Document] methods.
 func (d *Document) ClearCaches() {
 	d.mu.Lock()
 	d.objectCache = objectCache{}
 	d.fontCache = make(map[int]any)
-	d.cmapCache = make(map[int]any)
+	d.cmapCache = nil
+	d.cmapCacheBytes = 0
 	d.objStmCache = nil
 	d.objStmCacheBytes = 0
 	if d.resident != nil {
@@ -1539,6 +1585,7 @@ func (d *Document) ClearCaches() {
 	d.colorCacheBytes = 0
 	d.formCache = nil
 	d.formCacheBytes = 0
+	d.formUses = nil
 	d.textVisCache = nil
 	d.textVisBytes = 0
 	d.formatViolations = nil
@@ -1547,6 +1594,10 @@ func (d *Document) ClearCaches() {
 	d.openedEntries = nil
 	d.mu.Unlock()
 	d.docParts.Store(nil)
+	d.beads.Store(nil)
+	d.trees = treeIndexes{}
+	d.destinations = destinationEnds{}
+	d.visibility = visibilityStates{}
 }
 
 // CachedFontProgram returns the decoded font program for the given FontFile
@@ -1626,6 +1677,19 @@ func (d *Document) SetCachedColorTransform(objNum, intent int, t any, size int) 
 	d.colorCacheBytes += size
 }
 
+// Parse variants of the form cache ([Document.CachedFormContent]). The readers
+// of a form split its tokens, bound it and report a damaged one differently,
+// and each keeps what it read under its own number. A variant named Whole
+// holds what the reader takes from streams it must decode in full.
+const (
+	FormVariantText = iota
+	FormVariantTextWhole
+	FormVariantValidation
+	FormVariantValidationWhole
+	FormVariantColors
+	FormVariantColorsWhole
+)
+
 // CachedFormContent returns the parsed content cached for the form XObject
 // with the given object number, parsed as variant names.
 //
@@ -1667,6 +1731,28 @@ func (d *Document) SetCachedFormContent(objNum, variant int, c any, size int64) 
 	d.formCacheBytes += size
 }
 
+// CachedFormUse returns what is known of drawing the XObject with the given
+// object number, read as variant names.
+func (d *Document) CachedFormUse(objNum, variant int) (any, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	u, ok := d.formUses[[2]int{objNum, variant}]
+	return u, ok
+}
+
+// SetCachedFormUse stores what drawing the XObject with the given object number
+// does, read as variant names. It stays when [Document.SetCachedFormContent]
+// evicts the content it was read from, since a form that draws others would have
+// all of them read again: an entry is a few words, one for each XObject.
+func (d *Document) SetCachedFormUse(objNum, variant int, u any) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.formUses == nil {
+		d.formUses = make(map[[2]int]any)
+	}
+	d.formUses[[2]int{objNum, variant}] = u
+}
+
 // CachedTextVisibility returns the text visibility verdict cached for the
 // page with the given object number.
 //
@@ -1705,22 +1791,49 @@ func (d *Document) SetCachedTextVisibility(pageObjNum int, v any, size int64) {
 	d.textVisBytes += size
 }
 
-// CachedCMap returns a previously cached parsed CMap for the given stream
-// object number. Returns nil, false if not cached.
-func (d *Document) CachedCMap(objNum int) (any, bool) {
+// Parse variants of the CMap cache ([Document.CachedCMap]). Text extraction
+// merges the base CMap a program builds on into it, parses under the document's
+// budgets and keeps no empty mapping; validation judges the program as it
+// stands.
+const (
+	CMapVariantText = iota
+	CMapVariantValidation
+)
+
+// CachedCMap returns the CMap cached for the stream with the given object
+// number, parsed as variant names.
+//
+// The value is shared by every caller, so callers must treat it as read-only.
+func (d *Document) CachedCMap(objNum, variant int) (any, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	c, ok := d.cmapCache[objNum]
+	c, ok := d.cmapCache[[2]int{objNum, variant}]
 	return c, ok
 }
 
-// SetCachedCMap stores a parsed CMap keyed by its stream object number.
-func (d *Document) SetCachedCMap(objNum int, cm any) {
+// SetCachedCMap stores the CMap parsed from the stream with the given object
+// number, parsed as variant names and retaining size bytes, bounding the total
+// at [limits.MaxCMapCacheBytes] of the document's budgets with an evict-all
+// policy. The variant is the caller's: two readers that take one program
+// differently store under distinct variants. A CMap larger than the bound is
+// not cached, so it cannot force repeated evictions.
+func (d *Document) SetCachedCMap(objNum, variant int, c any, size int64) {
+	limit := limits.MaxCMapCacheBytes(d.Limits())
+	if size > limit {
+		return
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, ok := d.cmapCache[objNum]; !ok {
-		d.cmapCache[objNum] = cm
+	key := [2]int{objNum, variant}
+	if _, ok := d.cmapCache[key]; ok {
+		return
 	}
+	if d.cmapCache == nil || d.cmapCacheBytes+size > limit {
+		d.cmapCache = make(map[[2]int]any)
+		d.cmapCacheBytes = 0
+	}
+	d.cmapCache[key] = c
+	d.cmapCacheBytes += size
 }
 
 // CachedFont returns a previously cached font for the given object number.
@@ -1781,13 +1894,26 @@ func (d *Document) ReadFileBytes(ctx context.Context, offset int64, length int64
 // with /StrF, each stream as its class or own crypt filter asks (see
 // [crypto.Handler.StreamMethod]). A document that is not encrypted leaves p as
 // it is. It returns p.
+//
+// The data of a stream the key does not decrypt fails to read, with an error
+// that wraps [ErrMalformedPDF] and names the object.
 func (d *Document) Decrypting(p *parser.Parser, objNum, genNum int) *parser.Parser {
 	h := d.Crypto
 	if h == nil {
 		return p
 	}
-	return p.WithDecryption(h.DecryptFunc(objNum, genNum)).WithStreamDecryption(func(dict ast.PdfDict) parser.DecryptFunc {
-		return h.StreamDecryptFunc(objNum, genNum, dict)
+	return p.WithDecryption(h.DecryptFunc(objNum, genNum)).WithStreamFailures(lostToCopy).WithStreamDecryption(func(dict ast.PdfDict) parser.StreamDecryptFunc {
+		decrypt := h.StreamDecryptFunc(objNum, genNum, dict)
+		if decrypt == nil {
+			return nil
+		}
+		return func(stored []byte, n int) ([]byte, error) {
+			data, err := decrypt(stored, n)
+			if errors.Is(err, crypto.ErrUndecryptable) {
+				err = fmt.Errorf("%w: the stream of object %d %w", ErrMalformedPDF, objNum, err)
+			}
+			return data, err
+		}
 	})
 }
 

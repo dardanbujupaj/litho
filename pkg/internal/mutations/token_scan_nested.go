@@ -8,7 +8,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"log/slog"
 	"unicode/utf16"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -61,10 +60,10 @@ const pdfHeaderScanLen = 1024
 // scanBlob looks for the tokens in the decoded bytes of one stream, as
 // [scanWalk.matchBytes] compares them, and reads into the container they
 // are, if any (see [scanWalk.scanContainer]), unless the data is a page's
-// content stream or dict says it is something else (see [holdsNoContainer]).
+// content stream or dict says it is something else (see [scanWalk.holdsNoContainer]).
 func (w *scanWalk) scanBlob(ctx context.Context, objNum int, dict ast.PdfDict, data []byte) {
 	w.matchBytes(objNum, data, "stream")
-	if holdsNoContainer(dict) || w.contents[objNum] {
+	if w.holdsNoContainer(ctx, dict) || w.contents[objNum] {
 		return
 	}
 	depth, _ := ctx.Value(nestedScanDepthKey{}).(int)
@@ -85,11 +84,11 @@ func (w *scanWalk) scanBlob(ctx context.Context, objNum int, dict ast.PdfDict, d
 //     page about the file format. Redacting a band of it refused with one
 //     object unread: the content stream the redaction wrote for the page,
 //     opened as an attached PDF because the header sat in its first bytes.
-func holdsNoContainer(dict ast.PdfDict) bool {
-	if subtype, _ := dict["Subtype"].(ast.PdfName); subtype == "Image" {
+func (w *scanWalk) holdsNoContainer(ctx context.Context, dict ast.PdfDict) bool {
+	if nameAllocFirst(ctx, w.alloc, w.doc, dict["Subtype"]) == "Image" {
 		return true
 	}
-	return isContentStreamDict(dict)
+	return isContentStreamDict(ctx, w.alloc, w.doc, dict)
 }
 
 // matchBytes records a hit at objNum for each token data holds, spelled in
@@ -102,36 +101,9 @@ func holdsNoContainer(dict ast.PdfDict) bool {
 // a zero byte, and a comparison of the one-byte spelling never matches it.
 // UTF-32 is not compared: no producer litho has met writes it.
 func (w *scanWalk) matchBytes(objNum int, data []byte, where string) {
-	if w.wide == nil {
-		w.wide = make([][2][]byte, len(w.tokens))
-		for i, tok := range w.tokens {
-			if len(utf16.Encode([]rune(tok))) < minWideTokenUnits {
-				continue
-			}
-			w.wide[i] = [2][]byte{utf16Bytes(tok, false), utf16Bytes(tok, true)}
-		}
-	}
-	hasZero := bytes.IndexByte(data, 0) >= 0
-	for i, tok := range w.tokens {
-		if bytes.Contains(data, []byte(tok)) {
-			w.hits[TokenHit{ObjectNum: objNum, Token: tok, Where: where}] = true
-			continue
-		}
-		for _, form := range w.wide[i] {
-			if form == nil {
-				continue
-			}
-			// A UTF-16 spelling holding a zero byte cannot sit in data that
-			// holds none, which spares most streams the second pass.
-			if !hasZero && bytes.IndexByte(form, 0) >= 0 {
-				continue
-			}
-			if bytes.Contains(data, form) {
-				w.hits[TokenHit{ObjectNum: objNum, Token: tok, Where: where}] = true
-				break
-			}
-		}
-	}
+	hit := w.hit(objNum, where)
+	matchTokens(w.tokens, data, hit)
+	w.tokens.matchWide(data, hit)
 }
 
 // utf16Bytes spells s in UTF-16, big-endian or little-endian, with no byte
@@ -174,9 +146,7 @@ func (w *scanWalk) scanContainer(ctx context.Context, objNum int, data []byte, d
 		return
 	}
 	if depth >= maxNestedScanDepth {
-		w.doc.Logger.Debug("token scan: container nested past the scan bound",
-			slog.Int("object", objNum), slog.String("kind", kind), slog.Int("depth", depth))
-		w.unreadable[objNum] = true
+		w.unread(objNum, fmt.Errorf("%w: a %s nested in %d others", ErrNestedContainerUnread, kind, depth))
 		return
 	}
 	var err error
@@ -189,9 +159,7 @@ func (w *scanWalk) scanContainer(ctx context.Context, objNum int, data []byte, d
 		err = w.scanGzip(ctx, objNum, data, depth)
 	}
 	if err != nil {
-		w.doc.Logger.Debug("token scan: container could not be read",
-			slog.Int("object", objNum), slog.String("kind", kind), slog.Any("err", err))
-		w.unreadable[objNum] = true
+		w.unread(objNum, err)
 	}
 }
 
@@ -225,7 +193,7 @@ func (w *scanWalk) scanNestedPDF(ctx context.Context, objNum int, data []byte, d
 		return fmt.Errorf("%w: the embedded PDF needs a password: %w", ErrNestedContainerUnread, err)
 	}
 	childCtx := context.WithValue(ctx, nestedScanDepthKey{}, depth+1)
-	result, err := ScanOutputForTokens(childCtx, nil, nested, w.tokens)
+	result, err := scanOutput(childCtx, nil, nested, w.tokens)
 	if err != nil {
 		return fmt.Errorf("scanning the embedded PDF: %w", err)
 	}
@@ -233,7 +201,8 @@ func (w *scanWalk) scanNestedPDF(ctx context.Context, objNum int, data []byte, d
 		w.hits[TokenHit{ObjectNum: objNum, Token: hit.Token, Where: "stream"}] = true
 	}
 	if len(result.Unreadable) > 0 {
-		return fmt.Errorf("%w: %d object(s) of the embedded PDF unread", ErrNestedContainerUnread, len(result.Unreadable))
+		return fmt.Errorf("%w: %d object(s) of the embedded PDF unread, the first %d: %w",
+			ErrNestedContainerUnread, len(result.Unreadable), result.Unreadable[0], result.Reason)
 	}
 	return nil
 }

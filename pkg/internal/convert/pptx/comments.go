@@ -1,6 +1,7 @@
 package pptx
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -57,7 +58,7 @@ const eighthPoints = 8
 // anchored to. A comment without text and replies is left out.
 func (r *reader) slideComments(part string, root *ooxml.Element) []slides.Comment {
 	var out []slides.Comment
-	rels, _ := r.pkg.Relationships(r.ctx, part)
+	rels, _ := r.pkg.Relationships(r.ctx, part) // the package reports a part that does not parse
 	for _, rel := range rels {
 		if rel.External || !r.pkg.Has(rel.Target) {
 			continue
@@ -96,6 +97,9 @@ func (r *reader) legacyComments(name string) []slides.Comment {
 			continue
 		}
 		if pc := e.Find(nsP15, "parentCm"); pc != nil {
+			if blank(c) {
+				continue
+			}
 			replies = append(replies, struct {
 				to key
 				c  *typeset.Comment
@@ -119,8 +123,12 @@ func (r *reader) legacyComments(name string) []slides.Comment {
 		p := out[i].Comment
 		p.Replies = append(p.Replies, rp.c)
 	}
-	return out
+	return slices.DeleteFunc(out, func(c slides.Comment) bool { return blank(c.Comment) && len(c.Comment.Replies) == 0 })
 }
+
+// blank reports whether the comment c has no text. One a reader answered is
+// still written, to hold its replies.
+func blank(c *typeset.Comment) bool { return strings.TrimSpace(c.Text) == "" }
 
 // commentAuthors returns the presentation's comment authors (19.4.3
 // cmAuthorLst), their names by id, read once.
@@ -173,9 +181,12 @@ func (r *reader) modernComments(name string, slide *ooxml.Element) []slides.Comm
 			if !rp.Is(nsP188, "reply") {
 				continue
 			}
-			if rc := r.comment(paragraphsText(rp.Child(nsP188, "txBody")), authors[attr(rp, "authorId")], attr(rp, "created")); rc != nil {
+			if rc := r.comment(paragraphsText(rp.Child(nsP188, "txBody")), authors[attr(rp, "authorId")], attr(rp, "created")); rc != nil && !blank(rc) {
 				c.Replies = append(c.Replies, rc)
 			}
+		}
+		if blank(c) && len(c.Replies) == 0 {
+			continue
 		}
 		ox, oy := anchorOrigin(e, shapes)
 		pos := e.Child(nsP188, "pos")
@@ -269,9 +280,9 @@ func paragraphsText(body *ooxml.Element) string {
 }
 
 // comment returns the comment of text body by author, dated by the
-// xsd:dateTime date, charged to the memory budget; nil for one without text.
+// xsd:dateTime date, charged to the memory budget; nil when it refuses it.
 func (r *reader) comment(body, author, date string) *typeset.Comment {
-	if strings.TrimSpace(body) == "" || !r.model.Take(1, slides.CommentSize+int64(len(body)), "comments") {
+	if !r.model.Take(1, slides.CommentSize+int64(len(body)), "comments") {
 		return nil
 	}
 	c := &typeset.Comment{Author: strings.ToValidUTF8(author, "\uFFFD"), Text: strings.ToValidUTF8(body, "\uFFFD")}

@@ -55,7 +55,8 @@ func decodeOne(t *testing.T, cs ast.PdfObject, width int, samples []byte) image.
 		"BitsPerComponent": ast.PdfInt(8),
 	}, samples)
 	doc := &document.Document{Logger: slog.New(slog.DiscardHandler)}
-	page := &document.Page{Resources: ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}}}
+	page := new(document.Page)
+	page.SetResources(ast.PdfDict{"XObject": ast.PdfDict{"Im0": stream}})
 	img, err := DecodeImage(context.Background(), doc, page, "Im0")
 	if err != nil {
 		t.Fatalf("DecodeImage: %v", err)

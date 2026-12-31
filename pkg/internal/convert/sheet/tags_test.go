@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -413,7 +414,7 @@ func TestConvert_DrawingsAreFigures(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	pic := &layout.Picture{Source: source(t, img), Width: 2, Height: 2}
 	box := &layout.Picture{Width: 2, Height: 2, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
-		return []typeset.Fragment{&typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, r.Height), Fill: &typeset.Fill{}}}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}}}
 	}}
 	sh := &Sheet{
 		Name: "S",
@@ -486,7 +487,7 @@ func TestConvert_DrawingsAreFigures(t *testing.T) {
 //     failed ISO 14289-2, 8.8; as Figures they pass PDF/UA-1 and PDF/UA-2.
 func TestConvert_ShapeTextIsFigure(t *testing.T) {
 	box := &layout.Picture{Width: 2, Height: 2, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
-		return []typeset.Fragment{&typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, r.Height), Fill: &typeset.Fill{}}}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}}}
 	}}
 	sh := &Sheet{
 		Name: "S",
@@ -547,5 +548,26 @@ func TestConvert_DerivedAltText(t *testing.T) {
 	}
 	if got, want := figures(office.Options{}), []string{"|", "Sales|", "Own|"}; strings.Join(got, "/") != strings.Join(want, "/") {
 		t.Errorf("figures without the option %q, want %q", got, want)
+	}
+}
+
+// TestTagTable_MoreRowsThanTheCap keeps the text of a page of one column and
+// more rows than [maxTableCells] in the structure tree.
+func TestTagTable_MoreRowsThanTheCap(t *testing.T) {
+	sh := &Sheet{Name: "S", Page: a4()}
+	doc := newDoc(sh)
+	b := &pageBuilder{
+		builder: newBuilder(t.Context(), doc, nil, office.Options{}), g: newGrid(t.Context(), doc, sh),
+		p: &pagePlan{rows: band{last: maxTableCells + 10}},
+	}
+	el := &typeset.StructElem{Role: "TD"}
+	text := &typeset.Text{Parent: el}
+	b.plainAt, b.plainElems = [][2]int{{maxTableCells + 5, 0}}, []*typeset.StructElem{el}
+	root := &typeset.StructElem{Role: "Document"}
+	b.tagTable(nil, root, []typeset.Fragment{text}, nil)
+	var elems []*typeset.StructElem
+	collectCellElems(root.Kids[0], &elems)
+	if text.Parent == nil || !slices.Contains(elems, text.Parent) {
+		t.Errorf("the text of row %d stands outside the structure tree", maxTableCells+5)
 	}
 }

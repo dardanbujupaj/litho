@@ -47,6 +47,13 @@ type matcher struct {
 	// keptSearch steps is made again instead, so what is held grows with the
 	// work done, not with the elements times the rules; mem charges it.
 	has map[hasProbe]bool
+	// runs holds what the siblings of an element are asked for one after
+	// the other ([siblingRun]), which mem charges, and led the element the
+	// first compound of the last :has() argument to match stood for.
+	runs map[siblingKey]*siblingRun
+	led  *html.Node
+	// forms keeps what the controls of the document's forms ask for.
+	forms formAnswers
 	// quirks matches class and ID selectors ASCII case-insensitively, as
 	// a document in quirks mode asks (Selectors 4, 6.6 and 6.7).
 	quirks bool
@@ -99,6 +106,12 @@ const (
 	hasProbeCost = 96
 )
 
+// triedSiblings is how many siblings before an element the subsequent-sibling
+// combinator tries, the nearest first, before it asks what the siblings of the
+// parent are known to match ([siblingRun]). A performance bound, not
+// spec-mandated: most lists are short, and a run costs more than a few tests.
+const triedSiblings = 16
+
 // newMatcher returns a matcher of at most maxSteps steps, 0 for no bound.
 func newMatcher(docLang string, maxSteps int, quirks bool, shadows *Shadows) *matcher {
 	return &matcher{info: map[*html.Node]*elemInfo{}, docLang: lower(docLang), maxSteps: maxSteps, quirks: quirks, shadows: shadows}
@@ -138,6 +151,15 @@ func parentElement(n *html.Node) *html.Node {
 
 func prevElement(n *html.Node) *html.Node {
 	for s := n.PrevSibling; s != nil; s = s.PrevSibling {
+		if s.Type == html.ElementNode {
+			return s
+		}
+	}
+	return nil
+}
+
+func nextElement(n *html.Node) *html.Node {
+	for s := n.NextSibling; s != nil; s = s.NextSibling {
 		if s.Type == html.ElementNode {
 			return s
 		}
@@ -196,11 +218,13 @@ func (m *matcher) infoOf(n *html.Node) *elemInfo {
 		byType[lower(s.Data)]++
 	}
 	m.charge(len(sibs))
-	seen := map[string]int{}
+	seen := make(map[string]int, len(byType))
+	infos := make([]elemInfo, len(sibs))
 	for i, s := range sibs {
 		t := lower(s.Data)
 		seen[t]++
-		m.info[s] = &elemInfo{index: i + 1, count: len(sibs), typeIndex: seen[t], typeCount: byType[t]}
+		infos[i] = elemInfo{index: i + 1, count: len(sibs), typeIndex: seen[t], typeCount: byType[t]}
+		m.info[s] = &infos[i]
 	}
 	if i, ok := m.info[n]; ok {
 		return i
@@ -305,10 +329,18 @@ func (m *matcher) matchFrom(s *complexSel, i int, n *html.Node, featureless bool
 		if featureless {
 			return failsHere
 		}
+		tried := 0
 		for p := prevElement(n); p != nil && !m.over; p = prevElement(p) {
+			if tried == triedSiblings {
+				if m.siblingBefore(s, i-1, n, nil) {
+					return matched
+				}
+				return failsSiblings
+			}
 			if o := m.matchFrom(s, i-1, p, false); o != failsHere {
 				return o
 			}
+			tried++
 		}
 		return failsSiblings
 	default:
@@ -601,8 +633,12 @@ func disabled(n *html.Node) bool {
 	child := n
 	for p := parentElement(n); p != nil; p = parentElement(p) {
 		if isHTML(p, "fieldset") && hasAttr(p, "disabled") {
+			// Only a legend may be the first one.
+			if !isHTML(child, "legend") {
+				return true
+			}
 			first := p.FirstChild
-			for first != nil && !isHTML(first, "legend") {
+			for !isHTML(first, "legend") {
 				first = first.NextSibling
 			}
 			if first != child {
@@ -710,7 +746,7 @@ func (m *matcher) pseudo(p *pseudoSel, n *html.Node) bool {
 		return p.a < 2 && m.rtlOf(n) == (p.a == 1)
 	case psRequired, psOptional, psReadOnly, psReadWrite, psPlaceholderShown, psDefault,
 		psIndeterminate, psValid, psInvalid, psInRange, psOutOfRange, psOpen:
-		return formState(p.kind, n)
+		return m.formState(p.kind, n)
 	}
 	return false
 }
@@ -726,49 +762,14 @@ func (m *matcher) hasMatch(p *pseudoSel, n *html.Node) bool {
 	if v, ok := m.has[k]; ok {
 		return v
 	}
-	found, start, seen := false, m.steps, 0
+	found, start := false, m.steps
 	for _, s := range p.args {
 		if found || m.over {
 			break
 		}
-		last := len(s.parts) - 1
-		var visit func(c *html.Node, depth int)
-		visit = func(c *html.Node, depth int) {
-			for ; c != nil && !found && !m.over; c = c.NextSibling {
-				seen++
-				if c.Type != html.ElementNode {
-					continue
-				}
-				if m.matchRel(s, last, c, n) == matched {
-					found = true
-					return
-				}
-				if (last > 0 || s.lead == ' ') && depth < maxHasDepth {
-					visit(c.FirstChild, depth+1)
-				}
-			}
-		}
-		switch s.lead {
-		case '>', ' ':
-			visit(n.FirstChild, 0)
-		default:
-			for c := n.NextSibling; c != nil && !found && !m.over; c = c.NextSibling {
-				seen++
-				if c.Type != html.ElementNode {
-					continue
-				}
-				if m.matchRel(s, last, c, n) == matched {
-					found = true
-				} else if last > 0 {
-					visit(c.FirstChild, 1)
-				}
-				if s.lead == '+' {
-					break
-				}
-			}
-		}
+		found = m.hasRelative(s, n)
 	}
-	if m.steps-start+seen < keptSearch {
+	if m.steps-start < keptSearch {
 		return found
 	}
 	if !m.mem.Take(1, hasProbeCost, "what :has() found") {
@@ -780,6 +781,42 @@ func (m *matcher) hasMatch(p *pseudoSel, n *html.Node) bool {
 	}
 	m.has[k] = found
 	return found
+}
+
+// hasRelative reports whether some element matches the relative selector s for
+// the anchor n.
+func (m *matcher) hasRelative(s *complexSel, n *html.Node) bool {
+	switch s.lead {
+	case '+':
+		// One element can stand for the first compound, and what follows it
+		// is relative to that element.
+		c := nextElement(n)
+		return c != nil && m.compound(&s.parts[0], c) && (s.rest == nil || m.hasRelative(s.rest, c))
+	case '~':
+		return m.hasLater(s, n)
+	}
+	return m.hasUnder(s, n.FirstChild, n, 0)
+}
+
+// hasUnder reports whether the element c, a sibling after it or, where the
+// relative selector s reaches deeper, a descendant of one of them matches s
+// for the anchor, depth being how far below the anchor they sit.
+func (m *matcher) hasUnder(s *complexSel, c, anchor *html.Node, depth int) bool {
+	last := len(s.parts) - 1
+	deeper := (last > 0 || s.lead == ' ') && depth < maxHasDepth
+	for seen := 1; c != nil && !m.over; c = c.NextSibling {
+		if c.Type != html.ElementNode {
+			// Text costs a step now and then, for the answer to be kept.
+			if seen++; seen%passedOverPerStep == 0 {
+				m.charge(1)
+			}
+			continue
+		}
+		if m.matchRel(s, last, c, anchor) == matched || deeper && m.hasUnder(s, c.FirstChild, anchor, depth+1) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxHasDepth is the deepest :has() searches below its anchor, and the text
@@ -794,8 +831,11 @@ func (m *matcher) matchRel(s *complexSel, i int, n, anchor *html.Node) outcome {
 		return failsHere
 	}
 	if i == 0 {
+		m.led = n
 		return matched
 	}
+	// A sibling search stops at the anchor: the first compound stands for an
+	// element after it or under it.
 	switch s.combs[i-1] {
 	case '>':
 		p := parentElement(n)
@@ -805,15 +845,26 @@ func (m *matcher) matchRel(s *complexSel, i int, n, anchor *html.Node) outcome {
 		return m.matchRel(s, i-1, p, anchor).ofChild()
 	case '+':
 		p := prevElement(n)
-		if p == nil {
+		if p == nil || p == anchor {
 			return failsHere
 		}
 		return m.matchRel(s, i-1, p, anchor)
 	case '~':
-		for p := prevElement(n); p != nil && !m.over; p = prevElement(p) {
+		tried := 0
+		for p := prevElement(n); p != nil && p != anchor && !m.over; p = prevElement(p) {
+			if tried == triedSiblings {
+				switch {
+				case !m.siblingBefore(s, i-1, n, anchor):
+					return failsSiblings
+				case s.lead != '~':
+					return matched
+				}
+				// hasLater asks for the nearest one ([matcher.led]).
+			}
 			if o := m.matchRel(s, i-1, p, anchor); o != failsHere {
 				return o
 			}
+			tried++
 		}
 		return failsSiblings
 	default:
@@ -826,21 +877,15 @@ func (m *matcher) matchRel(s *complexSel, i int, n, anchor *html.Node) outcome {
 	}
 }
 
-// leads reports whether n is in the relation lead to anchor: its child, the
-// element after it, one after it, or a descendant.
+// leads reports whether n is in the relation lead to anchor: its child, an
+// element after it, or a descendant.
 func leads(lead byte, n, anchor *html.Node) bool {
 	switch lead {
 	case '>':
 		return n.Parent == anchor
-	case '+':
-		return prevElement(n) == anchor
 	case '~':
-		for p := prevElement(n); p != nil; p = prevElement(p) {
-			if p == anchor {
-				return true
-			}
-		}
-		return false
+		// The search starts after the anchor and never goes back past it.
+		return n != anchor && n.Parent == anchor.Parent
 	}
 	for p := n.Parent; p != nil; p = p.Parent {
 		if p == anchor {
@@ -929,25 +974,6 @@ func (m *matcher) strongIn(e *html.Node, depth int) (rtl, found bool) {
 	return false, false
 }
 
-// nthOf matches :nth-child(An+B of S) and :nth-last-child(An+B of S): the
-// index counts the siblings that match S (Selectors 4, 14.3.1).
-func (m *matcher) nthOf(p *pseudoSel, n *html.Node) bool {
-	if !m.anyMatches(p.of, n) {
-		return false
-	}
-	idx := 1
-	step := func(s *html.Node) *html.Node { return s.PrevSibling }
-	if p.kind == psNthLastChild {
-		step = func(s *html.Node) *html.Node { return s.NextSibling }
-	}
-	for s := step(n); s != nil && !m.over; s = step(s) {
-		if s.Type == html.ElementNode && m.anyMatches(p.of, s) {
-			idx++
-		}
-	}
-	return nthMatches(p.a, p.b, idx)
-}
-
 // asciiWhitespace separates the words of a class list or of an attribute
 // value ~= reads (HTML, 2.3.8; Selectors 4, 6.3).
 const asciiWhitespace = " \t\n\f\r"
@@ -1014,6 +1040,10 @@ func hasWord(list, word string, fold bool) bool {
 // full match.
 type ancestorFilter struct {
 	counts [1 << bloomBits]uint32
+	// features holds the feature hashes of the ancestors in the order they
+	// were pushed, and starts where those of each begin.
+	features []uint64
+	starts   []int
 }
 
 // bloomBits is the width of a slot index of [ancestorFilter]: a feature
@@ -1046,9 +1076,9 @@ func featureHash(kind byte, s string) uint64 {
 	return h
 }
 
-// elementFeatures returns the feature hashes of n.
-func elementFeatures(n *html.Node) []uint64 {
-	out := []uint64{featureHash('t', lower(n.Data))}
+// appendFeatures appends the feature hashes of n to out.
+func appendFeatures(out []uint64, n *html.Node) []uint64 {
+	out = append(out, featureHash('t', lower(n.Data)))
 	if id, ok := attr(n, "id"); ok {
 		out = append(out, featureHash('#', id))
 	}
@@ -1060,18 +1090,26 @@ func elementFeatures(n *html.Node) []uint64 {
 	return out
 }
 
+// push adds the element n.
 func (f *ancestorFilter) push(n *html.Node) {
-	for _, h := range elementFeatures(n) {
+	start := len(f.features)
+	f.starts = append(f.starts, start)
+	f.features = appendFeatures(f.features, n)
+	for _, h := range f.features[start:] {
 		f.counts[h&bloomMask]++
 		f.counts[h>>bloomBits&bloomMask]++
 	}
 }
 
-func (f *ancestorFilter) pop(n *html.Node) {
-	for _, h := range elementFeatures(n) {
+// pop removes the element pushed last.
+func (f *ancestorFilter) pop() {
+	last := len(f.starts) - 1
+	start := f.starts[last]
+	for _, h := range f.features[start:] {
 		f.counts[h&bloomMask]--
 		f.counts[h>>bloomBits&bloomMask]--
 	}
+	f.features, f.starts = f.features[:start], f.starts[:last]
 }
 
 // admits reports whether every feature in need may be present.

@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -197,7 +198,7 @@ func onBaseline(n *layout.Node) {
 	n.Style.BaselineAtBottom = true
 }
 
-// maxEffectExtent bounds each side of an inline drawing's effect extent,
+// maxEffectExtent bounds each side of a drawing's effect extent,
 // in points. Anti-DoS guard, not spec-mandated: Word writes a few dozen
 // points for a turned picture or a shadow, and a page is at most 1,584
 // points wide.
@@ -306,7 +307,7 @@ func (d *document) graphic(s *story, data *ooxml.Element, st *css.Style, w, h fl
 		if pic := data.Child(ooxml.NSPic, "pic"); pic != nil {
 			n := d.picture(s, ooxml.ParsePicture(pic), st, w, h, alt)
 			if n != nil {
-				n.Picture = d.withEffects(n.Picture, d.effectList(pic.Child(ooxml.NSPic, "spPr"), nil))
+				n.Picture = d.withEffects(n.Picture, d.effectList(pic.Child(ooxml.NSPic, "spPr"), nil), nil)
 			}
 			return n
 		}
@@ -423,12 +424,15 @@ func (d *document) picture(s *story, ref ooxml.PictureRef, st *css.Style, w, h f
 	if msg := d.recolored.Cut(); msg != "" {
 		d.warn(warn.LimitReached, warn.Approximated, msg)
 	}
+	if msg := d.recolored.Unread(); msg != "" {
+		d.warn(warn.PictureUnreadable, warn.Approximated, msg)
+	}
 	if pic == nil {
 		return nil
 	}
 	if ref.Props != nil {
 		// Word draws the line outside the picture, taking no room for it.
-		ss := ooxml.ParseShapeStyle(ref.Props, nil, d.theme)
+		ss := d.shapeStyle(ref.Props, nil)
 		pic = ooxml.Framed(pic, ooxml.ParseGeometry(ref.Props), ss, ss.LineWidth/2)
 	}
 	ps := d.inlineCopy(st)
@@ -479,38 +483,7 @@ func (d *document) loadPicture(part, id string) *layout.Picture {
 		// An HTML chunk's picture, decoded as the chunk was read.
 		return d.pictures[id]
 	}
-	rel, ok := d.pkg.RelationshipByID(d.ctx, part, id)
-	if !ok || rel.External {
-		if ok {
-			d.warn(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
-		}
-		return nil
-	}
-	if pic, ok := d.pictures[rel.Target]; ok {
-		return pic
-	}
-	d.pictures[rel.Target] = nil
-	data, err := d.pkg.Read(d.ctx, rel.Target)
-	if err != nil {
-		if d.stop(err) {
-			return nil
-		}
-		d.warn(warn.PictureMissing, warn.Omitted, fmt.Sprintf("picture %s cannot be read: %v", warn.Shown(rel.Target), err))
-		return nil
-	}
-	pic, note, err := ooxml.DecodePicture(d.ctx, data, d.fonts, rel.Target)
-	if err != nil {
-		if !d.stop(err) {
-			code, fate := ooxml.PictureFault(err)
-			d.warn(code, warn.Omitted, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
-		}
-		return nil
-	}
-	if note != "" {
-		d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("picture %s is drawn reduced: %s", warn.Shown(rel.Target), note))
-	}
-	d.pictures[rel.Target] = pic
-	return pic
+	return d.pkg.Picture(d.ctx, d.pictures, d.fonts, part, id)
 }
 
 // boxTextColor returns the colour of the automatic text of a wps:wsp
@@ -555,14 +528,14 @@ func (d *document) shape(s *story, sp *ooxml.Element, st *css.Style, w, h float6
 		}
 	}
 	spPr := sp.Child(ooxml.NSWPS, "spPr")
-	ss := ooxml.ParseShapeStyle(spPr, sp.Child(ooxml.NSWPS, "style"), d.theme)
+	ss := d.shapeStyle(spPr, sp.Child(ooxml.NSWPS, "style"))
 	fx := d.effectList(spPr, sp.Child(ooxml.NSWPS, "style"))
 	if ref := ooxml.ParsePicture(sp); ref.Embed != "" && spPr.Child(ooxml.NSA, "blipFill") != nil && pictureShape(spPr, ss) {
 		// The picture is the shape: the shape's description is the
 		// picture's, its Figure's Alt (ISO 14289-1, 7.3).
 		n := d.picture(s, ref, st, w, h, alt)
 		if n != nil {
-			n.Picture = d.withEffects(n.Picture, fx)
+			n.Picture = d.withEffects(n.Picture, fx, nil)
 		}
 		return n
 	}
@@ -580,7 +553,7 @@ func (d *document) shape(s *story, sp *ooxml.Element, st *css.Style, w, h float6
 		if warp := ooxml.ParseTextWarp(bodyPr); warp != nil && content != nil && attrOr(tb, "id") == "" && bodyVert(attrOr(bodyPr, "vert")) == "" {
 			if n := d.warpedBox(s, sp, bodyPr, content, warp, st, ss, w, h, insets, alt, depth); n != nil {
 				d.boxText = boxText
-				n.Picture = d.withEffects(n.Picture, fx)
+				n.Picture = d.withEffects(n.Picture, fx, func(r typeset.Rect) []typeset.Fragment { return ss.Fills(ooxml.ParseGeometry(spPr), r) })
 				return n
 			}
 		}
@@ -636,12 +609,17 @@ func (d *document) shape(s *story, sp *ooxml.Element, st *css.Style, w, h float6
 	sc := d.scene3D(spPr, sp.Child(ooxml.NSWPS, "style"))
 	if sc != nil {
 		n := d.solidShape(st, g, ss, sc, spPr, w, h, rot, fh, fv)
-		n.Picture = d.withEffects(n.Picture, fx)
+		if fx != nil && len(ss.Fills(g, typeset.Rect{Width: w, Height: h})) == 0 {
+			lines := *fx
+			lines.InnerShadow = nil // it falls in a fill
+			fx = &lines
+		}
+		n.Picture = d.withEffects(n.Picture, fx, nil)
 		setSceneTransform(n.Style, sc, w, h, rot, fh, fv)
 		return describeShape(n, alt)
 	}
 	n := d.vectorShape(st, g, ss, w, h)
-	n.Picture = d.withEffects(n.Picture, fx)
+	n.Picture = d.withEffects(n.Picture, fx, func(r typeset.Rect) []typeset.Fragment { return ss.Fills(g, r) })
 	setTransform(n.Style, rot, fh, fv)
 	return describeShape(n, alt)
 }
@@ -654,6 +632,45 @@ func describeShape(n *layout.Node, alt string) *layout.Node {
 		n.Role, n.Alt = "Figure", alt
 	}
 	return n
+}
+
+// shapeStyle returns the style of a DrawingML shape's properties spPr and
+// style reference ref ([ooxml.ParseShapeStyle]), warning of a gradient of
+// more stops than are drawn.
+func (d *document) shapeStyle(spPr, ref *ooxml.Element) ooxml.ShapeStyle {
+	return d.checkStops(ooxml.ParseShapeStyle(spPr, ref, d.theme))
+}
+
+// vmlShapeStyle is [document.shapeStyle] for a VML shape k of type typ
+// ([ooxml.VMLShapeStyle]) turned by turn degrees on the page.
+//
+// A gradient whose fill states no rotate (Part 4, 14.1.2.5 rotate, false by
+// default) keeps its direction on the page in a turned shape.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/footer_header/footer_header-odd.docx,
+//     v2FxTestFiles/wordprocessing/cover_page/covwepage4.docx: Word fills the
+//     chevrons of a group turned a quarter, their fills of angle -135 and
+//     focus 100% stating no rotate, from the fill colour at the top left of
+//     the page to color2 at the bottom right, as if they were not turned.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/HappyBirthdayCard_TP10169560.dotx:
+//     Word fills the balloons of the same angle and focus, of rotate t,
+//     turned half round, from the bottom right to the top left.
+func (d *document) vmlShapeStyle(k, typ *ooxml.Element, turn float64) ooxml.ShapeStyle {
+	ss := ooxml.VMLShapeStyle(k, typ)
+	if ss.Gradient != nil && turn != 0 && !vmlTrue(attrOr((ooxml.VMLInherit{Shape: k, Type: typ}).Child("fill"), "rotate")) {
+		ss.Gradient.Upright = turn
+	}
+	return d.checkStops(ss)
+}
+
+// checkStops returns ss, warning of the stops it left out.
+func (d *document) checkStops(ss ooxml.ShapeStyle) ooxml.ShapeStyle {
+	if ss.SampledStops() {
+		d.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
+	}
+	return ss
 }
 
 // paintsBehind reports whether ss has an outline a box's border cannot
@@ -734,11 +751,14 @@ func (d *document) checkGeometry(g *shape.Geometry) {
 // vectorShape returns the replaced box of w by h points drawing the
 // geometry g with the fill and outline ss.
 func (d *document) vectorShape(st *css.Style, g *shape.Geometry, ss ooxml.ShapeStyle, w, h float64) *layout.Node {
+	if ss.LargerTiles(typeset.Rect{Width: w, Height: h}) {
+		d.warn(warn.LimitReached, warn.Approximated, shape.LargerTiles)
+	}
 	ps := d.inlineCopy(st)
 	ps.Width, ps.Height = css.Pts(max(w, 0.1)), css.Pts(max(h, 0.1))
 	ps.LineHeight = css.Dimension{Kind: css.Normal}
 	pic := &layout.Picture{Width: max(w, 0.1), Height: max(h, 0.1)}
-	pic.Vector = func(_ context.Context, r typeset.Rect) []typeset.Fragment {
+	pic.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
 		// The box's least size is the layout's: a line of no height or
 		// no width is drawn level or upright.
 		if w < 0.1 {
@@ -747,7 +767,7 @@ func (d *document) vectorShape(st *css.Style, g *shape.Geometry, ss ooxml.ShapeS
 		if h < 0.1 {
 			r.Height = max(h, 0)
 		}
-		return ss.Paint(g, r)
+		return ss.Paint(limits.BudgetFrom(ctx), g, r)
 	}
 	return &layout.Node{Kind: layout.Replaced, Style: ps, Picture: pic}
 }
@@ -972,7 +992,7 @@ func (d *document) shapeTextBox(n *layout.Node, g *shape.Geometry, ss ooxml.Shap
 		}
 		bs.StrokeBorders = false
 		pic := d.vectorShape(bs, g, ss, w, h)
-		pic.Picture = d.withEffects(pic.Picture, fx)
+		pic.Picture = d.withEffects(pic.Picture, fx, func(r typeset.Rect) []typeset.Fragment { return ss.Fills(g, r) })
 		ps := pic.Style
 		ps.Position = css.Absolute
 		ps.Display = css.Block

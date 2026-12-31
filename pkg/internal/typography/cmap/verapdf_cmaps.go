@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 //go:generate go run ../../../../cmd/gen-verapdf-cmaps
@@ -77,7 +79,7 @@ func loadVeraPDFCIDBase(name string, depth int) (*CIDMap, bool) {
 	// The program is litho's own embedded resource, bounded by
 	// maxVeraPDFCMapBytes and parsed once per process, so no caller's
 	// context governs it.
-	m := parseCIDMapOver(context.Background(), data, Base{}, func(base string) Base {
+	m := parseCIDMapOver(context.Background(), data, Base{}, models.Limits{}, func(base string) Base {
 		return namedBase(conformanceBases, base, depth+1)
 	})
 	if m == nil || !m.unmappedNotdef || len(m.notdefs) > maxNotdefEntries {

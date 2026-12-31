@@ -548,7 +548,7 @@ func (lx *pdfjsLexer) token() (pdfjsTokenKind, []byte) {
 // regular moves past the run of bytes that are neither white space nor a
 // delimiter, which ends a name and a command.
 func (lx *pdfjsLexer) regular() {
-	for lx.i < len(lx.b) && !lexer.IsWhitespace(lx.b[lx.i]) && !isDelimiter(lx.b[lx.i]) {
+	for lx.i < len(lx.b) && !lexer.IsWhitespace(lx.b[lx.i]) && !lexer.IsDelimiter(lx.b[lx.i]) {
 		lx.i++
 	}
 }

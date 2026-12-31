@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"log/slog"
 	"math"
 	"slices"
 
@@ -13,7 +14,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/blend"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
@@ -29,14 +29,14 @@ const (
 	paintTypeUncoloured = 2
 )
 
-// maxPatternCells bounds the cells one painting with a tiling pattern draws:
-// those that cover the painted area, or one tile. Anti-DoS, not
-// spec-mandated: Table 75 allows any non-zero /XStep and /YStep, so a step of
-// 0.001 over a page runs the cell's content billions of times. 1<<14 cells
-// is a step of under 5 pixels over a letter page at 72 dpi; past it a
-// pattern draws in a tile of one step, whose cells the cap counts only where
-// a /BBox far larger than the step overlaps many of them.
-const maxPatternCells = 1 << 14
+// maxCellRuns is how many cells one painting with a tiling pattern draws by
+// running the pattern's content for each: those that cover the painted area, or
+// one tile. A painting of more runs the content once and repeats its pixels
+// ([renderer.repeatCell]). Anti-DoS guard, not spec-mandated. It bounds work,
+// not what is drawn: Table 75 allows any non-zero /XStep and /YStep, so the
+// cells of a /BBox a thousand steps wide overlap a million times. 1<<14 cells
+// is a step of about 5.5 pixels over a letter page at 72 dpi.
+const maxCellRuns = 1 << 14
 
 // tileCacheShare bounds the tiles one render keeps for reuse: their pixels
 // together may reach 1/tileCacheShare of the render pixel budget, past which
@@ -48,8 +48,9 @@ const tileCacheShare = 4
 // directCellLimit is how many cells a pattern whose matrix rotates or skews
 // its cells against the device grid draws one by one over the painted area,
 // exactly; past it the cells draw once into a tile resampled per pixel, as a
-// viewer tiles them. Not spec-mandated: 8.7.3.1 lets a viewer place cells to
-// device precision, and 64 cells keep the exact path cheap.
+// viewer tiles them, where one period is smaller than that area and fits the
+// tile cache. Not spec-mandated: 8.7.3.1 lets a viewer place cells to device
+// precision, and 64 cells keep the exact path cheap.
 const directCellLimit = 64
 
 // axisTolerance is the share of a step's length its cross-axis component may
@@ -68,6 +69,9 @@ type tilingPattern struct {
 	// that paints with it.
 	resources ast.PdfDict
 	ops       []content.Operation
+	// repeats is how many cells lie at each place of the steps, more than one
+	// only once [gathered] has widened them.
+	repeats float64
 }
 
 // tilingState is what one render shares across the renderers of its pattern
@@ -108,15 +112,21 @@ func (r *renderer) compileTiling(obj ast.PdfObject) (*tilingPattern, error) {
 		}
 	}
 	stream, err := document.ResolveStream(r.ctx, r.doc, obj)
-	if err != nil || stream.Dict == nil {
+	if err != nil {
+		return nil, fmt.Errorf("resolving tiling pattern: %w", err)
+	}
+	if stream.Dict == nil {
 		// Table 75: a tiling pattern is a stream.
-		return nil, fmt.Errorf("tiling pattern is not a stream: %w", err)
+		return nil, errors.New("tiling pattern is not a stream")
 	}
 	dict := stream.Dict
-	tp := &tilingPattern{ref: ref, matrix: geom.Identity}
+	tp := &tilingPattern{ref: ref, matrix: geom.Identity, repeats: 1}
 	paint, err := document.ResolveInt(r.ctx, r.doc, dict["PaintType"])
-	if err != nil || (paint != paintTypeColoured && paint != paintTypeUncoloured) {
-		return nil, fmt.Errorf("tiling pattern /PaintType %d is neither 1 nor 2: %w", paint, err)
+	if err != nil {
+		return nil, fmt.Errorf("resolving tiling pattern /PaintType: %w", err)
+	}
+	if paint != paintTypeColoured && paint != paintTypeUncoloured {
+		return nil, fmt.Errorf("tiling pattern /PaintType %d is neither 1 nor 2", paint)
 	}
 	tp.paintType = intconv.Clamp(paint)
 	box, ok := r.numberArray(dict["BBox"], 4)
@@ -130,9 +140,12 @@ func (r *renderer) compileTiling(obj ast.PdfObject) (*tilingPattern, error) {
 	steps := [2]float64{}
 	for i, key := range []ast.PdfName{"XStep", "YStep"} {
 		v, err := document.ResolveObject(r.ctx, r.doc, dict[key])
+		if err != nil {
+			return nil, fmt.Errorf("resolving tiling pattern /%s: %w", key, err)
+		}
 		f, isNum := document.Number(v)
 		// Table 75: /XStep and /YStep shall not be zero; they may be negative.
-		if err != nil || !isNum || f == 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+		if !isNum || f == 0 || math.IsNaN(f) || math.IsInf(f, 0) {
 			return nil, fmt.Errorf("tiling pattern /%s is no non-zero number", key)
 		}
 		steps[i] = f
@@ -141,7 +154,12 @@ func (r *renderer) compileTiling(obj ast.PdfObject) (*tilingPattern, error) {
 	if m, ok := r.numberArray(dict["Matrix"], 6); ok {
 		tp.matrix = geom.Matrix(m)
 	}
-	if res, err := document.ResolveDict(r.ctx, r.doc, dict["Resources"]); err == nil && res != nil {
+	res, err := document.ResolveDict(r.ctx, r.doc, dict["Resources"])
+	switch {
+	case err != nil:
+		// The cells then resolve names as in a pattern with no /Resources.
+		r.doc.Logger.Debug("render: unreadable tiling pattern /Resources", slog.Any("err", err))
+	case res != nil:
 		tp.resources = res
 	}
 	tp.ops, err = content.ParsePageContent(r.ctx, r.doc, stream, content.SplitGluedOperators(), content.InlineImageData(), content.ViewerFilterChains())
@@ -158,7 +176,12 @@ func (r *renderer) compileTiling(obj ast.PdfObject) (*tilingPattern, error) {
 func (r *renderer) numberArray(obj ast.PdfObject, n int) ([6]float64, bool) {
 	var out [6]float64
 	arr, err := document.ResolveArray(r.ctx, r.doc, obj)
-	if err != nil || len(arr) != n {
+	if err != nil {
+		// The caller refuses or defaults the entry, which the bool alone tells.
+		r.doc.Logger.Debug("render: unreadable number array", slog.Any("err", err))
+		return out, false
+	}
+	if len(arr) != n {
 		return out, false
 	}
 	for i, e := range arr {
@@ -208,13 +231,12 @@ func (r *renderer) tilingFill(s *scope, cov *raster.Coverage, c graphics.Color, 
 		r.skip("tiling pattern", err)
 		return nil
 	}
-	if lim := limits.WithDefaults(r.doc.Limits()).MaxFormDepth; s.depth+1 > lim {
-		r.skip("tiling pattern", fmt.Errorf("nested deeper than %d forms and patterns", lim))
-		return nil
-	}
 	if tp.ref.ObjectNum != 0 && slices.Contains(r.chain, tp.ref.ObjectNum) {
 		r.skip("tiling pattern", fmt.Errorf("pattern %d paints with itself", tp.ref.ObjectNum))
 		return nil
+	}
+	if err := withinNesting("tiling pattern", s.depth); err != nil {
+		return err
 	}
 	var stencil [3]float32
 	if tp.paintType == paintTypeUncoloured {
@@ -248,6 +270,7 @@ func (r *renderer) tilingFill(s *scope, cov *raster.Coverage, c graphics.Color, 
 	defer src.release()
 	rect := image.Rect(cov.X, cov.Y, cov.X+cov.Width, cov.Y+cov.Height)
 	return r.paint(rect, r.effectsOf(r.m.Current(), a), func(v view, op surface.Opacity) error {
+		r.work.painted(cov.A, 1, costFill)
 		composite(v, cov, op.Alpha(), src, tp.paintType == paintTypeUncoloured, stencil)
 		return nil
 	})
@@ -260,11 +283,12 @@ type patternSource struct {
 	// release returns the raster's pixels to the live budget.
 	release func()
 	// direct marks a raster over the painted area, (ox, oy) its device
-	// origin. Otherwise canvas is a tile of one period.
+	// origin. Otherwise canvas is a tile of one period, or of the part of one
+	// the area shows ([renderer.latticeSource]).
 	direct bool
 	ox, oy int
-	// exact marks a tile on the device grid, (ox, oy) the device pixel of
-	// its (0, 0); otherwise fromDevice maps a device point into the tile,
+	// exact marks a tile on the device grid, (ox, oy) a device pixel its
+	// (0, 0) repeats at; otherwise fromDevice maps a device point into the tile,
 	// sampled with wrapping.
 	exact      bool
 	fromDevice geom.Matrix
@@ -279,6 +303,8 @@ func (r *renderer) tilingSource(s *scope, tp *tilingPattern, resources ast.PdfDi
 		// A singular pattern matrix squeezes the cells to nothing.
 		return nil, nil // nothing to paint is no error
 	}
+	tp = gathered(tp, u, v)
+	u, v = p.ApplyVector(geom.Point{X: tp.xStep}), p.ApplyVector(geom.Point{Y: tp.yStep})
 	area := int64(cov.Width) * int64(cov.Height)
 	cacheCap := r.budget / tileCacheShare
 
@@ -293,15 +319,15 @@ func (r *renderer) tilingSource(s *scope, tp *tilingPattern, resources ast.PdfDi
 		ro := geom.Point{X: math.Round(o.X), Y: math.Round(o.Y)}
 		p = p.Mul(geom.Matrix{1, 0, 0, 1, -o.X, -o.Y}).Mul(geom.Matrix{wi / w, 0, 0, hi / h, ro.X, ro.Y})
 		o = ro
-		tw, th := int64(wi), int64(hi)
-		if tw*th < area && tw*th <= cacheCap {
+		// Compared as floats: a step from the file passes the integers.
+		if wi*hi < float64(area) && wi*hi <= float64(cacheCap) {
 			ox, oy := math.Floor(o.X), math.Floor(o.Y)
 			toTile := p.Mul(geom.Matrix{1, 0, 0, 1, -ox, -oy})
-			tile, release, err := r.tile(s, tp, resources, toTile, intconv.Clamp(tw), intconv.Clamp(th))
+			tile, release, err := r.tile(s, tp, resources, toTile, int(wi), int(hi)) // fits int: their product is at most the cache cap
 			if err != nil || tile == nil {
 				return nil, err
 			}
-			return &patternSource{canvas: tile, release: release, exact: true, ox: int(ox), oy: int(oy)}, nil
+			return &patternSource{canvas: tile, release: release, exact: true, ox: int(math.Mod(ox, wi)), oy: int(math.Mod(oy, hi))}, nil // fits int: below the tile's sides
 		}
 		return r.directSource(s, tp, resources, p, cov)
 	}
@@ -318,6 +344,9 @@ func (r *renderer) tilingSource(s *scope, tp *tilingPattern, resources ast.PdfDi
 			return nil, err
 		}
 		return &patternSource{canvas: tile, release: release, fromDevice: inv.Mul(toTile)}, nil
+	}
+	if tp.repeats > 1 || !(r.cellCount(tp, p, cov) <= maxCellRuns) {
+		return r.latticeSource(s, tp, resources, p, max(1, nu), max(1, nv), coverageRect(cov))
 	}
 	return r.directSource(s, tp, resources, p, cov)
 }
@@ -341,7 +370,7 @@ func axisPeriods(u, v geom.Point) (w, h float64, ok bool) {
 }
 
 // cellCount returns how many cells of tp, placed through p, the area of cov
-// touches, or more than maxPatternCells.
+// touches.
 func (r *renderer) cellCount(tp *tilingPattern, p geom.Matrix, cov *raster.Coverage) float64 {
 	inv, ok := p.Invert()
 	if !ok {
@@ -385,7 +414,7 @@ func (r *renderer) directSource(s *scope, tp *tilingPattern, resources ast.PdfDi
 	dst, err := blend.NewPage(cov.Width, cov.Height, r.budget)
 	if err != nil {
 		release()
-		return nil, fmt.Errorf("%w: pattern raster: %w", ErrTooLarge, err)
+		return nil, pastRenderPixels(fmt.Errorf("pattern raster: %w", err))
 	}
 	toDst := p.Mul(geom.Matrix{1, 0, 0, 1, -float64(cov.X), -float64(cov.Y)})
 	if err := r.drawCells(s, tp, resources, dst, toDst); err != nil {
@@ -416,7 +445,7 @@ func (r *renderer) tile(s *scope, tp *tilingPattern, resources ast.PdfDict, toTi
 	g, err := blend.NewPage(w, h, r.budget)
 	if err != nil {
 		release()
-		return nil, nil, fmt.Errorf("%w: pattern tile: %w", ErrTooLarge, err)
+		return nil, nil, pastRenderPixels(fmt.Errorf("pattern tile: %w", err))
 	}
 	t := g.Canvas()
 	if err := r.drawCells(s, tp, resources, g, toTile); err != nil {
@@ -434,8 +463,10 @@ func (r *renderer) tile(s *scope, tp *tilingPattern, resources ast.PdfDict, toTi
 
 // drawCells runs tp's content once per cell that overlaps dst, an isolated
 // group of the tile's or the painted area's size, toDst mapping pattern space
-// to its pixels. A tile's edges cut cells that the tile's
-// neighbours continue, so a tile drawn this way repeats seamlessly.
+// to its pixels. A tile's edges cut cells that the tile's neighbours continue,
+// so a tile drawn this way repeats seamlessly. Past [maxCellRuns] cells, or for
+// gathered ones, [renderer.repeatCell] paints them from one run of the content
+// instead.
 //
 // The cells run in a renderer of their own, sharing the render's budgets and
 // caches, from the initial graphics state (ISO 32000-1, 8.7.3.1: the cell is
@@ -453,25 +484,38 @@ func (r *renderer) drawCells(s *scope, tp *tilingPattern, resources ast.PdfDict,
 	}
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	i0, i1, j0, j1 := cellRange(tp, regionIn(inv, 0, 0, float64(w), float64(h)))
-	if n := (i1 - i0 + 1) * (j1 - j0 + 1); n > maxPatternCells || math.IsNaN(n) {
-		return fmt.Errorf("pattern of %.0f cells exceeds %d", n, maxPatternCells)
+	if n := (i1 - i0 + 1) * (j1 - j0 + 1); tp.repeats > 1 || !(n <= maxCellRuns) {
+		return r.repeatCell(s, tp, resources, dst, toDst)
 	}
-	sub := r.sub(w, h, geom.Identity, dst)
+	return r.inCell(tp, dst, nil, func(sub *renderer) error {
+		for j := j0; j <= j1; j++ {
+			for i := i0; i <= i1; i++ {
+				cell := geom.Matrix{1, 0, 0, 1, i * tp.xStep, j * tp.yStep}.Mul(toDst)
+				if err := sub.drawCell(s, tp, resources, cell); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// inCell calls draw with a renderer of tp's cells that paints into dst. With
+// ink set it paints nothing, and ink gathers the pixels its elements may touch
+// ([renderer.bounded]).
+func (r *renderer) inCell(tp *tilingPattern, dst *blend.Group, ink *image.Rectangle, draw func(sub *renderer) error) error {
+	size := dst.Bounds().Size()
+	sub := r.sub(size.X, size.Y, geom.Identity, dst)
 	// The cells' soft masks belong to the tile's pixels, and their pixels
 	// return to the budget once the cells are drawn.
 	defer sub.masks.empty()
 	sub.chain = append(sub.chain, tp.ref.ObjectNum)
 	sub.unadjusted = true
-	defer func() { r.ops = sub.ops }()
-	for j := j0; j <= j1; j++ {
-		for i := i0; i <= i1; i++ {
-			cell := geom.Matrix{1, 0, 0, 1, i * tp.xStep, j * tp.yStep}.Mul(toDst)
-			if err := sub.drawCell(s, tp, resources, cell); err != nil {
-				return err
-			}
-		}
+	if ink != nil {
+		// What this pass leaves out is told by the one that paints.
+		sub.ink, sub.report = ink, &Report{}
 	}
-	return nil
+	return draw(sub)
 }
 
 // drawCell runs tp's content once with cell as its CTM, clipped to its
@@ -497,7 +541,7 @@ func (r *renderer) drawCell(s *scope, tp *tilingPattern, resources ast.PdfDict, 
 	bp.LineTo(cell.Apply(b.Max))
 	bp.LineTo(cell.Apply(geom.Point{X: b.Min.X, Y: b.Max.Y}))
 	bp.Close()
-	c, err := r.clip().withPath(r.ctx, bp, raster.NonZero, false, r.width, r.height, r.budget)
+	c, err := r.narrowed(bp, raster.NonZero, false)
 	if err != nil {
 		if fatal(err) {
 			return err
@@ -522,23 +566,38 @@ func composite(v view, cov *raster.Coverage, a float32, src *patternSource, unco
 		return
 	}
 	t, dst := src.canvas, v.canvas
+	// The columns of cov that v holds.
+	x0, x1 := max(v.x-cov.X, 0), min(v.x+dst.Width-cov.X, cov.Width)
+	// An exact tile's column is carried along each row: [wrap] divides.
+	var first, ty int
+	if src.exact {
+		first = wrap(cov.X+x0-src.ox, t.Width)
+	}
 	for y := range cov.Height {
 		dy := cov.Y + y
 		if dy < v.y || dy >= v.y+dst.Height {
 			continue
 		}
-		for x := range cov.Width {
+		if src.exact {
+			ty = wrap(dy-src.oy, t.Height)
+		}
+		next := first
+		for x := x0; x < x1; x++ {
+			tx := next
+			if next++; next == t.Width {
+				next = 0
+			}
 			k := cov.A[y*cov.Width+x] * a
-			dx := cov.X + x
-			if k <= 0 || dx < v.x || dx >= v.x+dst.Width {
+			if k <= 0 {
 				continue
 			}
+			dx := cov.X + x
 			var pr, pg, pb, pa float32
 			switch {
 			case src.direct:
 				pr, pg, pb, pa = t.At(dx-src.ox, dy-src.oy)
 			case src.exact:
-				pr, pg, pb, pa = t.At(wrap(dx-src.ox, t.Width), wrap(dy-src.oy, t.Height))
+				pr, pg, pb, pa = t.At(tx, ty)
 			default:
 				pr, pg, pb, pa = sampleWrapped(t, src.fromDevice.Apply(geom.Point{X: float64(dx) + 0.5, Y: float64(dy) + 0.5}))
 			}
@@ -548,12 +607,8 @@ func composite(v view, cov *raster.Coverage, a float32, src *patternSource, unco
 			if uncoloured {
 				pr, pg, pb = stencil[0]*pa, stencil[1]*pa, stencil[2]*pa
 			}
-			i := 4 * ((dy-v.y)*dst.Width + dx - v.x)
-			keep := 1 - min(1, pa*k)
-			dst.Pix[i] = float32(pr*k) + float32(dst.Pix[i]*keep)
-			dst.Pix[i+1] = float32(pg*k) + float32(dst.Pix[i+1]*keep)
-			dst.Pix[i+2] = float32(pb*k) + float32(dst.Pix[i+2]*keep)
-			dst.Pix[i+3] = float32(pa*k) + float32(dst.Pix[i+3]*keep)
+			at := (*[4]float32)(dst.Pix[4*((dy-v.y)*dst.Width+dx-v.x):]) // fits int: a pixel of dst
+			surface.Over(at, float32(pr*k), float32(pg*k), float32(pb*k), float32(pa*k))
 		}
 	}
 }
@@ -567,6 +622,16 @@ func wrap(v, n int) int {
 	return v
 }
 
+// wrapWhole is [wrap] of v, a finite whole number.
+func wrapWhole(v float64, n int) int {
+	// [math.Mod] costs more than the rest of a sample: where an int holds v
+	// on every platform, the integers give the same remainder.
+	if v >= math.MinInt32 && v <= math.MaxInt32 {
+		return wrap(int(v), n)
+	}
+	return wrap(int(math.Mod(v, float64(n))), n)
+}
+
 // sampleWrapped reads tile t at point p, its pixel (i, j) centred at
 // (i+0.5, j+0.5), interpolating the four nearest pixels bilinearly and
 // wrapping at the edges, as the tile repeats.
@@ -577,8 +642,7 @@ func sampleWrapped(t *surface.Canvas, p geom.Point) (r, g, b, a float32) {
 	}
 	x0, y0 := math.Floor(fx), math.Floor(fy)
 	wx, wy := float32(fx-x0), float32(fy-y0)
-	ix := wrap(int(math.Mod(x0, float64(t.Width))), t.Width)
-	iy := wrap(int(math.Mod(y0, float64(t.Height))), t.Height)
+	ix, iy := wrapWhole(x0, t.Width), wrapWhole(y0, t.Height)
 	ix1, iy1 := (ix+1)%t.Width, (iy+1)%t.Height
 	var out [4]float32
 	for _, tap := range [4]struct {

@@ -56,7 +56,7 @@ func TestHasPageWidgetFieldFindsAnUnregisteredField(t *testing.T) {
 		"<< /Type /Annot /Subtype /Widget /FT /Tx /T (username) /Rect [0 0 10 10] >>",
 	})
 
-	if !HasPageWidgetField(ctx, doc) {
+	if has, err := HasPageWidgetField(ctx, doc); err != nil || !has {
 		t.Error("the widget on the page was not recognised as a form field")
 	}
 }
@@ -75,7 +75,7 @@ func TestHasPageWidgetFieldIgnoresPlainAnnotations(t *testing.T) {
 		"<< /Type /Annot /Subtype /Widget /T (no-type) /Rect [0 0 10 10] >>",
 	})
 
-	if HasPageWidgetField(ctx, doc) {
+	if has, err := HasPageWidgetField(ctx, doc); err != nil || has {
 		t.Error("a page with no form field was reported as having one")
 	}
 }
@@ -93,7 +93,7 @@ func TestHasPageWidgetFieldFindsAnInheritedType(t *testing.T) {
 		"<< /FT /Tx /T (parented) >>",
 	})
 
-	if !HasPageWidgetField(ctx, doc) {
+	if has, err := HasPageWidgetField(ctx, doc); err != nil || !has {
 		t.Error("a widget inheriting its field type was not recognised")
 	}
 }
@@ -108,7 +108,7 @@ func TestHasPageWidgetFieldOnADocumentWithNoPages(t *testing.T) {
 		"<< /Type /Pages /Kids [] /Count 0 >>",
 	})
 
-	if HasPageWidgetField(ctx, doc) {
+	if has, err := HasPageWidgetField(ctx, doc); err != nil || has {
 		t.Error("a document with no pages was reported as having a form field")
 	}
 }

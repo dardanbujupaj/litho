@@ -16,6 +16,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/heuristics"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -87,8 +88,8 @@ import (
 //     blank leaves the image as it is, since there is nothing to clear.
 //   - A Do the machine cannot follow reports [ErrXObjectUnresolved], because
 //     content it cannot place is content it cannot rule out of the region. So
-//     does a form XObject whose content does not parse, where its bounds meet
-//     a region (see [unparsedFormsInRegions]), under the raster fallback too.
+//     does a form XObject whose content does not parse, or nests past
+//     [models.Limits.MaxFormDepth], where its bounds meet a region (see [unparsedFormsInRegions]), under the raster fallback too.
 //   - An annotation inside the region that cannot be detached reports
 //     [ErrAnnotationNotPlaceable] (an unreadable /Rect cannot be ruled out of
 //     the region either), [ErrAnnotationStraddlesRegion] (an annotation is
@@ -370,7 +371,7 @@ func redactPageRegions(
 	if n := machine.UnresolvedXObjects(); n > 0 {
 		return RedactReport{}, fmt.Errorf("%w: %d on this page", ErrXObjectUnresolved, n)
 	}
-	if err := unparsedFormsInRegions(machine, zones); err != nil {
+	if err := unparsedFormsInRegions(machine, zones, doc.Limits().MaxFormDepth); err != nil {
 		return RedactReport{}, err
 	}
 
@@ -576,10 +577,8 @@ func redactPageRegions(
 	return report, nil
 }
 
-// regionZones turns the regions, each [llx, lly, urx, ury], into the zones the
-// geometric tests compare against.
 // unparsedFormsInRegions reports [ErrXObjectUnresolved] for the first form
-// the machine drew whose content does not parse (see
+// the machine drew whose content was not read (see
 // [graphics.Machine.UnparsedForms]) and whose bounds meet a zone, or that has
 // no bounds.
 //
@@ -591,21 +590,33 @@ func redactPageRegions(
 // raster fallback does not lift the refusal: it draws the units it replaces
 // with litho's renderer, which cannot parse the form either, so the raster
 // would erase the form's content outside the regions as well.
-func unparsedFormsInRegions(machine *graphics.Machine, zones []heuristics.Zone) error {
+func unparsedFormsInRegions(machine *graphics.Machine, zones []heuristics.Zone, maxDepth int) error {
 	for _, form := range machine.UnparsedForms() {
 		if form.Unbounded {
-			return fmt.Errorf("%w: form %d, whose content does not parse, has no usable /BBox", ErrXObjectUnresolved, form.ObjNum)
+			return unreadForm(ErrXObjectUnresolved, form, maxDepth, "has no usable /BBox")
 		}
 		bounds := heuristics.ZoneFromRect([4]float64{form.MinX, form.MinY, form.MaxX, form.MaxY})
 		for _, z := range zones {
 			if heuristics.ZonesOverlap(bounds, z) {
-				return fmt.Errorf("%w: form %d, whose content does not parse, meets a region", ErrXObjectUnresolved, form.ObjNum)
+				return unreadForm(ErrXObjectUnresolved, form, maxDepth, "meets a region")
 			}
 		}
 	}
 	return nil
 }
 
+// unreadForm returns err saying what a form whose content was not read, and
+// why it was not, does. That of a form nested too deep names
+// [models.Limits.MaxFormDepth], maxDepth, which raises that depth.
+func unreadForm(err error, form graphics.UnparsedForm, maxDepth int, does string) error {
+	if form.TooDeep {
+		return limits.Raisable("MaxFormDepth", fmt.Errorf("%w: form %d, nested deeper than MaxFormDepth (%d), %s", err, form.ObjNum, maxDepth, does))
+	}
+	return fmt.Errorf("%w: form %d, whose content does not parse, %s", err, form.ObjNum, does)
+}
+
+// regionZones turns the regions, each [llx, lly, urx, ury], into the zones the
+// geometric tests compare against.
 func regionZones(regions [][4]float64) []heuristics.Zone {
 	zones := make([]heuristics.Zone, 0, len(regions))
 	for _, r := range regions {

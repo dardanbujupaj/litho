@@ -359,10 +359,14 @@ const passwordFieldFlag = 1 << 13
 //     appearance painting "Hello PDF.js World".
 //   - pdfjs bug1844583.pdf: holds the reverse of bug1796741.pdf.
 func appearanceShowsValue(ctx context.Context, doc *document.Document, annot ast.PdfDict) bool {
-	if fieldFlags(ctx, doc, annot)&passwordFieldFlag != 0 {
+	flags, flagsRead := fieldFlags(ctx, doc, annot)
+	if flags&passwordFieldFlag != 0 {
 		return true
 	}
-	value := fieldValueText(ctx, doc, annot)
+	value, valueRead := fieldValueText(ctx, doc, annot)
+	if !flagsRead || !valueRead {
+		return false
+	}
 	if value == "" {
 		return true
 	}
@@ -371,41 +375,34 @@ func appearanceShowsValue(ctx context.Context, doc *document.Document, annot ast
 }
 
 // fieldFlags returns the field's /Ff, following /Parent because the entry is
-// inheritable (ISO 32000-1, 12.7.3.1).
-func fieldFlags(ctx context.Context, doc *document.Document, annot ast.PdfDict) int {
-	dict := annot
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldParentDepth && dict != nil; depth++ {
-		if flags, ok := dict["Ff"].(ast.PdfInt); ok {
-			return intconv.Clamp(flags)
+// inheritable (ISO 32000-1, 12.7.3.1), and false when it may lie past the
+// levels read ([climbField]).
+func fieldFlags(ctx context.Context, doc *document.Document, annot ast.PdfDict) (int, bool) {
+	flags := 0
+	whole := climbField(ctx, doc, annot, func(dict ast.PdfDict) bool {
+		obj, err := document.ResolveObject(ctx, doc, dict["Ff"])
+		if err != nil {
+			return false
 		}
-		_, parent, ok := document.ResolveFieldParent(ctx, doc, dict, seen)
-		if !ok {
-			return 0
-		}
-		dict = parent
-	}
-	return 0
+		v, ok := obj.(ast.PdfInt)
+		flags = intconv.Clamp(v)
+		return ok
+	})
+	return flags, whole
 }
 
-// fieldValueText returns the field's /V as text, following /Parent.
-func fieldValueText(ctx context.Context, doc *document.Document, annot ast.PdfDict) string {
-	dict := annot
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldParentDepth && dict != nil; depth++ {
-		if value, ok := dict["V"]; ok {
-			if text, ok := value.(ast.PdfString); ok {
-				return document.DecodePdfString(text)
-			}
-			return ""
+// fieldValueText returns the field's /V as text, following /Parent, and false
+// when it may lie past the levels read ([climbField]).
+func fieldValueText(ctx context.Context, doc *document.Document, annot ast.PdfDict) (string, bool) {
+	text := ""
+	whole := climbField(ctx, doc, annot, func(dict ast.PdfDict) bool {
+		value, ok := dict["V"]
+		if s, err := document.ResolveString(ctx, doc, value); err == nil {
+			text = document.DecodePdfString(s)
 		}
-		_, parent, ok := document.ResolveFieldParent(ctx, doc, dict, seen)
-		if !ok {
-			return ""
-		}
-		dict = parent
-	}
-	return ""
+		return ok
+	})
+	return text, whole
 }
 
 // appearanceText concatenates the strings an appearance shows with Tj or TJ.
@@ -425,7 +422,7 @@ func appearanceText(ctx context.Context, doc *document.Document, obj ast.PdfObje
 	}
 	switch v := resolved.(type) {
 	case ast.PdfStream:
-		data, err := doc.DecodeStream(ctx, v)
+		data, err := doc.DecodeContent(ctx, v)
 		if err != nil {
 			return ""
 		}

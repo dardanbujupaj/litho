@@ -4,12 +4,14 @@
 //
 // [Outline] strokes in user space and then maps the result through the CTM,
 // so the pen is a circle of the line width in user space and an ellipse in
-// device space under a non-uniform CTM (ISO 32000-1, 8.4.3.2). Curves are
+// device space under a non-uniform CTM (ISO 32000-1, 8.4.3.2). A zero line
+// width is stroked in device space instead, one pixel wide. Curves are
 // flattened first, in user space, to a tolerance derived from the device
 // tolerance and the largest stretch of the CTM, so the device-space error
 // stays within the tolerance. Joins between the flattened pieces of one curve
 // are round: the offset of a smooth curve is the envelope of the pen, so the
-// outline stays within the tolerance however wide the line.
+// outline stays within the tolerance as long as no curve or turn needs more
+// than the 4096 chords it may take.
 //
 // The outline of one polyline is one or two closed contours. On the outer
 // side of a corner the contour follows the join style; on the inner side it
@@ -20,8 +22,9 @@
 // output holds only MoveTo, LineTo and Close steps.
 //
 // Work is linear in the number of flattened points plus the points of the
-// round joins and caps. An outline is held, so it has a most points, past which
-// [Outline] fails with [ErrTooComplex]. A [Stream] strokes any path without
+// round joins and caps. An outline is held, in the memory of the conversion that
+// makes it ([Outline]) or within the points its caller allows
+// ([OutlineWithin]). A [Stream] strokes any path without
 // holding its outline, for a caller that rasterizes it.
 //
 // Functions in this package keep no state between calls and are safe for

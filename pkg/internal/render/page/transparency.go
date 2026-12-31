@@ -3,6 +3,7 @@ package page
 import (
 	"fmt"
 	"image"
+	"log/slog"
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -15,11 +16,12 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
-// maxBlendScanDepth bounds how deeply [renderer.normalOnly] follows forms
+// maxBlendScanDepth bounds how deeply [renderer.scanNormal] follows forms
 // nested in forms. Anti-DoS guard, not spec-mandated: the scan only decides
-// whether an isolated group may be painted without its own raster, so a
-// form nested deeper than this is taken to blend, which paints the group
-// with a raster, the exact way; real files nest a handful of forms.
+// whether a group may do without its own raster ([renderer.elide]) or
+// blending space ([renderer.formSpace], [renderer.pageSpace]), so a form
+// nested deeper than this is taken to blend, which composites the group the
+// exact way; real files nest a handful of forms.
 const maxBlendScanDepth = 16
 
 // frame is one transparency group being painted (ISO 32000-1, 11.4): the
@@ -120,8 +122,9 @@ func (e effects) opaque() effects {
 }
 
 // blends reports whether a painting needs its group's compositing: a blend
-// mode other than Normal, or a soft mask. Anything else composites as Normal
-// source over at its constant alpha, which painting onto a direct plane does.
+// mode other than Normal, a soft mask, or components it overprints
+// ([blend.Params.Keep]). Anything else composites as Normal source over at its
+// constant alpha, which painting onto a direct plane does.
 func (e effects) blends() bool {
 	return e.mode != blend.Normal || e.mask != nil || e.keep != 0
 }
@@ -187,6 +190,7 @@ func (r *renderer) paintAs(bounds image.Rectangle, fx effects, native *blend.Com
 		// A pixel of margin holds what the view's shifted matrix rounds past
 		// the bounds.
 		r.top().group.Touch(bounds.Inset(-1))
+		r.work.pixels(pixelsOf(bounds), costClear)
 		return draw(v, fx.opacity)
 	}
 	if native == nil {
@@ -220,20 +224,16 @@ func (r *renderer) paintAs(bounds image.Rectangle, fx effects, native *blend.Com
 	if err := draw(view{canvas: layer, x: area.Min.X, y: area.Min.Y}, surface.Opaque); err != nil {
 		return err
 	}
+	r.work.painted(layer.Pix[3:], 4, costPaint)
 	if native != nil && top.group.Space() != nil {
-		alpha := make([]float32, layer.Width*layer.Height) // fits int: layer from NewCanvas held to r.budget (MaxRenderPixels <= MaxInt/16)
+		// The layer's colour is not read, so its alpha packs over it.
+		alpha := layer.Pix[:len(layer.Pix)/4]
 		for i := range alpha {
 			alpha[i] = layer.Pix[4*i+3]
 		}
-		if err := top.group.PaintCoverage(r.ctx, area, alpha, *native, fx.params(mask)); err != nil {
-			return fmt.Errorf("compositing: %w", err)
-		}
-		return nil
+		return top.group.PaintCoverage(r.ctx, area, alpha, *native, fx.params(mask))
 	}
-	if err := top.group.PaintCanvas(r.ctx, layer, area.Min, fx.params(mask)); err != nil {
-		return fmt.Errorf("compositing: %w", err)
-	}
-	return nil
+	return top.group.PaintCanvas(r.ctx, layer, area.Min, fx.params(mask))
 }
 
 // paintPlanes is [renderer.paint] for an element whose colour is in the
@@ -272,12 +272,10 @@ func (r *renderer) paintPlanes(bounds image.Rectangle, fx effects, planes int, d
 		if err := draw(view{canvas: layer, x: area.Min.X, y: area.Min.Y}, surface.Opaque, k); err != nil {
 			return err
 		}
+		r.work.painted(layer.Pix[3:], 4, costPaint)
 		layers[k] = layer
 	}
-	if err := top.group.PaintPlanes(r.ctx, layers, area.Min, fx.params(mask)); err != nil {
-		return fmt.Errorf("compositing: %w", err)
-	}
-	return nil
+	return top.group.PaintPlanes(r.ctx, layers, area.Min, fx.params(mask))
 }
 
 // paintSolid paints coverage cov in the colour c, as [renderer.paint] does,
@@ -296,10 +294,8 @@ func (r *renderer) paintSolid(cov *raster.Coverage, c solid, fx effects) error {
 	if err != nil {
 		return err
 	}
-	if err := r.top().group.PaintCoverage(r.ctx, rect, cov.A, c.in, fx.params(mask)); err != nil {
-		return fmt.Errorf("compositing: %w", err)
-	}
-	return nil
+	r.work.painted(cov.A, 1, costPaint)
+	return r.top().group.PaintCoverage(r.ctx, rect, cov.A, c.in, fx.params(mask))
 }
 
 // clipRect returns the device pixels the current clip's rectangle touches.
@@ -308,13 +304,22 @@ func (r *renderer) clipRect() image.Rectangle {
 	return image.Rect(x0, y0, x1, y1)
 }
 
+// clipReach returns the pixels of [renderer.clipRect] the clip's paths can let
+// through: an image or a shading under a small path scans no more of the page.
+func (r *renderer) clipReach() image.Rectangle {
+	if n := r.clip().node; n != nil {
+		return r.clipRect().Intersect(n.bounds)
+	}
+	return r.clipRect()
+}
+
 // clipIn returns the current clip over the part of v an element painting
 // within bounds, device pixels, can reach, and that part, in v's pixels: the
 // pixels of v outside it are clipped away. The mask is nil when the clip
 // clips nothing. An element costs the clip's values over its own pixels,
 // not a mask of the page, whether it paints into a layer of its size or
-// straight onto the page.
-func (r *renderer) clipIn(v view, bounds image.Rectangle) (*surface.Mask, image.Rectangle, error) {
+// straight onto the page. The pixels the clip lets through count at cost each.
+func (r *renderer) clipIn(v view, bounds image.Rectangle, cost int64) (*surface.Mask, image.Rectangle, error) {
 	c := r.clip()
 	// A pixel of margin absorbs the rounding of the element's bounds through
 	// the view's shifted matrix.
@@ -333,6 +338,7 @@ func (r *renderer) clipIn(v view, bounds image.Rectangle) (*surface.Mask, image.
 		}
 		return m, image.Rect(0, 0, 1, 1), nil
 	}
+	r.countClip(area)
 	values, err := c.in(r.ctx, area, r.width, r.height, r.budget)
 	if err != nil {
 		return nil, image.Rectangle{}, err
@@ -345,8 +351,10 @@ func (r *renderer) clipIn(v view, bounds image.Rectangle) (*surface.Mask, image.
 		}
 	}
 	if values == nil {
+		r.work.pixels(pixelsOf(area), cost)
 		return nil, image.Rectangle{}, nil
 	}
+	r.work.painted(values, 1, cost)
 	return &surface.Mask{Width: area.Dx(), Height: area.Dy(), A: values}, area.Sub(image.Pt(v.x, v.y)), nil
 }
 
@@ -386,16 +394,20 @@ func (r *renderer) unitSquareRect(m geom.Matrix) image.Rectangle {
 }
 
 // offscreen counts the pixels of the rasters a render holds besides its
-// page: groups, layers, soft masks and pattern tiles.
-type offscreen struct{ live int64 }
+// page: groups, layers, soft masks and pattern tiles. banded counts the pixels
+// of the soft masks drawn in bands so far ([maxBandedShare]).
+type offscreen struct{ live, banded int64 }
 
 // reserve counts n pixels of offscreen raster against the render pixel
-// budget, refusing them past it, and returns their release.
+// budget, refusing them past it, and returns their release. The pictures kept give
+// way to them ([pictureCache]).
 func (r *renderer) reserve(n int64) (func(), error) {
 	if n > r.budget-r.offscreen.live {
-		return nil, fmt.Errorf("%w: offscreen rasters of %d pixels exceed the render pixel budget", ErrTooLarge, r.offscreen.live+n)
+		return nil, pastRenderPixels(fmt.Errorf("offscreen rasters of %d pixels, more than %d", r.offscreen.live+n, r.budget))
 	}
 	r.offscreen.live += n
+	r.pictures.Shrink((r.budget - r.offscreen.live) * canvasPixelBytes)
+	r.work.pixels(n, costClear)
 	return func() { r.offscreen.live -= n }, nil
 }
 
@@ -444,8 +456,16 @@ func (r *renderer) groupAttrs(dict ast.PdfDict) (blend.Attributes, ast.PdfObject
 	if s, err := document.ResolveName(r.ctx, r.doc, g["S"]); err != nil || s != "Transparency" {
 		return blend.Attributes{}, nil, false
 	}
-	isolated, _ := document.ResolveBool(r.ctx, r.doc, g["I"])
-	knockout, _ := document.ResolveBool(r.ctx, r.doc, g["K"])
+	// An /I or /K that does not read as a boolean is false, its default
+	// (Table 147).
+	isolated, err := document.ResolveBool(r.ctx, r.doc, g["I"])
+	if err != nil {
+		r.doc.Logger.Debug("render: reading a group's /I", slog.Any("err", err))
+	}
+	knockout, err := document.ResolveBool(r.ctx, r.doc, g["K"])
+	if err != nil {
+		r.doc.Logger.Debug("render: reading a group's /K", slog.Any("err", err))
+	}
 	return blend.Attributes{Isolated: bool(isolated), Knockout: bool(knockout)}, g["CS"], true
 }
 

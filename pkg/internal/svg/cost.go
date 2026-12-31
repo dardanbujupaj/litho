@@ -75,18 +75,8 @@ func treeCost(data []byte) int64 {
 const (
 	// styleCost is one computed style a [Document] keeps, and its map entry.
 	styleCost = 800
-	// declarationCost is one declaration of an element's cascade or of a
-	// rule, two strings and a flag.
-	declarationCost = 56
-	// ruleCost is one rule of a style sheet, its selector's compounds and
-	// its declarations aside.
-	ruleCost = 512
-	// compoundCost is what a byte of a selector costs at most: a compound
-	// takes two, "a ".
-	compoundCost = 64
-	// blockCost is what a byte of a declaration block costs at most: a
-	// declaration takes four, "a:b;".
-	blockCost = 24
+	// styleEntryCost is the map entry of an element that has its parent's.
+	styleEntryCost = 64
 	// lengthCost is what a byte of a list of lengths costs at most: a length
 	// takes two, "1 ".
 	lengthCost = 16
@@ -111,13 +101,61 @@ const (
 	regionCost = 96
 	// clipRegionCost is one region of a clip path, its paths aside.
 	clipRegionCost = 48
-	// stepCost is what a rendering is charged, until it ends, for each
-	// element it visits. Nothing holds as much: it bounds the time uses of
-	// uses take, which grows as a power of the source's length, where the
-	// elements draw nothing that is charged. The default budget allows 16
-	// million elements, seconds of drawing.
-	stepCost = 64
+	// repeatCost is what the conversion is charged, until it ends, for each
+	// element its drawings repeat past what the source pays for
+	// ([Page.visit]). Uses of uses, and markers of markers, repeat a few
+	// elements a number of times that grows as a power of the source's
+	// length, in one drawing or from one to the next. An element written
+	// out costs as much, its node and what it paints. The default budget
+	// allows a million, a third of a second of drawing where they paint
+	// nothing.
+	repeatCost = 1024
 )
+
+// What a source pays for of the elements its drawings visit: 16 times each of
+// its elements, which are drawn more than once, at several sizes and for their
+// bounding boxes, and one for each byte of their attributes, where the vertices
+// that carry markers and the references are. freeVisits are those of any
+// source, and of each drawing at another size.
+const (
+	elementVisits = 16
+	freeVisits    = 1 << 16
+)
+
+// sourceVisits returns how many elements the drawings of the document that
+// holds root may visit before they are charged.
+func sourceVisits(root *html.Node) int64 {
+	for root.Parent != nil {
+		root = root.Parent
+	}
+	n := int64(freeVisits)
+	for d := range root.Descendants() {
+		if d.Type != html.ElementNode {
+			continue
+		}
+		n += elementVisits
+		for i := range d.Attr {
+			n += int64(len(d.Attr[i].Val))
+		}
+	}
+	return n
+}
+
+// visit counts n elements more that the drawings of p visit, root being one's,
+// and returns how many of them are charged [repeatCost].
+func (p *Page) visit(root *html.Node, n int64) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	before := p.visited
+	p.visited += n
+	if p.visited <= freeVisits {
+		return 0
+	}
+	if p.paid == 0 {
+		p.paid = sourceVisits(root)
+	}
+	return max(p.visited, p.paid) - max(before, p.paid)
+}
 
 // chargeStep is how many operators, bytes or segments a rendering makes
 // before it charges them on its own account: what holds fewer is charged as
@@ -133,10 +171,15 @@ func (d *Document) hold(n int64) { d.mem.Take(1, n, svgName) }
 // hold charges count units of cost bytes that the drawing keeps, and
 // reports whether drawing goes on.
 func (r *renderer) hold(count int, cost int64) bool {
+	return r.charge(int64(count), cost, svgName)
+}
+
+// charge is [renderer.hold] for what a refusal calls what.
+func (r *renderer) charge(count, cost int64, what string) bool {
 	if r.full {
 		return false
 	}
-	if err := r.d.mem.ChargeUnits(int64(count), cost, svgName); err != nil {
+	if err := r.d.mem.ChargeUnits(count, cost, what); err != nil {
 		r.err, r.full = err, true
 		return false
 	}
@@ -155,6 +198,21 @@ func (r *renderer) pass(count int, cost int64) bool {
 	return !r.full
 }
 
+// settleVisits charges the elements visited since the last call
+// ([Page.visit]). A drawing drawn again, at another size, counts those past
+// [freeVisits] alone.
+func (r *renderer) settleVisits() bool {
+	due := int64(r.count)
+	if r.d.drawn {
+		due -= freeVisits
+	}
+	if due -= r.settled; due <= 0 {
+		return !r.full
+	}
+	r.settled += due
+	return r.charge(r.d.page.visit(r.d.root, due), repeatCost, "the elements SVG drawings repeat")
+}
+
 // tick counts n operations that nothing charges, and reports whether
 // drawing goes on: it looks at the context every [chargeStep] of them.
 func (r *renderer) tick(n int) bool {
@@ -165,8 +223,10 @@ func (r *renderer) tick(n int) bool {
 	return !r.full
 }
 
-// end gives back what the rendering held for its own time.
+// end counts the last elements visited, and gives back what the rendering held
+// for its own time.
 func (r *renderer) end() {
+	r.settleVisits()
 	r.d.mem.Release(r.passing)
 	r.passing = 0
 }

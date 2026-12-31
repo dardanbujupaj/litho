@@ -31,7 +31,8 @@ const legendEntryCost = 1024
 
 // legendEntries returns the legend's entries in order: a series each, or
 // a category each for a group whose points vary in colour. Past the
-// budget it returns none, and the refusal stops the drawing.
+// budget, where the refusal stops the drawing, or once the context is
+// done, it returns none.
 func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
 	// front holds the entries that go before the others, the first last.
 	var out, front []legendEntry
@@ -46,7 +47,7 @@ func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
 			// A treemap or sunburst lists its top-level parents.
 			s := g.Series[0]
 			tops, _ := rd.tree(s)
-			if !rd.hold(int64(len(tops)) * legendEntryCost) {
+			if rd.ctx.Err() != nil || !rd.hold(int64(len(tops))*legendEntryCost) {
 				return nil
 			}
 			for i, t := range tops {
@@ -95,7 +96,7 @@ func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
 			s := g.Series[0]
 			cnt := max(s.Values.Len(), s.Categories.Len())
 			for j := range cnt {
-				if !rd.hold(legendEntryCost) {
+				if rd.ctx.Err() != nil || !rd.hold(legendEntryCost) {
 					return nil
 				}
 				name := s.Categories.label(j, rd.c.Locale)
@@ -120,7 +121,7 @@ func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
 		}
 		base := n
 		for k, s := range g.Series {
-			if !rd.hold(int64(1+len(s.Trendlines)) * legendEntryCost) {
+			if rd.ctx.Err() != nil || !rd.hold(int64(1+len(s.Trendlines))*legendEntryCost) {
 				return nil
 			}
 			if !s.NoLegend && !hidden[legendIndex(base, k, len(g.Series), swapped)] {
@@ -715,8 +716,7 @@ func officeCornerUnder(rem typeset.Rect, h float64) bool {
 //     under the top and officePad over the bottom.
 func officeSideRows(page, rem typeset.Rect, n int, pitch, yPad, yOff float64) int {
 	avail := page.Y + page.Height - officePad - rem.Y
-	fit := int(math.Floor((avail - float64(2*yPad) + yOff) / pitch))
-	return max(1, min(n, fit))
+	return numeric.ClampInt((avail-float64(2*yPad)+yOff)/pitch, 1, max(1, n))
 }
 
 // officeSizedRows returns how many rows of entries a legend h points high,
@@ -1038,7 +1038,7 @@ func oneRow(entries []legendEntry, symPlus, xOff, avail float64) bool {
 func (rd *renderer) key(e legendEntry, r typeset.Rect) {
 	if e.circleKey {
 		d := math.Min(r.Width, r.Height) / 2
-		rd.paint(ellipse(r.X+float64(r.Width/2), r.Y+float64(r.Height/2), d, d), e.fill, nil)
+		rd.paint(typeset.EllipseOps(r.X+float64(r.Width/2), r.Y+float64(r.Height/2), d, d), e.fill, nil)
 		return
 	}
 	if e.markerKey {

@@ -32,3 +32,15 @@ func TestDocument_StopsWhenTheBuilderStops(t *testing.T) {
 		t.Errorf("first page %+v after the builder stopped, want none", first)
 	}
 }
+
+// A measurement the cancelled conversion cannot take records why.
+func TestTextWidth_RecordsCancellation(t *testing.T) {
+	b := newTestBuilder(t, doc{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	b.ctx = ctx
+	b.textWidth("label", baseStyle())
+	if !errors.Is(b.err, context.Canceled) {
+		t.Errorf("error %v, want %v", b.err, context.Canceled)
+	}
+}

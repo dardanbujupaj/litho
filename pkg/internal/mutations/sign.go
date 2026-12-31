@@ -140,10 +140,10 @@ type MutationFunc func(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 //
 // overrides holds objects an earlier stage replaced or added, keyed by their
 // number in doc, such as the repairs of a remediation. They are queued before
-// the mutations, so the update carries them and a mutation builds on them, the
-// way the unsigned incremental write orders them. Signing used to start from
-// an empty allocator, and a document signed after a remediation lost every
-// repair the remediation had kept in overrides.
+// edits, which may be nil, applies the queued ones, so the update carries them
+// and an edit builds on them, the way the unsigned incremental write orders
+// them. Signing used to start from an empty allocator, and a document signed
+// after a remediation lost every repair the remediation had kept in overrides.
 //
 // info sets the signature dictionary's optional entries and the field the
 // signature goes in (see [SignatureInfo]). A field named there that exists and
@@ -158,7 +158,7 @@ type MutationFunc func(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 //   - All corpora: of another 110 files sampled across them, remediated at
 //     PDF/A-2b and signed, poppler's pdfsig reported a digest mismatch on all
 //     58 signed while the ByteRange was filled in after the digest.
-func WriteWithSignature(ctx context.Context, dst io.Writer, doc *document.Document, signer Signer, info SignatureInfo, overrides map[int]ast.PdfObject, mutations []MutationFunc, xrefStream bool, media *document.MediaBoxDefault) error {
+func WriteWithSignature(ctx context.Context, dst io.Writer, doc *document.Document, signer Signer, info SignatureInfo, overrides map[int]ast.PdfObject, edits MutationFunc, xrefStream bool, media *document.MediaBoxDefault) error {
 	alloc := writer.NewDocumentAllocator(ctx, doc)
 	// A done ctx can stop the raw-byte augmentation short, and the allocator
 	// then starts below objects the file defines.
@@ -171,9 +171,9 @@ func WriteWithSignature(ctx context.Context, dst io.Writer, doc *document.Docume
 		alloc.AllocAt(objNum, overrides[objNum])
 	}
 
-	// Apply non-signature mutations first.
-	for _, m := range mutations {
-		if err := m(ctx, alloc, doc); err != nil {
+	// Apply the other edits first.
+	if edits != nil {
+		if err := edits(ctx, alloc, doc); err != nil {
 			return fmt.Errorf("applying mutation: %w", err)
 		}
 	}
@@ -219,7 +219,11 @@ func WriteWithSignature(ctx context.Context, dst io.Writer, doc *document.Docume
 		// signature, those widgets fall outside the form it defines (ISO
 		// 32000-1, 12.7.1), so their fields are listed first, as an insertion
 		// lists them ([mergeInsertedFields]).
-		fields = targetRootFields(ctx, alloc, doc, signedPageRefs(ctx, alloc, doc))
+		listed, err := targetRootFields(ctx, alloc, doc, signedPageRefs(ctx, alloc, doc))
+		if err != nil {
+			return fmt.Errorf("listing the fields of the pages: %w", err)
+		}
+		fields = listed
 	}
 	existing, err := signatureField(ctx, alloc, doc, fields, info.Field)
 	if err != nil {
@@ -711,7 +715,7 @@ func pageWidgetFieldNames(ctx context.Context, alloc *writer.ObjAllocator, doc *
 			if err != nil || annot == nil {
 				continue
 			}
-			if subtype, _ := annot["Subtype"].(ast.PdfName); subtype != "Widget" {
+			if nameAllocFirst(ctx, alloc, doc, annot["Subtype"]) != "Widget" {
 				continue
 			}
 			if path := places.of(annotObj); path != nil {

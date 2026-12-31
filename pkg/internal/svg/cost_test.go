@@ -99,8 +99,8 @@ func TestParse_GivesBackTheItemsOfShapedText(t *testing.T) {
 }
 
 // TestParse_ChargesTheStyleSheet checks that the rules of a style element
-// and the declarations they give each element pass the budget rather than
-// the memory they hold.
+// and the declarations kept for the elements a use draws pass the budget
+// rather than the memory they hold.
 func TestParse_ChargesTheStyleSheet(t *testing.T) {
 	peak := func(css, body string) int64 {
 		ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
@@ -112,14 +112,17 @@ func TestParse_ChargesTheStyleSheet(t *testing.T) {
 		d.Draw(ctx, typeset.Rect{Width: 10, Height: 10})
 		return mem.Peak()
 	}
+	// What a rule and a declaration of it hold at the least, and one an
+	// element takes.
+	const ruleCost, takenCost = 512, 40
 	const rules = 5000
 	if got, want := peak(strings.Repeat("a{fill:red}", rules), ""), int64(rules*ruleCost); got < want {
 		t.Errorf("%d rules: a peak of %d bytes, want %d or more", rules, got, want)
 	}
 	const elements, decls = 1000, 50
 	css := "g{" + strings.Repeat("fill:red;", decls) + "}"
-	body := strings.Repeat("<g/>", elements)
-	if got, want := peak(css, body)-peak("", body), int64(elements*decls*declarationCost); got < want {
+	body := `<defs><g id="d">` + strings.Repeat("<g/>", elements) + `</g></defs><use href="#d"/>`
+	if got, want := peak(css, body)-peak("", body), int64(elements*decls*takenCost); got < want {
 		t.Errorf("%d declarations of %d elements: %d bytes more, want %d or more", decls, elements, got, want)
 	}
 }

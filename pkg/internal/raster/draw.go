@@ -71,11 +71,7 @@ func Draw(m *image.Alpha, paths []Path, tr typeset.Matrix) {
 // enough.
 func finiteOps(ops []typeset.PathOp, tr typeset.Matrix) bool {
 	for _, op := range ops {
-		n := 1
-		if op.Kind == typeset.CurveTo {
-			n = 3
-		}
-		for _, p := range op.P[:n] {
+		for _, p := range op.P[:op.Kind.Points()] {
 			x, y := apply(tr, p)
 			if math.IsNaN(x) || math.IsNaN(y) || math.Abs(x) > maxPixelCoordinate || math.Abs(y) > maxPixelCoordinate {
 				return false
@@ -92,7 +88,7 @@ func finiteOps(ops []typeset.PathOp, tr typeset.Matrix) bool {
 const maxPixelCoordinate = 1 << 22
 
 func apply(m typeset.Matrix, p typeset.Point) (float64, float64) {
-	return float64(m.A*p.X) + float64(m.C*p.Y) + m.E, float64(m.B*p.X) + float64(m.D*p.Y) + m.F
+	return m.ApplyXY(p.X, p.Y)
 }
 
 // fill adds the subpaths of ops to z, each closed.

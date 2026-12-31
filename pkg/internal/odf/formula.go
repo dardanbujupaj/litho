@@ -9,7 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/formula"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
-	"github.com/gotenberg/litho/pkg/internal/shape"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -43,7 +43,8 @@ type Formula struct {
 	// settings' RelativeFontHeightIndices, 60 per cent when they state
 	// none.
 	ScriptScale float64
-	// Warnings lists what the reading left out of the formula.
+	// Warnings lists what the reading left out of the formula or
+	// approximated.
 	Warnings []typeset.Warning
 	// view is the visible area LibreOffice Math's layout gave the
 	// formula, as its settings record it; zero when they do not.
@@ -126,21 +127,22 @@ const maxFormulaSize = 1000
 // object once for all the references to it: an object reads from its own
 // parts alone and lays out from the formula, the document's setter and
 // fonts alone, wherever it is referenced. The zero value is ready to use.
+// It is not safe for concurrent use.
 type Formulas struct {
 	setter *formula.Setter
 	read   map[string]*Formula
 	laid   map[*Formula]*FittedFormula
 }
 
-// Read returns the formula obj holds as [ReadFormula] does, the one read
-// at the first reference to the formula object obj names.
+// Read returns the formula obj holds as [ReadFormula] does, what the first
+// reference to the object obj names gave.
 func (fs *Formulas) Read(ctx context.Context, pkg *Package, obj *Element) (*Formula, error) {
 	k := formulaObject(obj)
 	if f, ok := fs.read[k]; ok && k != "" {
 		return f, nil
 	}
 	f, err := ReadFormula(ctx, pkg, obj)
-	if err == nil && f != nil && k != "" {
+	if err == nil && k != "" {
 		if fs.read == nil {
 			fs.read = map[string]*Formula{}
 		}
@@ -182,12 +184,15 @@ func formulaObject(obj *Element) string {
 // flat document, or the object directory of the package its xlink:href
 // names, whose manifest media type is a formula's or whose content is a
 // math element. It fails as [Package.ParseFile] does on the object's
-// content.
+// content, with office.ErrMalformed for an object of a formula's media
+// type whose content holds no math element, and with an error
+// [limits.Stops] reports on its settings.
 func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, error) {
 	if obj == nil {
 		return nil, nil
 	}
 	var math, settings *Element
+	r := &mathReader{}
 	if m := obj.Child(NSMathML, "math"); m != nil {
 		math = m
 	} else if doc := obj.Child(NSOffice, "document"); doc != nil {
@@ -211,7 +216,7 @@ func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, err
 		}
 		content, err := pkg.ParseFile(ctx, path.Join(dir, "content.xml"))
 		if err != nil {
-			return nil, fmt.Errorf("reading the formula %s: %w", dir, err)
+			return nil, fmt.Errorf("reading the formula: %w", err)
 		}
 		math = formulaMath(content)
 		if math == nil {
@@ -220,10 +225,16 @@ func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, err
 			}
 			return nil, nil
 		}
-		if s, err := pkg.ParseFile(ctx, path.Join(dir, "settings.xml")); err == nil {
-			// A formula reads without its settings, missing or not, at
-			// LibreOffice Math's defaults.
+		// A formula reads without its settings, at LibreOffice Math's
+		// defaults.
+		switch s, err := pkg.ParseFile(ctx, path.Join(dir, "settings.xml")); {
+		case err == nil:
 			settings = s
+		case IsNotExist(err):
+		case limits.Stops(err):
+			return nil, fmt.Errorf("reading the formula: %w", err)
+		default:
+			r.warn(warn.PartMalformed, warn.Approximated, "a formula's settings do not parse; it takes the default fonts and size")
 		}
 	}
 	if math == nil {
@@ -249,7 +260,6 @@ func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, err
 		}
 	}
 	f.view = readView(settings)
-	r := &mathReader{}
 	f.Root = r.presentation(math)
 	f.Warnings = r.warnings
 	return f, nil
@@ -279,10 +289,11 @@ func formulaConfig(settings *Element, name string) (string, bool) {
 	return ConfigItem(settings, name)
 }
 
-// ConfigItem returns the text of the first configuration item name of
+// ConfigItem returns the text of the configuration item name of
 // settings, an office:document-settings root or an office:settings
-// element (ODF 1.3, Part 3, 3.10), and whether it holds one. A nil
-// settings holds none.
+// element (ODF 1.3, Part 3, 3.10), and whether it holds one. Of several
+// items of that name, the last in document order counts. A nil settings
+// holds none.
 func ConfigItem(settings *Element, name string) (string, bool) {
 	if settings == nil {
 		return "", false
@@ -508,13 +519,12 @@ func mathAttrs(el *Element) []formula.Attr {
 // mathbackground, fontsize to mathsize, each unless the element also
 // sets the newer attribute (MathML 3, 3.2.2.1 and 3.3.4.2).
 func styleAttrs(attrs []formula.Attr) []formula.Attr {
-	has := func(name string) bool {
-		for _, a := range attrs {
-			if a.Name == name {
-				return true
-			}
+	set := map[string]bool{}
+	for _, a := range attrs {
+		switch a.Name {
+		case "mathcolor", "mathbackground", "mathsize":
+			set[a.Name] = true
 		}
-		return false
 	}
 	out := make([]formula.Attr, 0, len(attrs))
 	for _, a := range attrs {
@@ -528,7 +538,7 @@ func styleAttrs(attrs []formula.Attr) []formula.Attr {
 			to = "mathsize"
 		}
 		if to != "" {
-			if !has(to) {
+			if !set[to] {
 				out = append(out, formula.Attr{Name: to, Value: a.Value})
 			}
 			continue
@@ -549,7 +559,8 @@ type FittedFormula struct {
 	// AltText is the formula's alternate description: the tokens in
 	// reading order (ISO 32000-1, 14.9.3).
 	AltText string
-	// Warnings lists what the layout could not draw.
+	// Warnings lists the formula's own warnings, then what the layout
+	// could not draw.
 	Warnings []typeset.Warning
 }
 
@@ -698,7 +709,7 @@ func (ff *FittedFormula) Draw(r typeset.Rect) []typeset.Fragment {
 		top = r.Y + min(max(baseline-float64(ff.ascent*sy), 0), r.Height-float64(h*sy))
 	}
 	return []typeset.Fragment{&typeset.Group{
-		Clip: &typeset.Path{Ops: shape.RectOps(r)},
+		Clip: &typeset.Path{Ops: typeset.RectOps(r)},
 		Content: []typeset.Fragment{&typeset.Group{
 			Transform: typeset.Matrix{A: sx, D: sy, E: x, F: top},
 			Content:   ff.box.Draw(0, ff.ascent),

@@ -177,26 +177,6 @@ func TestExtractText_ShadowReadOnce(t *testing.T) {
 	}
 }
 
-// TestExtractText_WhiteTextUnrenderableKeepsJudgement lowers the render budget
-// below the page, so the page cannot be drawn: white text keeps the judgement
-// of its colour alone and HEADING stays out, as it did before rendering judged
-// it.
-func TestExtractText_WhiteTextUnrenderableKeepsJudgement(t *testing.T) {
-	t.Parallel()
-	r := openLimited(t, whiteTextPDF(), models.Limits{MaxRenderPixels: 100})
-
-	got, err := r.ExtractText(context.Background(), 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(got, "HEADING") {
-		t.Errorf("ExtractText = %q, want no HEADING on an unrenderable page", got)
-	}
-	if !strings.Contains(got, "BODYTEXT") {
-		t.Errorf("ExtractText = %q, want BODYTEXT", got)
-	}
-}
-
 // TestExtractText_WhiteTextConcurrent reads the page from several goroutines,
 // which share the document's verdict cache.
 func TestExtractText_WhiteTextConcurrent(t *testing.T) {

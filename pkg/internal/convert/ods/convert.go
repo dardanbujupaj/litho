@@ -48,7 +48,8 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 		return nil, err
 	}
 	defer in.Close() //nolint:errcheck // a temp file left behind is the host's to clean; the conversion's result stands
-	doc, warnings, err := readSource(ctx, in, fonts, opts)
+	late := &lateText{}
+	doc, warnings, err := readSource(ctx, in, fonts, opts, late)
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +59,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 	}
 	out.Warnings = append(warnings, out.Warnings...)
 	out.Warnings = append(out.Warnings, drawings.Take()...)
+	out.Warnings = append(out.Warnings, late.warnings()...)
 	return out, nil
 }
 
@@ -69,11 +71,12 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 // A4 without one (sheet.FallbackWidth); under models.RecalculateNever no cell
 // keeps its formula. It fails as [Convert] does.
 func Read(ctx context.Context, data []byte, fonts *text.Fonts, opts office.Options) (*sheet.Document, []typeset.Warning, error) {
-	return readSource(ctx, office.NewSource(data), fonts, opts)
+	return readSource(ctx, office.NewSource(data), fonts, opts, nil)
 }
 
-// readSource is [Read] of the source in.
-func readSource(ctx context.Context, in *office.Source, fonts *text.Fonts, opts office.Options) (*sheet.Document, []typeset.Warning, error) {
+// readSource is [Read] of the source in, late taking what the drawings' text
+// reports once the pages draw it.
+func readSource(ctx context.Context, in *office.Source, fonts *text.Fonts, opts office.Options, late *lateText) (*sheet.Document, []typeset.Warning, error) {
 	pkg, err := odf.OpenSource(ctx, in, odf.Options{Password: opts.Password, MaxParsed: opts.MaxParsedBytes})
 	if err != nil {
 		return nil, nil, fmt.Errorf("opening the package: %w", err)
@@ -90,6 +93,7 @@ func readSource(ctx context.Context, in *office.Source, fonts *text.Fonts, opts 
 	r := newReader(ctx, pkg, fonts)
 	r.paperW, r.paperH = opts.DefaultPage(sheet.FallbackWidth, sheet.FallbackHeight)
 	r.keepFormulas = opts.Recalculation != models.RecalculateNever
+	r.late = late
 	r.annotate = opts.Comments == models.CommentsAnnotations
 	r.formFields = opts.FormFields
 	r.locale = opts.Locale

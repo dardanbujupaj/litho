@@ -42,7 +42,7 @@ func embeddedNames(t *testing.T, b []byte) ([]string, int) {
 		return nil, len(af)
 	}
 	var entries []EFEntry
-	collectSourceEmbeddedFiles(ctx, doc, names["EmbeddedFiles"], 0, &entries)
+	CollectEmbeddedFileEntries(ctx, nil, doc, names["EmbeddedFiles"], &entries)
 	keys := make([]string, 0, len(entries))
 	for _, e := range entries {
 		keys = append(keys, e.Name)
@@ -166,14 +166,14 @@ func TestCollectEmbeddedFiles_ResolvesIndirectKeys(t *testing.T) {
 	}
 
 	var viaSource []EFEntry
-	collectSourceEmbeddedFiles(ctx, doc, names["EmbeddedFiles"], 0, &viaSource)
+	CollectEmbeddedFileEntries(ctx, nil, doc, names["EmbeddedFiles"], &viaSource)
 	if len(viaSource) != 1 || viaSource[0].Name != "payload.txt" {
-		t.Errorf("collectSourceEmbeddedFiles found %v, want one payload.txt", viaSource)
+		t.Errorf("CollectEmbeddedFileEntries without an allocator found %v, want one payload.txt", viaSource)
 	}
 
 	alloc := writer.NewObjAllocator(20)
 	var viaShared []EFEntry
-	CollectEmbeddedFileEntries(ctx, alloc, doc, names["EmbeddedFiles"], 0, &viaShared)
+	CollectEmbeddedFileEntries(ctx, alloc, doc, names["EmbeddedFiles"], &viaShared)
 	if len(viaShared) != 1 || viaShared[0].Name != "payload.txt" {
 		t.Errorf("CollectEmbeddedFileEntries found %v, want one payload.txt", viaShared)
 	}

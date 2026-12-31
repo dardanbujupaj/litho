@@ -16,8 +16,7 @@ import (
 const doubledStructKidsLen = 30
 
 // doubledStructKidsPDF builds a tagged two-page document whose every structure
-// element lists the same /K child twice. The chain sits well inside
-// maxStructTreeDepth, so the depth bound never fires.
+// element lists the same /K child twice.
 //
 // The deepest element sits on page 1, the page the delete removes, so the prune
 // has real work to do rather than bailing out early.

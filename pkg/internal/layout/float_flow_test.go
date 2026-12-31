@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"context"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -508,5 +509,77 @@ func TestFloats_OverflowingFloatLeavesTheAutoHeight(t *testing.T) {
 		if got := rect(kid(t, rb, 0, 0)); got[3] != tc.want {
 			t.Errorf("overflows %v: root %v tall, want %v", tc.overflows, got[3], tc.want)
 		}
+	}
+}
+
+func TestFloats_TheLastOfThousandsPushesContentAside(t *testing.T) {
+	// The lines beside a float shorten whatever the number of floats
+	// before it in its formatting context (CSS 2.1, 9.5), and a clear
+	// still finds the ones far above.
+	const n = 3 * maxFloats
+	kids := make([]*Node, 0, 2*n+2)
+	kids = append(kids, el(sty(float(css.FloatRight), width(10), height(10*n+50))))
+	for range n {
+		kids = append(kids,
+			el(sty(float(css.FloatLeft), width(20), height(10))),
+			el(sty(strutless), ib(30, 10)))
+	}
+	kids = append(kids, el(sty(clearing(css.ClearRight), height(10))))
+	e, rb := engineBoxes(t, doc(kids...), page(100, 200))
+	if last := kid(t, rb, 0, 2*n); len(last.lines) != 1 || !near(last.lines[0].x/css.Pt, 20) {
+		t.Errorf("last line %v, want one 20 in", lineStarts(last))
+	}
+	if got := rect(kid(t, rb, 0, 2*n+1)); got[1] < 10*n+50 {
+		t.Errorf("cleared block at %v, want below %v", got[1], 10*n+50)
+	}
+	if len(e.warnings) != 0 {
+		t.Errorf("warnings %v, want none", e.warnings)
+	}
+}
+
+func TestFloats_BFCRootPassesAStackOfFloats(t *testing.T) {
+	// A box no space beside a stack of floats holds goes below the whole
+	// stack, and is laid out no more than twice for it (CSS 2.1, 9.5).
+	const n = 40
+	kids := make([]*Node, 0, n+1)
+	for range n {
+		kids = append(kids, el(sty(float(css.FloatLeft), clearing(css.ClearLeft), width(60), height(10))))
+	}
+	kids = append(kids, el(sty(hidden, width(50), height(10))))
+	e, rb := engineBoxes(t, doc(kids...), page(100, 1000))
+	if got := rect(kid(t, rb, 0, n)); got != [4]float64{0, 10 * n, 50, 10} {
+		t.Errorf("box %v, want [0 %d 50 10]", got, 10*n)
+	}
+	if e.relayouts > 2 {
+		t.Errorf("%d layouts again, want 2 at most", e.relayouts)
+	}
+}
+
+// engineBoxes is [boxes], returning the engine too.
+func engineBoxes(t testing.TB, root *Node, pb PageBox) (*engine, *box) {
+	t.Helper()
+	e := newEngine(context.Background(), ahem(t), Options{Page: pb}, pb.Width, pb.Height)
+	rb := e.generate(root)
+	e.layoutRoot(rb)
+	if e.err != nil {
+		t.Fatalf("layout: %v", e.err)
+	}
+	return e, rb
+}
+
+// TestFloats_ThatEndAtALineAreNotBesideIt locks that a line reads none of
+// the floats that end where it starts, the empty ones of its own top
+// included, however many there are.
+func TestFloats_ThatEndAtALineAreNotBesideIt(t *testing.T) {
+	c := &bfc{}
+	for range 4 * floatsPerChunk {
+		c.add(floatRect{side: css.FloatLeft, y0: 10, y1: 10})
+	}
+	c.add(floatRect{side: css.FloatLeft, x1: 5, y0: 0, y1: 20})
+	if n := len(c.at(10, 0)); n != 1 {
+		t.Errorf("%d floats beside the line, want 1", n)
+	}
+	if l, _ := c.band(10, 0, 0, 50); l != 5 {
+		t.Errorf("the line starts at %v, want 5", l)
 	}
 }

@@ -19,7 +19,7 @@ func VMLPicture(img *Element) PictureRef {
 		id, _ = img.AttrNS(NSO, "relid")
 	}
 	ref.Embed = id
-	for side, name := range map[css.Side]string{css.Left: "cropleft", css.Top: "croptop", css.Right: "cropright", css.Bottom: "cropbottom"} {
+	for side, name := range [...]string{css.Left: "cropleft", css.Top: "croptop", css.Right: "cropright", css.Bottom: "cropbottom"} {
 		if v, ok := vmlNumber(img, name); ok {
 			ref.Crop[side] = max(-1, min(v, 1))
 		}

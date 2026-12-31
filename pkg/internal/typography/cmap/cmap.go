@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ioat"
 	"github.com/gotenberg/litho/pkg/internal/core/lexer"
 	"github.com/gotenberg/litho/pkg/internal/core/parser"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // maxRangeEntries caps how many codes one bfrange expands to. It is an
@@ -162,7 +163,7 @@ func incrementBytes(b []byte) {
 
 // Parse extracts mapping data from a CMap stream payload. A program past its
 // parse budget ([maxCMapRangeCodes], [maxCodeSpaceRanges]) fails with
-// [ErrCMapTooLarge].
+// [ErrCMapTooLarge]. [ParseWithin] scales the budget.
 //
 // # Corpus evidence
 //
@@ -170,7 +171,13 @@ func incrementBytes(b []byte) {
 //     whose S became a ">", and veraPDF reports ISO 14289-1, 7.21.7 t1 on
 //     every code the page shows, the codes its bfchar list maps included.
 func Parse(ctx context.Context, data []byte) (*CMap, error) {
-	return parse(ctx, data, newParseBudget())
+	return ParseWithin(ctx, data, models.Limits{})
+}
+
+// ParseWithin is [Parse] with the parse budget the stream budget of lim gives
+// ([newParseBudget]).
+func ParseWithin(ctx context.Context, data []byte, lim models.Limits) (*CMap, error) {
+	return parse(ctx, data, newParseBudget(lim))
 }
 
 // parse is [Parse] under budget b.

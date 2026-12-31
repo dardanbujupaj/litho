@@ -136,7 +136,7 @@ func (r *reader) shapeTextOf(tb, style *ooxml.Element) *shapeText {
 	base := text.Style{Families: r.themeFont("+mn-lt"), Size: shapeTextSize, Color: typeset.Color{A: 1}}
 	if fr := style.Child(ooxml.NSA, "fontRef"); fr != nil {
 		if c, ok := ooxml.SchemeColor(fr, r.theme); ok {
-			base.Color = typesetColor(c)
+			base.Color = typeset.Color(c)
 		}
 		if attr(fr, "idx") == "major" {
 			base.Families = r.themeFont("+mj-lt")
@@ -337,7 +337,7 @@ func (r *reader) runStyle(pr *ooxml.Element, base text.Style) text.Style {
 	}
 	if f := pr.Child(ooxml.NSA, "solidFill"); f != nil {
 		if c, ok := ooxml.SchemeColor(f, r.theme); ok {
-			s.Color = typesetColor(c)
+			s.Color = typeset.Color(c)
 		}
 	}
 	if l := attr(pr.Child(ooxml.NSA, "latin"), "typeface"); l != "" {
@@ -359,7 +359,7 @@ func (r *reader) runStyle(pr *ooxml.Element, base text.Style) text.Style {
 //   - openxmlsdk/xlsx: O14ISOStrict/Graphics/3DRotation-O12-XL-OartTextEffects
 //     prints in Excel fifteen WordArt runs filled at a 15 % tint of
 //     accent 6 inside their 2.5 pt gradient line, dark orange at the
-//     bottom and light at the top; litho drew the near-white fill alone.
+//     bottom and light at the top.
 func (r *reader) runPaint(pr, def *ooxml.Element) runPaint {
 	var p runPaint
 	for _, e := range [2]*ooxml.Element{pr, def} {
@@ -378,12 +378,12 @@ func (r *reader) runPaint(pr, def *ooxml.Element) runPaint {
 		if e.Child(ooxml.NSA, "ln") == nil {
 			continue
 		}
-		st := ooxml.ParseShapeStyle(e, nil, r.theme)
+		st := r.shapeStyle(e, nil)
 		if st.Line == nil || !numeric.PositiveFinite(st.LineWidth) {
 			break
 		}
 		w := min(st.LineWidth, maxRunLine)
-		p.line = shape.Line{Width: w, Color: typesetColor(*st.Line), Dash: shape.PresetDash(st.Dash, w), Cap: st.Cap, Join: st.Join}
+		p.line = shape.Line{Width: w, Color: typeset.Color(*st.Line), Dash: shape.PresetDash(st.Dash, w), Cap: st.Cap, Join: st.Join}
 		p.grad = st.LineGradient
 		break
 	}
@@ -412,13 +412,13 @@ func (r *reader) glyphFill(e *ooxml.Element) *shape.Paint {
 	if e.Child(ooxml.NSA, "gradFill") == nil && e.Child(ooxml.NSA, "pattFill") == nil {
 		return nil
 	}
-	st := ooxml.ParseShapeStyle(e, nil, r.theme)
+	st := r.shapeStyle(e, nil)
 	switch {
 	case st.Gradient != nil:
 		g := st.Gradient
 		return &shape.Paint{Kind: shape.PaintGradient, Stops: g.Stops, Angle: g.Angle, Radial: g.Radial, Rect: g.Rect, Off: g.Off}
 	case st.Pattern != "" && st.Fill != nil && st.PatternBg != nil:
-		return &shape.Paint{Kind: shape.PaintPattern, Pattern: st.Pattern, Color: typesetColor(*st.Fill), Background: typesetColor(*st.PatternBg)}
+		return &shape.Paint{Kind: shape.PaintPattern, Pattern: st.Pattern, Color: typeset.Color(*st.Fill), Background: typeset.Color(*st.PatternBg)}
 	}
 	return nil
 }
@@ -478,11 +478,6 @@ func (r *reader) runEffects(pr, def *ooxml.Element) *css.OfficeEffects {
 // holds ([maxShapeTextPt]) hides the text it outlines.
 const maxRunLine = maxShapeTextPt
 
-// typesetColor converts a CSS colour to a compose one.
-func typesetColor(c css.Color) typeset.Color {
-	return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
-}
-
 // draw lays the text out in box, inside the insets, each paragraph's
 // lines aligned and the whole anchored to the top, middle or bottom, and
 // returns its glyph runs, each over the bitmaps of its effects
@@ -521,7 +516,7 @@ func (st *shapeText) bandIn(box typeset.Rect, outer typeset.Matrix, area typeset
 	if !turned {
 		m = typeset.Identity
 	}
-	return bandOf(area, mulMatrix(outer, m))
+	return bandOf(area, m.Then(outer))
 }
 
 // extent returns the box the lines of the text laid out in box take, as
@@ -565,7 +560,7 @@ type placedLine struct {
 // lines aligned and the whole anchored to the top, middle or bottom,
 // unturned, and returns the lines of the paragraphs that reach b, the
 // text's index and the top its lines start from. Text that does not lay
-// out sets no line.
+// out sets no line and is warned of.
 //
 // The first layout at a width lays every paragraph out and indexes where
 // each sits ([textIndex]); a later one lays out only the paragraphs that
@@ -593,6 +588,7 @@ func (st *shapeText) layout(ctx context.Context, fonts *text.Fonts, box typeset.
 		}
 		ls, _, err := fonts.Layout(ctx, runs, w, text.Options{Whitespace: text.Preserve})
 		if err != nil {
+			lateOf(ctx).notLaidOut("a drawing's text", err)
 			return nil
 		}
 		for _, l := range ls {
@@ -688,17 +684,17 @@ func (st *shapeText) drawIn(ctx context.Context, lines []placedLine, pixels *eff
 	// whose effects are drawn from them.
 	var outlines text.Outlines
 	effects := true
-	// cursor is how far into its paragraph's text the underlined runs are
-	// read, by paragraph.
-	var cursor []int
+	// under reads the underlined runs of the paragraph at index of.
+	var under *underlineReader
+	of := -1
 	for _, pl := range lines {
 		l := pl.line
 		x, y := pl.x, pl.y
 		if p := &st.paras[pl.para]; p.under != nil {
-			if cursor == nil {
-				cursor = make([]int, len(st.paras))
+			if of != pl.para {
+				under, of = &underlineReader{p: p, src: p.text()}, pl.para
 			}
-			out = append(out, p.underlines(&l, x, y, &cursor[pl.para])...)
+			out = append(out, under.underlines(&l, x, y)...)
 		}
 		for ri, run := range l.Runs {
 			if run.Color.A <= 0 {
@@ -722,7 +718,7 @@ func (st *shapeText) drawIn(ctx context.Context, lines []placedLine, pixels *eff
 					end = l.Runs[ri+1].Origin.X
 				}
 				box := typeset.Rect{X: t.Origin.X, Y: y - l.Ascent, Width: max(end-run.Origin.X, 0), Height: l.Ascent + l.Descent}
-				out = append(out, paint.overGlyphs(&outlines, &t, box)...)
+				out = append(out, paint.overGlyphs(limits.BudgetFrom(ctx), &outlines, &t, box)...)
 			}
 		}
 	}
@@ -766,15 +762,53 @@ func shapeUnderline(style text.Style, size float64) (gap, thick float64) {
 	return float64(shapeUnderlineGap * size), float64(shapeUnderlineThickness * size)
 }
 
+// underlineReader finds the underlined runs of a paragraph under the glyphs
+// of its lines, in order. The laid-out runs carry no source run, so each
+// glyph's characters are found in the paragraph's text from those of the
+// glyph before it on.
+type underlineReader struct {
+	p   *shapePara
+	src string
+	// at is how far into src the glyphs are found, run the source run there,
+	// which starts at the byte start.
+	at, run, start int
+	// absent holds the characters src has no more of from at on.
+	absent map[string]bool
+}
+
+// next returns the index of the source run of the next glyph, whose
+// characters are text, when that run is underlined, -1 when it is not, and
+// false for characters the paragraph holds no more of.
+func (u *underlineReader) next(text string) (int, bool) {
+	if u.absent[text] {
+		return 0, false
+	}
+	i := strings.Index(u.src[u.at:], text)
+	if i < 0 {
+		if u.absent == nil {
+			u.absent = map[string]bool{}
+		}
+		u.absent[text] = true
+		return 0, false
+	}
+	pos := u.at + i
+	u.at = pos + len(text)
+	for u.run < len(u.p.runs) && u.start+len(u.p.runs[u.run].Text) <= pos {
+		u.start += len(u.p.runs[u.run].Text)
+		u.run++
+	}
+	if u.run < len(u.p.under) && u.p.under[u.run] {
+		return u.run, true
+	}
+	return -1, true
+}
+
 // underlines returns the single underlines of the line l of the paragraph,
 // set from x on the baseline y: a bar under each stretch of glyphs of
 // underlined runs, from a glyph's origin to the next one's, the line's
 // hanging spaces left out, where Excel draws the run's ([shapeUnderline]).
-// The laid-out runs carry no source run, so each glyph's characters are
-// found in the paragraph's text from cursor on, which it moves past them.
-func (p *shapePara) underlines(l *text.Line, x, y float64, cursor *int) []typeset.Fragment {
+func (u *underlineReader) underlines(l *text.Line, x, y float64) []typeset.Fragment {
 	var out []typeset.Fragment
-	src := p.text()
 	for ri, t := range l.Runs {
 		end := l.Width
 		if ri+1 < len(l.Runs) {
@@ -783,9 +817,9 @@ func (p *shapePara) underlines(l *text.Line, x, y float64, cursor *int) []typese
 		under, from := -1, 0.0
 		flush := func(to float64) {
 			if under >= 0 && to > from {
-				gap, thick := shapeUnderline(p.runs[under].Style, t.Size)
+				gap, thick := shapeUnderline(u.p.runs[under].Style, t.Size)
 				out = append(out, &typeset.Path{
-					Ops:  rectOps(typeset.Rect{X: x + from, Y: y + gap, Width: to - from, Height: thick}),
+					Ops:  typeset.RectOps(typeset.Rect{X: x + from, Y: y + gap, Width: to - from, Height: thick}),
 					Fill: &typeset.Fill{Color: t.Color},
 				})
 			}
@@ -796,15 +830,9 @@ func (p *shapePara) underlines(l *text.Line, x, y float64, cursor *int) []typese
 				continue
 			}
 			at := t.Origin.X + g.X
-			u := under
-			if i := strings.Index(src[*cursor:], text); i >= 0 {
-				pos := *cursor + i
-				*cursor = pos + len(text)
-				u = p.underAt(pos)
-			}
-			if u != under {
+			if run, ok := u.next(text); ok && run != under {
 				flush(min(at, end))
-				under, from = u, at
+				under, from = run, at
 			}
 		}
 		flush(end)
@@ -819,22 +847,6 @@ func (p *shapePara) text() string {
 		b.WriteString(r.Text)
 	}
 	return b.String()
-}
-
-// underAt returns the index of the run holding the byte pos of the
-// paragraph's text when that run is underlined, -1 when it is not.
-func (p *shapePara) underAt(pos int) int {
-	n := 0
-	for i, r := range p.runs {
-		n += len(r.Text)
-		if pos < n {
-			if i < len(p.under) && p.under[i] {
-				return i
-			}
-			return -1
-		}
-	}
-	return -1
 }
 
 // paintOf returns the paint of the source run a laid-out run t of the
@@ -914,7 +926,7 @@ func (p runPaint) drawEffects(ctx context.Context, ol *text.Outlines, t *typeset
 //     its diagonal (73.88 points); two paragraphs of the run, one shading
 //     a line. The ink box made the top of the H red where Excel prints it
 //     magenta.
-func (p runPaint) overGlyphs(ol *text.Outlines, t *typeset.Text, run typeset.Rect) []typeset.Fragment {
+func (p runPaint) overGlyphs(mem *limits.Budget, ol *text.Outlines, t *typeset.Text, run typeset.Rect) []typeset.Fragment {
 	ops := ol.Run(nil, t)
 	if len(ops) == 0 {
 		return nil
@@ -933,7 +945,7 @@ func (p runPaint) overGlyphs(ol *text.Outlines, t *typeset.Text, run typeset.Rec
 	case p.grad == nil:
 		out = append(out, shape.Stroke(ops, p.line)...)
 	default:
-		out = append(out, shape.GradientStroke(ops, p.line, shape.Paint{Kind: shape.PaintGradient, Stops: p.grad.Stops, Angle: p.grad.Angle, Radial: p.grad.Radial}, box)...)
+		out = append(out, shape.GradientStroke(mem, ops, p.line, shape.Paint{Kind: shape.PaintGradient, Stops: p.grad.Stops, Angle: p.grad.Angle, Radial: p.grad.Radial}, box)...)
 	}
 	return out
 }
@@ -975,15 +987,7 @@ func circleOverRun(frags []typeset.Fragment, run typeset.Rect) {
 func opsBox(ops []typeset.PathOp) (x0, y0, x1, y1 float64) {
 	x0, y0, x1, y1 = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-			n = 0
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, q := range op.P[:n] {
+		for _, q := range op.P[:op.Kind.Points()] {
 			x0, y0, x1, y1 = math.Min(x0, q.X), math.Min(y0, q.Y), math.Max(x1, q.X), math.Max(y1, q.Y)
 		}
 	}

@@ -119,7 +119,7 @@ func TestConvert_IsWhole(t *testing.T) {
 	}
 	t.Run("dashes", func(t *testing.T) {
 		b := &builder{ctx: t.Context(), warned: map[string]bool{}}
-		out := b.stroke(&Line{Width: 1, Color: css.Color{A: 1}, Dash: dash}, lineOps(0, 0, 500, 0))
+		out := b.stroke(&Line{Width: 1, Color: css.Color{A: 1}, Dash: dash}, typeset.LineOps(0, 0, 500, 0))
 		if p, ok := out[0].(*typeset.Path); !ok || p.Stroke == nil || len(p.Stroke.Dash) != len(dash) {
 			t.Errorf("a line of %d dashes drew %+v", len(dash), out)
 		}
@@ -319,15 +319,15 @@ func TestBuilder_WarnsOfASimplerDrawing(t *testing.T) {
 		{"pattern", func(b *builder, past bool) []typeset.Fragment {
 			r := box
 			if past {
-				r.Width = 5000
+				r.Width, r.Height = 1e7, 1e7
 			}
-			return b.patternFill(&Fill{Kind: FillPattern, Pattern: "ltDnDiag", PatternTile: true, Color: black}, r, rectOps(r))
+			return b.patternFill(&Fill{Kind: FillPattern, Pattern: "ltDnDiag", PatternTile: true, Color: black}, r, typeset.RectOps(r))
 		}},
 		{"tiles", func(b *builder, past bool) []typeset.Fragment {
 			pic := &layout.Picture{Vector: func(context.Context, typeset.Rect) []typeset.Fragment {
 				return []typeset.Fragment{&typeset.Path{}}
 			}}
-			return b.pictureFill(pic, &Fill{Kind: FillPicture, Picture: pic, Stretched: func(typeset.Rect) bool { return past }}, box)
+			return b.pictureFill(pic, &Fill{Kind: FillPicture, Picture: pic, Stretched: func(typeset.Rect) (bool, bool) { return false, past }}, box)
 		}},
 		{"bevel", func(b *builder, past bool) []typeset.Fragment {
 			n := 1000

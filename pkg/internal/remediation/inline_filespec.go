@@ -6,24 +6,17 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/gotenberg/litho/pkg/internal/compliance"
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
-
-// maxInlineFileSpecDepth bounds the descent into the direct values of one
-// object while looking for file specifications written inline. Anti-DoS guard,
-// not spec-mandated: indirect values are not followed, so the walk cannot
-// cycle, and only a crafted object nests deeper than a handful of levels. It
-// equals compliance's maxInlineFileSpecDepth, the bound of the walk that finds
-// the file specifications the embedded-file rules judge, so the repairs reach
-// every one that walk reports.
-const maxInlineFileSpecDepth = 16
 
 // inlineFileSpecRepair repairs spec, a file specification written inline at
 // path in the direct values of the indirect object container. It returns the
 // value to write in its place and whether that differs from spec.
-type inlineFileSpecRepair func(container int, path string, spec ast.PdfDict) (ast.PdfObject, bool)
+type inlineFileSpecRepair func(container int, path *treewalk.Path, spec ast.PdfDict) (ast.PdfObject, bool)
 
 // rewriteInlineFileSpecs offers every /Type /Filespec dictionary written inline
 // in an indirect object to repair, and writes back each object in which repair
@@ -46,12 +39,12 @@ type inlineFileSpecRepair func(container int, path string, spec ast.PdfDict) (as
 func rewriteInlineFileSpecs(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, repair inlineFileSpecRepair) error {
 	_, err := walkNumberedObjects(ctx, alloc, doc,
 		func(objNum int, d ast.PdfDict) (ast.PdfDict, bool) {
-			rebuilt, changed := rewriteInlineValue(ctx, doc, d, objNum, "", 0, repair)
+			rebuilt, changed := rewriteInlineValue(ctx, doc, d, objNum, nil, repair)
 			nd, ok := rebuilt.(ast.PdfDict)
 			return nd, changed && ok
 		},
 		func(objNum int, a ast.PdfArray) (ast.PdfArray, bool) {
-			rebuilt, changed := rewriteInlineValue(ctx, doc, a, objNum, "", 0, repair)
+			rebuilt, changed := rewriteInlineValue(ctx, doc, a, objNum, nil, repair)
 			na, ok := rebuilt.(ast.PdfArray)
 			return na, changed && ok
 		})
@@ -61,14 +54,12 @@ func rewriteInlineFileSpecs(ctx context.Context, alloc *writer.ObjAllocator, doc
 	return nil
 }
 
-// rewriteInlineValue returns obj, a value at depth below the top of object
-// container, with repair applied to every file specification written inline in
-// it, and whether anything changed. The object's own top, at depth 0, is never
+// rewriteInlineValue returns obj, the value at path in object container, with
+// repair applied to every file specification written inline in it, and whether
+// anything changed. It follows no reference, so it descends as deep as the
+// parser lets one object nest. The object's own top, at the nil path, is never
 // offered: an indirect file specification is repaired where it is defined.
-func rewriteInlineValue(ctx context.Context, doc *document.Document, obj ast.PdfObject, container int, path string, depth int, repair inlineFileSpecRepair) (ast.PdfObject, bool) {
-	if depth > maxInlineFileSpecDepth {
-		return obj, false
-	}
+func rewriteInlineValue(ctx context.Context, doc *document.Document, obj ast.PdfObject, container int, path *treewalk.Path, repair inlineFileSpecRepair) (ast.PdfObject, bool) {
 	switch v := obj.(type) {
 	case ast.PdfArray:
 		if ctx.Err() != nil {
@@ -76,7 +67,10 @@ func rewriteInlineValue(ctx context.Context, doc *document.Document, obj ast.Pdf
 		}
 		var rebuilt ast.PdfArray
 		for i, item := range v {
-			nv, changed := rewriteInlineValue(ctx, doc, item, container, fmt.Sprintf("%s[%d]", path, i), depth+1, repair)
+			if !compliance.HoldsObjects(item) {
+				continue
+			}
+			nv, changed := rewriteInlineValue(ctx, doc, item, container, path.Index(i), repair)
 			if !changed {
 				continue
 			}
@@ -95,7 +89,10 @@ func rewriteInlineValue(ctx context.Context, doc *document.Document, obj ast.Pdf
 		}
 		var rebuilt ast.PdfDict
 		for _, key := range sortedDictKeys(v) {
-			nv, changed := rewriteInlineValue(ctx, doc, v[key], container, path+"/"+string(key), depth+1, repair)
+			if !compliance.HoldsObjects(v[key]) {
+				continue
+			}
+			nv, changed := rewriteInlineValue(ctx, doc, v[key], container, path.Key("/", string(key)), repair)
 			if !changed {
 				continue
 			}
@@ -108,7 +105,7 @@ func rewriteInlineValue(ctx context.Context, doc *document.Document, obj ast.Pdf
 		if rebuilt != nil {
 			current = rebuilt
 		}
-		if typeName, _ := document.ResolveName(ctx, doc, v["Type"]); depth > 0 && typeName == "Filespec" {
+		if typeName, _ := document.ResolveName(ctx, doc, v["Type"]); path != nil && typeName == "Filespec" {
 			if nv, changed := repair(container, path, current); changed {
 				return nv, true
 			}

@@ -238,6 +238,21 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 	for k, plane := range j.separate {
 		sep[k] = newGrid(plane.Width, plane.Height, eux, euy, plane.Interpolate)
 	}
+	covers := image.Rect(x0, y0, x1, y1).Add(p.Origin)
+	if img.boxed() {
+		if err := j.reduce(ctx, &img, img.reach(inv, covers)); err != nil {
+			return err
+		}
+	}
+	for k, plane := range j.separate {
+		if g := &sep[k]; g.boxed() {
+			own := job{w: plane.Width, h: plane.Height, folded: []*Alpha{plane}}
+			if err := own.reduce(ctx, g, g.reach(inv, covers)); err != nil {
+				return err
+			}
+			j.separate[k] = own.folded[0]
+		}
+	}
 	// An upright matrix, which almost every image has, turns neither axis into
 	// the other: the taps along the width are then the same at every row, and
 	// those along the height at every column.
@@ -258,7 +273,7 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 		cy := float64(y+p.Origin.Y) + 0.5
 		if tabled {
 			_, v := unitPoint(inv, float64(x0+p.Origin.X)+0.5, cy)
-			if !downImage(v) {
+			if !downImage(v, float64(euy*edgeTolerance)) {
 				continue
 			}
 			img.row(v, &yt)
@@ -285,7 +300,7 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 				across, down = cols.at(0, col), yt.t[:yt.n]
 			} else {
 				u, v = unitPoint(inv, float64(x0+col+p.Origin.X)+0.5, cy)
-				if !acrossImage(u) || !downImage(v) {
+				if !acrossImage(u, float64(eux*edgeTolerance)) || !downImage(v, float64(euy*edgeTolerance)) {
 					continue
 				}
 				img.taps(u, v, &xt, &yt)
@@ -344,12 +359,8 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 				continue
 			}
 			total = min(total, 1)
-			i := 4 * (y*dst.Width + x0 + col)
-			keep := 1 - total
-			dst.Pix[i] = float32(clamp01(r)*total) + float32(dst.Pix[i]*keep)
-			dst.Pix[i+1] = float32(clamp01(g)*total) + float32(dst.Pix[i+1]*keep)
-			dst.Pix[i+2] = float32(clamp01(b)*total) + float32(dst.Pix[i+2]*keep)
-			dst.Pix[i+3] = total + float32(dst.Pix[i+3]*keep)
+			p := (*[4]float32)(dst.Pix[4*(y*dst.Width+x0+col):]) // fits int: a pixel of dst
+			surface.Over(p, float32(clamp01(r)*total), float32(clamp01(g)*total), float32(clamp01(b)*total), total)
 		}
 	}
 	return nil

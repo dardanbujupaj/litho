@@ -155,11 +155,12 @@ func (r *reader) pictureRel(p *picture) string {
 	open := func() io.Reader { return data.bytes(src) }
 	if p.kind == "dibitmap" {
 		head := make([]byte, 40)
-		if _, err := io.ReadFull(p.bytes(src), head); err != nil {
-			return ""
+		// A bitmap that ends in its header does not decode, which the
+		// conversion of the package warns of.
+		if _, err := io.ReadFull(p.bytes(src), head); err == nil {
+			file := bitmapHeader(head)
+			open = func() io.Reader { return io.MultiReader(bytes.NewReader(file), data.bytes(src)) }
 		}
-		file := bitmapHeader(head)
-		open = func() io.Reader { return io.MultiReader(bytes.NewReader(file), data.bytes(src)) }
 	}
 	r.parts++
 	name := "word/media/picture" + strconv.Itoa(r.parts)

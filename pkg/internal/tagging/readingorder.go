@@ -3,6 +3,7 @@ package tagging
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -303,21 +305,22 @@ func hasGutter(covered []span, width float64) bool {
 // gap wider than a word space, so a line of running text has none wider than
 // a word space, while a row of figures one text object sets apart has one per
 // figure.
-func pageInkBoxes(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, page *document.Page, reading *pageReading, blocks []textBlock) (boxes [][4]float64, gaps []float64, rtl bool, ok bool) {
+//
+// refused is the limit that keeps the page's glyphs from being placed when it
+// shows more of them, or the forms it draws hold more content, than a page may
+// ([limits.ErrPageContentTooLarge]), and nil otherwise; ok is then false.
+func pageInkBoxes(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, page *document.Page, reading *pageReading, blocks []textBlock) (boxes [][4]float64, gaps []float64, rtl bool, ok bool, refused error) {
 	ops, ranges, err := reading.parse(ctx)
 	if err != nil {
-		return nil, nil, false, false
+		return nil, nil, false, false, nil //nolint:nilerr // a page that does not read keeps its content order
 	}
-	x0, y0, x1, y1 := boxCorners(page.ViewedBox())
-	machine := graphics.NewMachine([4]float64{x0, y0, x1, y1})
-	machine.IgnoreOCVisibility = true
-	if alloc != nil {
-		machine.Staged = alloc.Pending()
-	}
-	elements, origins, err := typography.ExtractElementsWithOrigins(ctx, doc, machine, page, ops)
+	elements, origins, err := typography.ExtractElementsWithOrigins(ctx, doc, pageMachine(alloc, page), page, ops)
 	if err != nil {
 		doc.Logger.Debug("tagging: page text cannot be placed; keeping content order", slog.Any("err", err))
-		return nil, nil, false, false
+		if errors.Is(err, limits.ErrPageContentTooLarge) {
+			refused = err
+		}
+		return nil, nil, false, false, refused
 	}
 	boxes = make([][4]float64, len(blocks))
 	placed := make([]bool, len(blocks))
@@ -329,7 +332,7 @@ func pageInkBoxes(ctx context.Context, alloc *writer.ObjAllocator, doc *document
 		// right to left (ISO 32000-1, 9.7.4.3), and a turned glyph reads
 		// along its own baseline: the segmentation reads neither.
 		if el.Vertical || math.Abs(el.Angle) > maxLevelAngle {
-			return nil, nil, false, false
+			return nil, nil, false, false, nil
 		}
 		origin := origins[k]
 		if origin < 0 || origin >= len(ranges) || el.InkBox == [4]float64{} {
@@ -370,9 +373,21 @@ func pageInkBoxes(ctx context.Context, alloc *writer.ObjAllocator, doc *document
 		}
 	}
 	if slices.Contains(placed, false) {
-		return nil, nil, false, false
+		return nil, nil, false, false, nil
 	}
-	return boxes, gaps, 2*rtlRunes > letterRunes, true
+	return boxes, gaps, 2*rtlRunes > letterRunes, true, nil
+}
+
+// pageMachine returns the machine text extraction reads page with, as alloc
+// stages it.
+func pageMachine(alloc *writer.ObjAllocator, page *document.Page) *graphics.Machine {
+	x0, y0, x1, y1 := boxCorners(page.ViewedBox())
+	machine := graphics.NewMachine([4]float64{x0, y0, x1, y1})
+	machine.IgnoreOCVisibility = true
+	if alloc != nil {
+		machine.Staged = alloc.Pending()
+	}
+	return machine
 }
 
 // boxCorners returns the corners of a page box, lower left first, or zeros

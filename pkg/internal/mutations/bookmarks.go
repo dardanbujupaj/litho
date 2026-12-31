@@ -112,7 +112,7 @@ func BuildOutline(
 	}
 
 	outlineRef := alloc.Alloc(ast.PdfNull{}) // placeholder
-	refs := buildOutlineItems(ctx, alloc, items, outlineRef, pageRefs, targets, copiers)
+	refs, visible := buildOutlineItems(ctx, alloc, items, outlineRef, pageRefs, targets, copiers)
 	if len(refs) == 0 {
 		return ast.PdfIndirectRef{}
 	}
@@ -121,39 +121,19 @@ func BuildOutline(
 		"Type":  ast.PdfName("Outlines"),
 		"First": refs[0],
 		"Last":  refs[len(refs)-1],
-		"Count": ast.PdfInt(visibleOutlineCount(items)),
+		"Count": ast.PdfInt(visible),
 	}
 	alloc.AllocAt(outlineRef.ObjectNum, outlineDict)
 	return outlineRef
 }
 
-// visibleOutlineCount returns how many outline items a viewer shows for
-// bookmarks, counting descendants at every level rather than the immediate
-// slice.
+// buildOutlineItems creates outline item objects and returns their refs, with
+// how many items a viewer shows for them.
 //
-// Per ISO 32000-1, 12.3.3 an outline dictionary's /Count is the total number of
+// ISO 32000-1, 12.3.3: an outline dictionary's /Count is the total number of
 // visible items at all levels, and an open outline item's /Count is the number
-// of its visible descendants. len(bookmarks) is only correct for a flat list: a
-// nested tree reported its top level, so a two-level outline written by
-// [SetBookmarks] claimed fewer items than it contains. A closed item shows
+// of its visible descendants, not of its immediate children. A closed item shows
 // none of its descendants.
-//
-// The walk carries no depth bound of its own. It traverses the same tree
-// [buildOutlineItems] already recurses over, and a tree read back from a
-// document arrives capped at maxOutlineDepth (100) by the outline parser, so
-// this adds no reach the writer did not already have.
-func visibleOutlineCount(bookmarks []OutlineItem) int {
-	total := 0
-	for i := range bookmarks {
-		total++
-		if !bookmarks[i].closed {
-			total += visibleOutlineCount(bookmarks[i].Children)
-		}
-	}
-	return total
-}
-
-// buildOutlineItems creates outline item objects and returns their refs.
 //
 // An item opening a page opens it through an explicit destination (ISO
 // 32000-1, 12.3.2.2) at the view its source item named, its fit type and
@@ -169,8 +149,8 @@ func visibleOutlineCount(bookmarks []OutlineItem) int {
 // whether it is open: a closed item's /Count is the negative of the number of
 // descendants it would show open (ISO 32000-1, 12.3.3, Table 153). /SE names
 // the item's structure element when targets carries it.
-func buildOutlineItems(ctx context.Context, alloc *writer.ObjAllocator, items []OutlineItem, parent ast.PdfIndirectRef, pageRefs map[int]ast.PdfIndirectRef, targets *outlineTargets, copiers []*writer.Copier) []ast.PdfIndirectRef {
-	refs := make([]ast.PdfIndirectRef, len(items))
+func buildOutlineItems(ctx context.Context, alloc *writer.ObjAllocator, items []OutlineItem, parent ast.PdfIndirectRef, pageRefs map[int]ast.PdfIndirectRef, targets *outlineTargets, copiers []*writer.Copier) (refs []ast.PdfIndirectRef, visible int) {
+	refs = make([]ast.PdfIndirectRef, len(items))
 
 	// Every ref exists before any dict is built, so each item can name its
 	// /Prev and /Next.
@@ -223,15 +203,18 @@ func buildOutlineItems(ctx context.Context, alloc *writer.ObjAllocator, items []
 			d["Next"] = refs[i+1]
 		}
 
+		visible++
+
 		// Recurse for children.
 		if len(item.Children) > 0 {
-			childRefs := buildOutlineItems(ctx, alloc, item.Children, refs[i], pageRefs, targets, copiers)
+			childRefs, count := buildOutlineItems(ctx, alloc, item.Children, refs[i], pageRefs, targets, copiers)
 			if len(childRefs) > 0 {
 				d["First"] = childRefs[0]
 				d["Last"] = childRefs[len(childRefs)-1]
-				count := visibleOutlineCount(item.Children)
 				if item.closed {
 					count = -count
+				} else {
+					visible += count
 				}
 				d["Count"] = ast.PdfInt(count)
 			}
@@ -240,7 +223,7 @@ func buildOutlineItems(ctx context.Context, alloc *writer.ObjAllocator, items []
 		alloc.AllocAt(refs[i].ObjectNum, d)
 	}
 
-	return refs
+	return refs, visible
 }
 
 // StagedBookmarks returns the outline an earlier stage queued as bookmarks,
@@ -257,54 +240,55 @@ func buildOutlineItems(ctx context.Context, alloc *writer.ObjAllocator, items []
 //
 //   - All corpora: of 100 files given an outline and then bookmarks generated
 //     in the append mode on one Writer, 30 lost the outline.
-func StagedBookmarks(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pages []*document.Page) ([]models.Bookmark, bool) {
+func StagedBookmarks(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pages []*document.Page) ([]models.Bookmark, bool, error) {
 	catalogRef, ok := CatalogRef(ctx, doc)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	catalog, ok := alloc.Pending()[catalogRef.ObjectNum].(ast.PdfDict)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	outlinesObj, ok := catalog["Outlines"]
 	if !ok {
-		return nil, true
+		return nil, true, nil
 	}
 	outlinesRef, ok := outlinesObj.(ast.PdfIndirectRef)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	root, ok := alloc.Pending()[outlinesRef.ObjectNum].(ast.PdfDict)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	pageNums := make(map[int]int, len(pages))
 	for i, page := range pages {
 		pageNums[page.Ref.ObjectNum] = i + 1
 	}
-	return stagedOutlineItems(ctx, alloc, doc, root["First"], pageNums, make(map[int]bool), 0), true
+	items, err := stagedOutlineItems(ctx, alloc, doc, root["First"], pageNums, make(map[int]bool), 0)
+	return items, true, err
 }
 
 // stagedOutlineItems reads one sibling chain of outline items, and their
-// children, from alloc first. It walks as [scrubOutlineItems] does: an item
-// reached twice ends its chain, and the descent stops at [maxOutlineDepth].
-func stagedOutlineItems(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, first ast.PdfObject, pageNums map[int]int, visited map[int]bool, depth int) []models.Bookmark {
-	if depth > maxOutlineDepth {
-		return nil
+// children, from alloc first. An item reached twice ends its chain, and items
+// nested past [document.MaxTreeDepth] are an error.
+func stagedOutlineItems(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, first ast.PdfObject, pageNums map[int]int, visited map[int]bool, depth int) ([]models.Bookmark, error) {
+	if depth > document.MaxTreeDepth {
+		return nil, document.TreeTooDeep("the outline")
 	}
 	var out []models.Bookmark
 	for current := first; current != nil; {
-		if ctx.Err() != nil {
-			return out
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		ref, isRef := current.(ast.PdfIndirectRef)
 		if !isRef || visited[ref.ObjectNum] {
-			return out
+			return out, nil
 		}
 		visited[ref.ObjectNum] = true
 		item, err := resolveDictAllocFirst(ctx, alloc, doc, ref)
 		if err != nil || item == nil {
-			return out
+			return out, nil //nolint:nilerr // An unresolvable item is null (ISO 32000-1, 7.3.10).
 		}
 		var title string
 		if resolved, err := resolveAllocFirst(ctx, alloc, doc, item["Title"]); err == nil {
@@ -312,14 +296,18 @@ func stagedOutlineItems(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 				title = document.DecodePdfString(s)
 			}
 		}
+		children, err := stagedOutlineItems(ctx, alloc, doc, item["First"], pageNums, visited, depth+1)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, models.Bookmark{
 			Title:      title,
 			PageNumber: stagedOutlinePage(ctx, alloc, doc, item, pageNums),
-			Children:   stagedOutlineItems(ctx, alloc, doc, item["First"], pageNums, visited, depth+1),
+			Children:   children,
 		})
 		current = item["Next"]
 	}
-	return out
+	return out, nil
 }
 
 // stagedOutlinePage returns the page number an outline item's explicit
@@ -336,7 +324,7 @@ func stagedOutlinePage(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 		if err != nil || action == nil {
 			return 0
 		}
-		if s, _ := action["S"].(ast.PdfName); s != "GoTo" {
+		if nameAllocFirst(ctx, alloc, doc, action["S"]) != "GoTo" {
 			return 0
 		}
 		dest = action["D"]

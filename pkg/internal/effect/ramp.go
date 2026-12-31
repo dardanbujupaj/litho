@@ -16,7 +16,7 @@ import (
 // to 2^-16. A start equal to the end, or a position that is not finite,
 // scales everything by a0.
 func AlphaRamp(ctx context.Context, s *Surface, x0, y0, x1, y1, a0, a1 float64) error {
-	q0, q1 := int64(math.Round(unit(a0)*unitQ)), int64(math.Round(unit(a1)*unitQ)) // fits int64: within [0, 2^16]
+	q0, q1 := int64(math.Round(numeric.Unit(a0)*unitQ)), int64(math.Round(numeric.Unit(a1)*unitQ)) // fits int64: within [0, 2^16]
 	pos := func(v float64) (int64, bool) {
 		if !numeric.Finite(v) {
 			return 0, false

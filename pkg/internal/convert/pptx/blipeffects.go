@@ -6,11 +6,13 @@ import (
 	"image"
 	imgcolor "image/color"
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // blipEffects returns the raster picture pic with the colour effects of
@@ -46,7 +48,7 @@ import (
 //     background's brick tile, alphaModFix 51 per cent, pale.
 //   - litho/pptx: picture-svg's SVG blip under a duotone from black to
 //     C00000 prints its blue ellipse dark red and its white check mark
-//     C00000, where litho drew the SVG in its own blue.
+//     C00000.
 func blipEffects(ctx context.Context, memo *ooxml.BlipMemo, pic *layout.Picture, blip *ooxml.Element, color func(*ooxml.Element) (css.Color, bool)) *layout.Picture {
 	if pic == nil || (pic.Source == nil && pic.Vector == nil) || blip == nil {
 		return pic
@@ -139,6 +141,7 @@ func blipEffects(ctx context.Context, memo *ooxml.BlipMemo, pic *layout.Picture,
 	}
 	src, err := pic.Source.Decode(ctx)
 	if err != nil {
+		memo.Fail(ctx)
 		return pic
 	}
 	b := src.Bounds()
@@ -161,8 +164,41 @@ func blipEffects(ctx context.Context, memo *ooxml.BlipMemo, pic *layout.Picture,
 	enc, err := typeset.EncodeImage(ctx, out)
 	typeset.ReleaseImage(ctx, src)
 	if err != nil {
+		memo.Fail(ctx)
 		return pic
 	}
 	memo.Keep(pic.Source, key, enc)
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Source: enc}
 }
+
+// blipPicture returns the picture ref of the part fc reads, changed as blip
+// asks ([reader.recolor]).
+func (r *reader) blipPicture(fc *fillCtx, ref ooxml.PictureRef, blip *ooxml.Element) *layout.Picture {
+	return r.recolor(fc, r.pictureOf(fc.part, ref), blip)
+}
+
+// recolor returns the picture pic, nil for none, changed as blip asks, with a
+// warning for a change that is not drawn.
+func (r *reader) recolor(fc *fillCtx, pic *layout.Picture, blip *ooxml.Element) *layout.Picture {
+	pic = ooxml.BlipColors(r.ctx, &r.recolored, pic, blip, fc.heldColor)
+	pic = blipEffects(r.ctx, &r.recolored, pic, blip, fc.colorChoice)
+	if msg := r.recolored.Cut(); msg != "" {
+		r.warn(warn.LimitReached, warn.Approximated, msg)
+	}
+	if msg := r.recolored.Unread(); msg != "" {
+		r.warn(warn.PictureUnreadable, warn.Approximated, msg)
+	}
+	if pic == nil {
+		return nil
+	}
+	for _, k := range blip.Kids() {
+		if k.Space == ooxml.NSA && slices.Contains(undrawnBlipEffects, k.Local) {
+			r.warn(warn.ContentUnsupported, warn.Approximated, "the "+k.Local+" effect of a picture is not drawn")
+		}
+	}
+	return pic
+}
+
+// undrawnBlipEffects are the changes of a blip (ECMA-376 Part 1, 20.1.8.13)
+// that neither [ooxml.BlipColors] nor [blipEffects] draws.
+var undrawnBlipEffects = []string{"alphaBiLevel", "alphaCeiling", "alphaFloor", "alphaInv", "alphaMod", "alphaRepl", "blur", "fillOverlay", "hsl"}

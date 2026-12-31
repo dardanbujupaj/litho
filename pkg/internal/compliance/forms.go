@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/internal/ber"
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/xref"
@@ -49,20 +51,7 @@ func checkFormGroup(ctx context.Context, vctx *validationCtx) []Violation {
 
 		// Iterate form fields.
 		if fields, err := document.ResolveArray(ctx, doc, acroForm["Fields"]); err == nil {
-			collectFieldObjNums(ctx, doc, fields, covered, 0)
-			// One visited-set across all top fields: a field object reached
-			// through two parents (a shared widget) is a single object and is
-			// checked once. Without it, a crafted /Kids tree whose every node
-			// lists the same child twice fans out 2^depth and is a denial of
-			// service (qpdf shared-unnamed-field.pdf: obj N /Kids [N+1 N+1]).
-			seen := make(map[int]bool)
-			signatures := make(signatureChecks)
-			for i, fieldObj := range fields {
-				if ctx.Err() != nil {
-					return results
-				}
-				checkFormField(ctx, doc, fieldObj, profile, part, ua, i, &results, 0, seen, pageAnnotObjs, signatures)
-			}
+			checkFormFields(ctx, doc, fields, part, &results, covered, pageAnnotObjs)
 		} else {
 			doc.Logger.Debug("compliance.forms: cannot resolve /Fields array", "error", err)
 		}
@@ -81,36 +70,6 @@ func checkFormGroup(ctx context.Context, vctx *validationCtx) []Violation {
 
 	doc.Logger.Debug("compliance.forms: form checks complete", "violations", len(results))
 	return results
-}
-
-// collectFieldObjNums records the object numbers of every field reachable from
-// the /AcroForm /Fields tree, including widget /Kids, so widget annotations
-// already validated by the field walk are not re-checked by the page /Annots
-// scan. seen holds the fields, and the /Kids arrays written as objects of their
-// own, already walked ([document.VisitedBefore]): direct kids that each name
-// their own /Kids array again would otherwise fan out 2^depth.
-func collectFieldObjNums(ctx context.Context, doc *document.Document, fields ast.PdfArray, seen map[int]bool, depth int) {
-	if ctx.Err() != nil || depth > maxFieldTreeDepth {
-		return
-	}
-	for _, fieldObj := range fields {
-		if ref, ok := fieldObj.(ast.PdfIndirectRef); ok {
-			if seen[ref.ObjectNum] {
-				continue
-			}
-			seen[ref.ObjectNum] = true
-		}
-		field, err := document.ResolveDict(ctx, doc, fieldObj)
-		if err != nil || field == nil {
-			continue
-		}
-		if document.VisitedBefore(field["Kids"], seen) {
-			continue
-		}
-		if kids, err := document.ResolveArray(ctx, doc, field["Kids"]); err == nil && len(kids) > 0 {
-			collectFieldObjNums(ctx, doc, kids, seen, depth+1)
-		}
-	}
 }
 
 // checkOrphanWidgetAppearances applies the §6.9 appearance requirement to
@@ -159,18 +118,6 @@ func collectPageAnnotObjNums(ctx context.Context, vctx *validationCtx) map[int]b
 	return objs
 }
 
-// maxFieldTreeDepth bounds the recursion DOWN a field's /Kids. It is an
-// anti-DoS guard, not spec-mandated: ISO 32000-1, 12.7.3 describes a hierarchy
-// only a few levels deep, so 100 sits far above any real form, while a crafted
-// file whose /Kids points back at an ancestor would otherwise recurse until the
-// stack is exhausted.
-//
-// Not to be confused with a widget's /Parent ASCENT, which fieldname.Climb
-// bounds: opposite direction, different concept. signature.go defines
-// another maxFieldTreeDepth (64) that is a /Kids descent like this one, while
-// the maxFieldTreeDepth in mutations is an ascent despite its name.
-const maxFieldTreeDepth = 100
-
 // Anti-DoS caps for the signature byte-range recomputation. Not
 // spec-mandated; sized so a crafted signature cannot force an unbounded
 // scan. A signature dictionary header plus its /Contents hex string fit
@@ -192,9 +139,10 @@ const (
 //
 // The tests of 6.4.3 judge the signature dictionary, so fields that hold one
 // dictionary as their /V report the same violations, found once (checked):
-// found again at each field, they cost a scan of the file per field.
-func checkSignatureByteRange(ctx context.Context, doc *document.Document, field ast.PdfDict, part int, results *[]Violation, checked signatureChecks) {
-	ft, _ := document.ResolveName(ctx, doc, field["FT"])
+// found again at each field, they cost a scan of the file per field. ft is the
+// type of the field, its own or inherited (ISO 32000-1, 12.7.3.1, Table 220),
+// as veraPDF reads it; /V is the field's own, which is what veraPDF judges.
+func checkSignatureByteRange(ctx context.Context, doc *document.Document, field ast.PdfDict, ft ast.PdfName, part int, results *[]Violation, checked signatureChecks) {
 	if ft != "Sig" {
 		return
 	}
@@ -295,6 +243,10 @@ func checkSignatureContents(ctx context.Context, doc *document.Document, sig ast
 	}
 
 	info, err := parseCMSSignature([]byte(raw))
+	if errors.Is(err, errCMSPastLimit) {
+		noteUnchecked(ctx, fmt.Sprintf("signature /Contents past %d bytes or %d nested values not checked", maxCMSBlobSize, ber.MaxDepth))
+		return
+	}
 	if err != nil {
 		*results = append(*results, failf(certRule, "signature /Contents is not parseable CMS SignedData")...)
 		*results = append(*results, failf(signerRule, "signature /Contents is not parseable CMS SignedData")...)
@@ -463,70 +415,36 @@ func isPdfWhitespaceByte(b byte) bool {
 	}
 }
 
-// checkFormField validates a single form field and recurses into child fields.
-// seen guards against a shared or cyclic /Kids tree: each field object, and
-// each /Kids array written as an object of its own, is processed at most once,
-// so a crafted fan-out cannot force exponential work. A direct field is judged
-// wherever it is reached, but only an indirect container can be reached twice.
-func checkFormField(ctx context.Context, doc *document.Document, fieldObj ast.PdfObject, _ string, part int, _ bool, fieldIdx int, results *[]Violation, depth int, seen, pageAnnotObjs map[int]bool, signatures signatureChecks) {
-	if ctx.Err() != nil || depth > maxFieldTreeDepth {
-		return
-	}
-
-	fieldObjNum := 0
-	if ref, ok := fieldObj.(ast.PdfIndirectRef); ok {
-		if seen[ref.ObjectNum] {
-			return
+// checkFormFields validates the form fields of the /AcroForm /Fields tree, and
+// records their object numbers in covered, widget /Kids included, so that the
+// page /Annots scan does not judge again the widget annotations judged here.
+func checkFormFields(ctx context.Context, doc *document.Document, fields ast.PdfArray, part int, results *[]Violation, covered, pageAnnotObjs map[int]bool) {
+	signatures := make(signatureChecks)
+	walkFieldTree(ctx, doc, fields, "", func(node fieldNode[ast.PdfName]) ast.PdfName {
+		ft := node.state
+		if own, err := document.ResolveName(ctx, doc, node.field["FT"]); err == nil && own != "" {
+			ft = own
 		}
-		seen[ref.ObjectNum] = true
-		fieldObjNum = ref.ObjectNum
-	}
-
-	field, err := document.ResolveDict(ctx, doc, fieldObj)
-	if err != nil || field == nil {
-		doc.Logger.Debug("compliance.forms: cannot resolve field dict", "index", fieldIdx, "error", err)
-		return
-	}
-
-	// ISO 19005-1, 6.9 t2: form field appearances. Every field must have /AP.
-	if part == 1 {
-		checkFieldAppearance(ctx, doc, field, part, fieldIdx, pageAnnotObjs[fieldObjNum], results)
-	}
-
-	// §6.4.3 t1 (parts 2/3): signature ByteRange coverage.
-	if part == 2 || part == 3 {
-		checkSignatureByteRange(ctx, doc, field, part, results, signatures)
-	}
-
-	// PDF/UA: form field tooltips, handled by checkFormFieldTU in
-	// accessibility.go (which also checks for Alt on enclosing structure
-	// elements as an alternative to /TU).
-
-	// Recurse into child fields (/Kids).
-	kidsObj, ok := field["Kids"]
-	if !ok || document.VisitedBefore(kidsObj, seen) {
-		return
-	}
-
-	kids, err := document.ResolveArray(ctx, doc, kidsObj)
-	if err != nil {
-		doc.Logger.Debug("compliance.forms: cannot resolve /Kids array", "index", fieldIdx, "error", err)
-		return
-	}
-
-	for i, kid := range kids {
-		if ctx.Err() != nil {
-			return
+		if node.objNum != 0 {
+			covered[node.objNum] = true
 		}
-		checkFormField(ctx, doc, kid, "", part, false, i, results, depth+1, seen, pageAnnotObjs, signatures)
-	}
+
+		// ISO 19005-1, 6.9 t2: form field appearances. Every field must have /AP.
+		if part == 1 {
+			checkFieldAppearance(ctx, doc, node.field, part, node.index, pageAnnotObjs[node.objNum], results)
+		}
+
+		// §6.4.3 t1 (parts 2/3): signature ByteRange coverage.
+		if part == 2 || part == 3 {
+			checkSignatureByteRange(ctx, doc, node.field, ft, part, results, signatures)
+		}
+
+		// PDF/UA: form field tooltips, handled by checkFormFieldTU in
+		// accessibility.go (which also checks for Alt on enclosing structure
+		// elements as an alternative to /TU).
+		return ft
+	})
 }
-
-// maxXFAScanBytes bounds how much of an XFA packet set is read when looking for
-// the dynamic-render setting. It is an anti-DoS guard rather than a spec limit:
-// the setting lives in the small config packet, and a crafted file could
-// otherwise present an arbitrarily large XFA for scanning.
-const maxXFAScanBytes = 1 << 20
 
 // checkXFA validates the /XFA key of /AcroForm. Every PDF/A part and PDF/UA-2
 // forbid the key outright, but ISO 14289-1, 7.15 forbids only DYNAMIC XFA: its
@@ -556,10 +474,13 @@ func xfaRendersDynamically(ctx context.Context, doc *document.Document, xfa ast.
 		packets = arr
 	}
 
-	scanned := 0
+	seen := make(map[int]bool)
 	for _, packet := range packets {
-		if ctx.Err() != nil || scanned >= maxXFAScanBytes {
+		if ctx.Err() != nil {
 			return false
+		}
+		if document.VisitedBefore(packet, seen) {
+			continue
 		}
 		stream, err := document.ResolveStream(ctx, doc, packet)
 		if err != nil {
@@ -572,10 +493,6 @@ func xfaRendersDynamically(ctx context.Context, doc *document.Document, xfa ast.
 			doc.Logger.Debug("compliance.forms: cannot decode XFA packet", "error", err)
 			continue
 		}
-		if len(data) > maxXFAScanBytes-scanned {
-			data = data[:maxXFAScanBytes-scanned]
-		}
-		scanned += len(data)
 		if xfaDynamicRenderRequired(data) {
 			return true
 		}

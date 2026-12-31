@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // fcell returns a table cell of formula f storing the stale value 999.
@@ -502,6 +504,14 @@ func TestCellNumber(t *testing.T) {
 		{" 42 ", ".", ",", 42, false, wOK},
 		{"1,234.5", ".", ",", 1234.5, false, wOK},
 		{"1.234,5", ",", ".", 1234.5, false, wOK},
+		{"1\u00a0234,5", ",", "\u00a0", 1234.5, false, wOK},
+		{"1 234 567", ",", "\u00a0", 1234567, false, wOK},
+		{"1\u202f234", ",", "\u202f", 1234, false, wOK},
+		{"1 234", ".", ",", 0, false, wRefused},
+		{"12,34,567", ".", ",", 1234567, false, wOK},
+		{"1,2", ".", ",", 0, false, wRefused},
+		{"1 2", ",", "\u00a0", 0, false, wRefused},
+		{"1,2345", ".", ",", 0, false, wRefused},
 		{"-3", ".", ",", -3, false, wOK},
 		{"1.5e2", ".", ",", 150, false, wOK},
 		{"50%", ".", ",", 0.5, false, wOK},
@@ -516,5 +526,56 @@ func TestCellNumber(t *testing.T) {
 		if st != tc.st || st == wOK && (it.n != tc.n || it.blank != tc.blank) {
 			t.Errorf("cellNumber(%q) = %+v, %v", tc.s, it, st)
 		}
+	}
+}
+
+// formulaTableOf returns a builder and the table of the rows.
+func formulaTableOf(t *testing.T, rows string) (*builder, *odf.Element) {
+	t.Helper()
+	b := newTestBuilder(t, doc{body: `<table:table>` + rows + `</table:table>`})
+	return b, odfBody(b).Child(odf.NSTable, "table")
+}
+
+// TestTableFormula_GridHoldsASpanOnce charges a cell spanning rows as one
+// entry of the grid, whatever the columns it spans.
+func TestTableFormula_GridHoldsASpanOnce(t *testing.T) {
+	t.Parallel()
+	b, tb := formulaTableOf(t, `<table:table-column table:number-columns-repeated="1000000"/>`+
+		`<table:table-row><table:table-cell table:number-columns-spanned="1000000" table:number-rows-spanned="2"/></table:table-row>`+
+		`<table:table-row><table:covered-table-cell table:number-columns-repeated="3"/></table:table-row>`)
+	ctx, _, stop := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	defer stop()
+	b.ctx = ctx
+	g := (&tableCalc{b: b, grids: map[*odf.Element]*wgrid{}}).grid(tb)
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+	if len(g.rows) != 2 || len(g.rows[1]) != 1 || g.rows[1][0].r != 1000000 {
+		t.Errorf("rows %+v", g.rows)
+	}
+}
+
+// TestTableFormula_RowsOfNoCellCountAsReads counts the rows a range walks
+// that hold no cell, as their number is the source's to state.
+func TestTableFormula_RowsOfNoCellCountAsReads(t *testing.T) {
+	t.Parallel()
+	b, tb := formulaTableOf(t, `<table:table-row>`+vcell("1")+`</table:table-row><table:table-row table:number-rows-repeated="1000"/>`+
+		`<table:table-row>`+vcell("2")+`</table:table-row><table:table-row>`+fcell("ooow:sum <A1:A1002>")+`</table:table-row>`)
+	rows := tb.All(odf.NSTable, "table-row")
+	r := b.tableFormula(tb, rows[len(rows)-1].Child(odf.NSTable, "table-cell"))
+	if r.st != wOK || r.v != 3 || b.calc.reads < 1000 {
+		t.Errorf("result %+v after %d reads", r, b.calc.reads)
+	}
+}
+
+// TestTableFormula_TextCellIsReadOnce keeps a formula naming a text cell
+// many times from reading its text as many times.
+func TestTableFormula_TextCellIsReadOnce(t *testing.T) {
+	b, tb := formulaTableOf(t, `<table:table-row>`+tcell("", strings.Repeat("x", 100_000))+fcell("ooow:sum <A1>"+strings.Repeat("|<A1>", 500))+`</table:table-row>`)
+	cells := tb.Child(odf.NSTable, "table-row").All(odf.NSTable, "table-cell")
+	var r wresult
+	got := allocated(func() { r = b.tableFormula(tb, cells[1]) })
+	if r.st != wOK || got > 4<<20 {
+		t.Errorf("result %+v, %d bytes allocated", r, got)
 	}
 }

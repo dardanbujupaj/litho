@@ -80,11 +80,9 @@ func parsedCost(src string, room int64) int64 {
 		if tt != dom.StartTagToken && tt != dom.EndTagToken && tt != dom.SelfClosingTagToken {
 			continue
 		}
-		t := tag{end: tt == dom.EndTagToken, closed: tt == dom.SelfClosingTagToken}
-		raw := z.Raw() // before the names are lowered in place
-		if formattingElements[atomOf(raw)] {
-			t.raw = string(raw)
-		}
+		// The tag as written is cut from src: the tokenizer lowers the names
+		// of its own copy in place.
+		t := tag{end: tt == dom.EndTagToken, closed: tt == dom.SelfClosingTagToken, raw: src[read-len(z.Raw()) : read]}
 		name, more := z.TagName()
 		if t.name = atom.Lookup(name); t.name == 0 {
 			t.other = string(name)
@@ -101,7 +99,7 @@ func parsedCost(src string, room int64) int64 {
 			}
 		}
 		cost += parsedTagCost + t.attrs*parsedAttrCost
-		if !formattingElements[t.name] {
+		if !isFormatting(t.name) {
 			cost += open.cost
 		}
 		if open.tag(t) {
@@ -123,7 +121,7 @@ type tag struct {
 	other string
 	// end reports an end tag, closed a start tag that ends with a slash.
 	end, closed bool
-	// raw is the tag as written, for a formatting element.
+	// raw is the tag as written, a slice of the source.
 	raw   string
 	attrs int64
 	// breaks reports a <font> that leaves SVG and MathML ([breakouts]), html
@@ -160,17 +158,26 @@ func (o *openFormats) rest(src string, cost, room int64) int64 {
 	// Reading a tag to its end again for each "<" in it is bounded by the
 	// source; past that, a tag counts the most attributes the source can hold.
 	steps := 4 * len(src)
+	// end is where the last name read ends. The name of a "<" inside that one
+	// ends there too, so the search for an end goes on from end, not from the
+	// "<": the time stays linear in a long name full of "<".
+	end := 0
 	for i := strings.IndexByte(src, '<'); i >= 0 && cost <= room; {
 		name := strings.TrimPrefix(src[i+1:], "/")
 		if name != "" && (name[0] == '!' || name[0] == '?') || name != src[i+1:] {
 			cost += parsedTagCost
 		}
 		if name != "" && ('a' <= name[0]|0x20 && name[0]|0x20 <= 'z') {
-			n, attrs := scanTag(name, steps)
+			at := len(src) - len(name)
+			end = max(end, at)
+			for end < len(src) && !isTagEnd(src[end]) {
+				end++
+			}
+			n, attrs := scanTag(name, end-at, steps)
 			steps -= n
 			cost += parsedTagCost + attrs*parsedAttrCost + o.cost
 			switch a := atomOf([]byte(name[:min(n, 16)])); {
-			case !formattingElements[a]:
+			case !isFormatting(a):
 			case src[i+1] == '/':
 				o.end(a)
 			default:
@@ -188,13 +195,11 @@ func (o *openFormats) rest(src string, cost, room int64) int64 {
 	return cost
 }
 
-// scanTag returns the length of the tag s starts with, from its name to its
-// ">", and at least as many attributes as it has (13.2.5.32 to 13.2.5.40). Past
-// steps bytes it stops and counts those the rest of s can hold.
-func scanTag(s string, steps int) (n int, attrs int64) {
-	for n < len(s) && !isTagEnd(s[n]) {
-		n++
-	}
+// scanTag returns the length of the tag s starts with, from its name of n
+// bytes to its ">", and at least as many attributes as it has (13.2.5.32 to
+// 13.2.5.40). Past steps bytes it stops and counts those the rest of s can
+// hold.
+func scanTag(s string, n, steps int) (length int, attrs int64) {
 	value := false
 	for ; n < len(s) && s[n] != '>'; n++ {
 		if n >= steps {
@@ -222,17 +227,24 @@ func scanTag(s string, steps int) (n int, attrs int64) {
 	return n, attrs
 }
 
-// formattingElements are the elements the parser makes again (HTML Standard,
+// isFormatting reports an element the parser makes again (HTML Standard,
 // 13.2.4.2, formatting).
-var formattingElements = map[atom.Atom]bool{
-	atom.A: true, atom.B: true, atom.Big: true, atom.Code: true, atom.Em: true, atom.Font: true, atom.I: true, atom.Nobr: true,
-	atom.S: true, atom.Small: true, atom.Strike: true, atom.Strong: true, atom.Tt: true, atom.U: true,
+func isFormatting(a atom.Atom) bool {
+	switch a { //nolint:exhaustive // the parser makes no other again
+	case atom.A, atom.B, atom.Big, atom.Code, atom.Em, atom.Font, atom.I, atom.Nobr, atom.S, atom.Small, atom.Strike, atom.Strong, atom.Tt, atom.U:
+		return true
+	}
+	return false
 }
 
-// inlineTags are elements common in text that are no block (13.2.4.2, special)
-// or hold nothing.
-var inlineTags = map[atom.Atom]bool{
-	atom.Br: true, atom.Hr: true, atom.Img: true, atom.Input: true, atom.Label: true, atom.Span: true, atom.Sub: true, atom.Sup: true, atom.Wbr: true,
+// isInline reports an element common in text that is no block (13.2.4.2,
+// special) or holds nothing.
+func isInline(a atom.Atom) bool {
+	switch a { //nolint:exhaustive // every other element is a block or rare in text
+	case atom.Br, atom.Hr, atom.Img, atom.Input, atom.Label, atom.Span, atom.Sub, atom.Sup, atom.Wbr:
+		return true
+	}
+	return false
 }
 
 // openFormats are the formatting elements the parser may keep active.
@@ -408,7 +420,7 @@ func (o *openFormats) block(name atom.Atom, end bool) {
 
 // structure follows the tables and their cells.
 func (o *openFormats) structure(name atom.Atom, end bool) {
-	if !inlineTags[name] {
+	if !isInline(name) {
 		o.block(name, end)
 	}
 	top := o.table()

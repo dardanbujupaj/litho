@@ -72,7 +72,7 @@ func blankPrivateCopies(
 	}
 	// The merged view the machine resolved names against can hold a name the
 	// stated dictionary does not, and the copy must not shadow it.
-	if xobjects, err := document.ResolveDict(ctx, doc, page.Resources["XObject"]); err == nil {
+	if xobjects, err := document.ResolveDict(ctx, doc, page.MergedResources(ctx, doc)["XObject"]); err == nil {
 		for name := range xobjects {
 			taken[name] = true
 		}

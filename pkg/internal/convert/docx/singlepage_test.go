@@ -360,3 +360,21 @@ func TestSinglePage_OptionsCarryOver(t *testing.T) {
 		t.Errorf("tracked changes not marked: %q", text)
 	}
 }
+
+// TestSinglePage_TallHeader draws the header and the footer of a single page
+// taller than the 14,400 points of ISO 32000-1, Annex C.2.
+func TestSinglePage_TallHeader(t *testing.T) {
+	t.Parallel()
+	body := strings.Repeat(`<w:p><w:r><w:t>line</w:t></w:r></w:p>`, 1500) +
+		`<w:sectPr><w:headerReference w:type="default" r:id="rIdheader1"/><w:footerReference w:type="default" r:id="rIdfooter1"/></w:sectPr>`
+	doc := convertBytes(t, docx(t, body, map[string]string{
+		"word/header1.xml": `<w:hdr ` + nsDecl + `><w:p><w:r><w:t>Head</w:t></w:r></w:p></w:hdr>`,
+		"word/footer1.xml": `<w:ftr ` + nsDecl + `><w:p><w:r><w:t>Foot</w:t></w:r></w:p></w:ftr>`,
+	}), office.Options{SinglePage: true})
+	if len(doc.Pages) != 1 || doc.Pages[0].Height <= office.MaxPageSide {
+		t.Fatalf("%d pages, the first %v points tall, want one past %d", len(doc.Pages), doc.Pages[0].Height, office.MaxPageSide)
+	}
+	if got := docText(doc); !strings.Contains(got, "Head") || !strings.Contains(got, "Foot") {
+		t.Error("the page lacks its header or its footer")
+	}
+}

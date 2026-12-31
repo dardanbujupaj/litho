@@ -22,6 +22,13 @@ var (
 	// rows of the image in order, which a [RowDecoder] needs.
 	ErrRowOrder = errors.New("JPEG data does not code its rows in order")
 
+	// ErrPartial comes with the samples of an image that lacks part of its
+	// coded data: damaged data, data that ends early, restart intervals
+	// missing, or a component no scan codes. The blocks that data would have
+	// given keep what the other scans gave them, and are mid-grey when none
+	// did.
+	ErrPartial = errors.New("JPEG image decoded without part of its data")
+
 	// ErrInvalidInput indicates samples or options [Encode] cannot write:
 	// a component count other than 1, 3 or 4, dimensions outside the frame
 	// header's range, samples whose length does not match the image, an

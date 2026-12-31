@@ -18,11 +18,11 @@ import (
 // mustRender renders src as Convert does, failing the test on error.
 func mustRender(t testing.TB, src []byte) ([]byte, string) {
 	t.Helper()
-	body, title, err := render(context.Background(), src)
+	out, err := render(context.Background(), src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return body, title
+	return out.body, out.title
 }
 
 // sourceOnly returns the inserts of a template that calls toHTML on the
@@ -82,19 +82,19 @@ func TestRender_ChargesTheTreeThenTheBody(t *testing.T) {
 	src := []byte(strings.Repeat("- a\n", 1000))
 	ctx, mem, end := limits.WithBudget(context.Background(), limits.WithDefaults(models.Limits{MaxConvertMemoryBytes: 1 << 30}))
 	defer end()
-	body, _, err := render(ctx, src)
+	out, err := render(ctx, src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mem.Held() != int64(len(body)) {
-		t.Errorf("render holds %d bytes charged, want the body's %d", mem.Held(), len(body))
+	if mem.Held() != int64(len(out.body)) {
+		t.Errorf("render holds %d bytes charged, want the body's %d", mem.Held(), len(out.body))
 	}
 	if mem.Peak() < 2000*astNodeCost {
 		t.Errorf("render peaked at %d bytes, under the tree of 3,000 nodes", mem.Peak())
 	}
 	ctx, _, end2 := limits.WithBudget(context.Background(), limits.WithDefaults(models.Limits{MaxConvertMemoryBytes: 1000 * astNodeCost}))
 	defer end2()
-	if _, _, err := render(ctx, src); !errors.Is(err, limits.ErrMemoryBudget) {
+	if _, err := render(ctx, src); !errors.Is(err, limits.ErrMemoryBudget) {
 		t.Errorf("render under a budget smaller than its tree = %v, want ErrMemoryBudget", err)
 	}
 }
@@ -125,7 +125,7 @@ func TestParseCost_CoversTheParsersCopies(t *testing.T) {
 	}
 	ctx, mem, end := limits.WithBudget(context.Background(), limits.WithDefaults(models.Limits{MaxConvertMemoryBytes: 1 << 20}))
 	defer end()
-	if _, _, err := render(ctx, src); !errors.Is(err, limits.ErrMemoryBudget) || mem.Peak() > 1<<20 {
+	if _, err := render(ctx, src); !errors.Is(err, limits.ErrMemoryBudget) || mem.Peak() > 1<<20 {
 		t.Errorf("render = %v, peak %d", err, mem.Peak())
 	}
 }

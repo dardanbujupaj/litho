@@ -39,11 +39,6 @@ const (
 // swapped against the scheme's document order: 0 is lt1, 1 dk1.
 var themeColorNames = [...]string{"lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"}
 
-// rgb returns the opaque colour of a 0xRRGGBB value.
-func rgb(v uint32) css.Color {
-	return css.Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}
-}
-
 // color resolves a CT_Color element (ECMA-376 Part 1, 18.8.19): its theme
 // index, else its ARGB rgb, else its palette index, with its tint. The
 // order theme, rgb, indexed is Excel's and LibreOffice's when an element

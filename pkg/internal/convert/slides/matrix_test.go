@@ -17,11 +17,11 @@ func TestMatrix_RoundsEachProduct(t *testing.T) {
 	// u*u is 1 + 2^-26 + 2^-54, whose last term a rounded product drops.
 	u := 1 + math.Ldexp(1, -27)
 	want := math.Ldexp(1, -26)
-	m := then(typeset.Matrix{A: u, B: -1, D: 1}, typeset.Matrix{A: u, C: 1, D: 1, E: 0})
+	m := typeset.Matrix{A: u, B: -1, D: 1}.Then(typeset.Matrix{A: u, C: 1, D: 1, E: 0})
 	if m.A != want {
 		t.Errorf("then: A %v, want %v (the product rounded before the sum)", m.A, want)
 	}
-	if x, _ := apply(typeset.Matrix{A: u, C: -1, D: 1}, u, 1); x != want {
+	if x, _ := (typeset.Matrix{A: u, C: -1, D: 1}).ApplyXY(u, 1); x != want {
 		t.Errorf("apply: x %v, want %v", x, want)
 	}
 	inv, ok := invert(typeset.Matrix{A: u, B: 1, C: 1, D: u})

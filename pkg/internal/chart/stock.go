@@ -6,9 +6,10 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxUpDownGap caps the gap width of up-down bars, in percent of a bar's
-// width: ECMA-376's ST_GapAmount allows at most 500 (21.2.3.13).
-const maxUpDownGap = 500
+// maxGapWidth caps the gap between two categories' bars and the gap depth
+// of a 3-D plot, in percent of a bar's width: ECMA-376's ST_GapAmount
+// allows at most 500 (21.2.3.13).
+const maxGapWidth = 500
 
 // highLow draws the high-low lines of the line group g against x and y:
 // at each category where two or more series have a value, one line from
@@ -121,11 +122,8 @@ func (rd *renderer) upDown(g *Group, x, y *dim) {
 	}
 	sv := rd.stack(g)
 	first, last := sv.raw[0], sv.raw[len(sv.raw)-1]
-	gap := math.Max(0, math.Min(ud.GapWidth, maxUpDownGap)) / 100
-	catW := x.length() / float64(max(x.n, 1))
-	if !x.between && x.n > 1 {
-		catW = x.length() / float64(x.n-1)
-	}
+	gap := math.Max(0, math.Min(ud.GapWidth, maxGapWidth)) / 100
+	catW := x.slotWidth()
 	barW := catW / (1 + gap)
 	for j := 0; j < sv.n && j < x.n; j++ {
 		open, cls := first[j], last[j]

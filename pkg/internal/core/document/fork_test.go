@@ -29,6 +29,7 @@ var forkFields = map[string]string{
 	"objectCache":             "fresh",
 	"fontCache":               "fresh",
 	"cmapCache":               "fresh",
+	"cmapCacheBytes":          "fresh",
 	"objStmCache":             "fresh",
 	"objStmCacheBytes":        "fresh",
 	"resident":                "fresh",
@@ -40,6 +41,8 @@ var forkFields = map[string]string{
 	"colorCacheBytes":         "fresh",
 	"formCache":               "fresh",
 	"formCacheBytes":          "fresh",
+	"formUses":                "fresh",
+	"merged":                  "fresh",
 	"textVisCache":            "fresh",
 	"textVisBytes":            "fresh",
 	"mu":                      "fresh",
@@ -82,6 +85,10 @@ var forkFields = map[string]string{
 	"promotedDone":            "copied",
 	"undefinedRefs":           "shared",
 	"docParts":                "fresh",
+	"beads":                   "fresh",
+	"trees":                   "fresh",
+	"destinations":            "fresh",
+	"visibility":              "fresh",
 }
 
 // TestForkDecidesEveryField pins that [forkFields] names every field of

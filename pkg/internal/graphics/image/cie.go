@@ -9,34 +9,17 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/graphics/cie"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
-// The D65 white of sRGB and the matrix that takes XYZ relative to it to linear
-// sRGB, IEC 61966-2-1.
-var (
-	d65White     = [3]float64{0.95047, 1.0, 1.08883}
-	xyzToLinearS = [9]float64{
-		3.2404542, -1.5371385, -0.4985314,
-		-0.9692660, 1.8760108, 0.0415560,
-		0.0556434, -0.2040259, 1.0572252,
-	}
-)
-
-// bradford and bradfordInverse take XYZ to the cone response domain of the
-// Bradford chromatic adaptation transform and back.
-var (
-	bradford = [9]float64{
-		0.8951, 0.2664, -0.1614,
-		-0.7502, 1.7135, 0.0367,
-		0.0389, -0.0685, 1.0296,
-	}
-	bradfordInverse = [9]float64{
-		0.9869929, -0.1470543, 0.1599627,
-		0.4323053, 0.5183603, 0.0492912,
-		-0.0085287, 0.0400428, 0.9684867,
-	}
-)
+// xyzToLinearS takes XYZ relative to the D65 white of sRGB to linear sRGB, IEC
+// 61966-2-1.
+var xyzToLinearS = [9]float64{
+	3.2404542, -1.5371385, -0.4985314,
+	-0.9692660, 1.8760108, 0.0415560,
+	0.0556434, -0.2040259, 1.0572252,
+}
 
 // linearSteps is the resolution of the table that encodes a linear sRGB value
 // with the sRGB transfer function. Its steepest step, near black, moves the
@@ -48,7 +31,7 @@ const linearSteps = 4096
 var encodedSRGB = sync.OnceValue(func() *[linearSteps + 1]uint8 {
 	var table [linearSteps + 1]uint8
 	for i := range table {
-		table[i] = encodeSRGB(float64(i) / linearSteps)
+		table[i] = cie.EncodeSRGB(float64(i) / linearSteps)
 	}
 	return &table
 })
@@ -150,7 +133,7 @@ func resolveCalSpace(ctx context.Context, doc *document.Document, obj ast.PdfObj
 		if v, ok := numbers(ctx, doc, dict["Matrix"], 9); ok {
 			m = [9]float64{v[0], v[3], v[6], v[1], v[4], v[7], v[2], v[5], v[8]}
 		}
-		cs.rgb = mul3(xyzToLinearS, mul3(adaptToD65([3]float64(white)), m))
+		cs.rgb = cie.Mul(xyzToLinearS, cie.Mul(adaptToD65([3]float64(white)), m))
 	}
 	cs.encoded = encodedSRGB()
 	return cs, true
@@ -162,25 +145,10 @@ func resolveCalSpace(ctx context.Context, doc *document.Document, obj ast.PdfObj
 // PDF.js scales by the ratio of the whites' tristimulus values instead, which
 // tints the greys of a D50 space red; litho does not follow it there.
 func adaptToD65(white [3]float64) [9]float64 {
-	src := apply3(bradford, white)
-	dst := apply3(bradford, d65White)
+	src := cie.Apply(cie.Bradford, white)
+	dst := cie.Apply(cie.Bradford, cie.D65)
 	scale := [9]float64{dst[0] / src[0], 0, 0, 0, dst[1] / src[1], 0, 0, 0, dst[2] / src[2]}
-	return mul3(bradfordInverse, mul3(scale, bradford))
-}
-
-// encodeSRGB applies the sRGB transfer function of IEC 61966-2-1 to a linear
-// value, clipped to [0, 1], and scales it to a byte. A NaN reads as 0.
-func encodeSRGB(v float64) uint8 {
-	if !numeric.Positive(v) {
-		return 0
-	}
-	v = min(v, 1)
-	if v <= 0.0031308 {
-		v *= 12.92
-	} else {
-		v = float64(1.055*detmath.Pow(v, 1/2.4)) - 0.055
-	}
-	return uint8(min(max(math.Round(v*255), 0), 255))
+	return cie.Mul(cie.BradfordInverse, cie.Mul(scale, cie.Bradford))
 }
 
 // encode returns the sRGB byte of a linear value, clipped to [0, 1]. A NaN,
@@ -251,24 +219,4 @@ func numbers(ctx context.Context, doc *document.Document, obj ast.PdfObject, n i
 		out[i] = f
 	}
 	return out, true
-}
-
-// mul3 multiplies two row-major 3x3 matrices.
-func mul3(a, b [9]float64) [9]float64 {
-	var out [9]float64
-	for r := range 3 {
-		for c := range 3 {
-			out[r*3+c] = float64(a[r*3]*b[c]) + float64(a[r*3+1]*b[3+c]) + float64(a[r*3+2]*b[6+c])
-		}
-	}
-	return out
-}
-
-// apply3 multiplies a row-major 3x3 matrix by a vector.
-func apply3(m [9]float64, v [3]float64) [3]float64 {
-	return [3]float64{
-		float64(m[0]*v[0]) + float64(m[1]*v[1]) + float64(m[2]*v[2]),
-		float64(m[3]*v[0]) + float64(m[4]*v[1]) + float64(m[5]*v[2]),
-		float64(m[6]*v[0]) + float64(m[7]*v[1]) + float64(m[8]*v[2]),
-	}
 }

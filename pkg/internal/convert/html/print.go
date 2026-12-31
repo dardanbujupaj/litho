@@ -129,7 +129,7 @@ func (s printSetup) fitFactor(boxes ...layout.PageBox) (printSetup, []typeset.Wa
 // layout.
 func (p *prepared) refit(res *layout.Result) (printSetup, bool) {
 	s := p.setup
-	lw, _ := areaOf(s.layoutBox(p.first))
+	lw, _ := s.layoutBox(p.first).Area()
 	wider := res.ContentWidth-lw > shrinkSlack
 	if !numeric.Positive(lw) || !wider {
 		return s, false
@@ -139,6 +139,15 @@ func (p *prepared) refit(res *layout.Result) (printSetup, bool) {
 	}
 	s.factor *= min(res.ContentWidth/lw, maxShrink)
 	return s, true
+}
+
+// warnCut records content of the last layout res that lies past the right edge
+// of its page, where the shrink of [maxShrink] ends or none is asked for.
+func (p *prepared) warnCut(res *layout.Result) {
+	b := p.setup.layoutBox(p.first)
+	if res.ContentWidth > b.Width-b.Margin[css.Left]+b.Bleed+shrinkSlack {
+		p.warnings = append(p.warnings, typeset.Warning{Code: warn.PageSetupUnsupported, Effect: warn.Omitted, Message: "content wider than the page is cut at its right edge"})
+	}
 }
 
 // placement is where a laid out page lands on its sheet: scaled by s,
@@ -223,7 +232,7 @@ func (pl placement) page(lp *typeset.Page) *typeset.Page {
 	src := typeset.Rect{Width: lp.Width, Height: lp.Height}
 	out.Content = []typeset.Fragment{&typeset.Group{
 		Transform: typeset.Matrix{A: pl.s, D: pl.s, E: pl.ox, F: pl.oy},
-		Clip:      &typeset.Path{Ops: rectPath(src), Fill: &typeset.Fill{}},
+		Clip:      &typeset.Path{Ops: typeset.RectOps(src), Fill: &typeset.Fill{}},
 		Opacity:   1,
 		Content:   lp.Content,
 	}}
@@ -243,17 +252,6 @@ func (pl placement) rect(r typeset.Rect) typeset.Rect {
 // point returns the position x, y placed.
 func (pl placement) point(x, y float64) (float64, float64) {
 	return float64(x*pl.s) + pl.ox, float64(y*pl.s) + pl.oy
-}
-
-// rectPath returns the path of the rectangle r.
-func rectPath(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: r.X, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y + r.Height}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X, Y: r.Y + r.Height}}},
-		{Kind: typeset.ClosePath},
-	}
 }
 
 // clipBelow leaves of the document's content on pg only what lies below top,
@@ -277,7 +275,7 @@ func clipBelow(pg *typeset.Page, top float64, margin marginArt) {
 		} else {
 			out = append(out, &typeset.Group{
 				Transform: typeset.Identity,
-				Clip:      &typeset.Path{Ops: rectPath(room), Fill: &typeset.Fill{}},
+				Clip:      &typeset.Path{Ops: typeset.RectOps(room), Fill: &typeset.Fill{}},
 				Opacity:   1,
 				Content:   pg.Content[i:j:j],
 			})
@@ -358,7 +356,7 @@ func turnMatrix(t css.PageTurn, w, h float64) typeset.Matrix {
 // by t.
 func turnPoint(t css.PageTurn, w, h, x, y float64) (float64, float64) {
 	m := turnMatrix(t, w, h)
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
+	return m.ApplyXY(x, y)
 }
 
 // turnRect returns the rectangle r of a w by h page on its sheet turned by

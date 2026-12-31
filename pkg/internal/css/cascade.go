@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 
@@ -139,8 +140,13 @@ type selRef struct {
 // way browsers bucket them, so an element is only tested against
 // selectors that can match it.
 type selIndex struct {
-	byID, byClass, byTag map[string][]selRef
-	universal            []selRef
+	byID, byClass, byAttr, byTag map[string][]selRef
+	universal                    []selRef
+	// broad reports a universal selector that can match another element
+	// than the root of the document.
+	broad bool
+	// pseudo reports an index of the selectors of a pseudo-element.
+	pseudo bool
 }
 
 // PseudoElement names a pseudo-element whose style [Computed.Pseudo]
@@ -201,6 +207,9 @@ var pseudoNames = map[string]PseudoElement{
 // conditions match media. A nil Sheet is skipped.
 func NewResolver(media Media, sheets []Sheet) *Resolver {
 	r := &Resolver{media: media}
+	for pe := range r.pseudos {
+		r.pseudos[pe].pseudo = true
+	}
 	cache := map[*mediaCond]bool{}
 	var w warnings
 	order := 0
@@ -221,6 +230,13 @@ func NewResolver(media Media, sheets []Sheet) *Resolver {
 	var palettes []layeredPalette
 	var facePos []int
 	lay := orderLayers(sheets)
+	rules := 0
+	for _, sh := range sheets {
+		if sh.Sheet != nil {
+			rules += len(sh.Sheet.rules)
+		}
+	}
+	r.rules = make([]resolvedRule, 0, rules)
 	for si, sh := range sheets {
 		if sh.Sheet == nil {
 			continue
@@ -393,14 +409,17 @@ func (x *selIndex) add(ref selRef) {
 		put(&x.byClass, lower(last.classes[0]))
 	case last.tag != "":
 		put(&x.byTag, last.tag)
+	case len(last.attrs) > 0:
+		put(&x.byAttr, last.attrs[0].name)
 	default:
 		x.universal = append(x.universal, ref)
+		x.broad = x.broad || !slices.ContainsFunc(last.pseudos, func(p pseudoSel) bool { return p.kind == psRoot })
 	}
 }
 
 // empty reports an index without selectors.
 func (x *selIndex) empty() bool {
-	return len(x.byID) == 0 && len(x.byClass) == 0 && len(x.byTag) == 0 && len(x.universal) == 0
+	return len(x.byID) == 0 && len(x.byClass) == 0 && len(x.byAttr) == 0 && len(x.byTag) == 0 && len(x.universal) == 0
 }
 
 // CounterStyles returns the counter styles of the sheets: the predefined
@@ -777,9 +796,10 @@ type computeState struct {
 	warns  warnings
 	out    map[*html.Node]*Style
 	pseudo map[pseudoKey]*Style
-	vars   map[*html.Node]map[string][]token
-	stamp  []int
-	spec   []uint32
+	// vars holds the custom properties of the elements that have some.
+	vars  map[*html.Node]map[string][]token
+	stamp []int
+	spec  []uint32
 	// prox is the scope proximity of each rule matched last, by rule
 	// index ([noProximity] outside @scope).
 	prox []int32
@@ -814,6 +834,10 @@ type computeState struct {
 	// scopes keeps the roots of the @scope rules others nest in, by element
 	// ([computeState.outerRoots]).
 	scopes map[scopeKey][]scopeHit
+	// roots are the scoping roots of scopeOf, the @scope rule and the element
+	// matched last: the rules of one block are tested one after the other.
+	roots   []scopeHit
+	scopeOf scopeKey
 	// styles shares the computed styles of the tree: the elements of one
 	// class, and the many that inherit alike, hold one style.
 	styles *Styles
@@ -842,6 +866,10 @@ type computeState struct {
 	expandedBytes int64
 	expandedVars  map[string][]token
 	ofNode        bool
+	// perNode reports a value of the element being cascaded that set ofNode.
+	perNode bool
+	// customs is the buffer of [computeState.customVars].
+	customs []*Declaration
 	// letterCands and lineCands hold the declarations of each
 	// ::first-letter and ::first-line, for [Computed.FirstLetter] and
 	// [Computed.FirstLine], nil for none.
@@ -868,6 +896,9 @@ type computeState struct {
 	// element or pseudo-element cqMemoAt counts.
 	cqMemo   map[*containerCond]bool
 	cqMemoAt int
+	// svg keeps the text of the properties package svg reads in the style
+	// attributes ([ParseOptions.SVG]).
+	svg bool
 }
 
 // unitLang returns the language the font units of the element n are
@@ -1006,7 +1037,7 @@ func (r *Resolver) Compute(ctx context.Context, root *html.Node, opts ComputeOpt
 		n := f.n
 		parent := f.parent
 		if f.exit {
-			cs.anc.pop(n)
+			cs.anc.pop()
 			continue
 		}
 		if n.Type == html.ElementNode {
@@ -1024,15 +1055,14 @@ func (r *Resolver) Compute(ctx context.Context, root *html.Node, opts ComputeOpt
 			cs.anc.push(n)
 			stack = append(stack, frame{n: n, exit: true})
 		}
-		var kids []*html.Node
+		// The first child is taken off the stack first.
+		start := len(stack)
 		for c := range opts.Shadows.Children(n) {
 			if c.Type == html.ElementNode || c.Type == html.DocumentNode {
-				kids = append(kids, c)
+				stack = append(stack, frame{n: c, parent: parent})
 			}
 		}
-		for _, kid := range slices.Backward(kids) {
-			stack = append(stack, frame{n: kid, parent: parent})
-		}
+		slices.Reverse(stack[start:])
 	}
 	// The styles a restyle computes inherit from styles the caller
 	// gives, which no shared table holds: none is reused.
@@ -1055,7 +1085,7 @@ func (cs *computeState) element(n, parent *html.Node) {
 		parentStyle = cs.out[parent]
 		parentVars = cs.vars[parent]
 	}
-	cands := cs.elementCands(n)
+	cands := cs.elementCands(n, &cs.r.elems)
 	cs.node = n
 	cs.lang, cs.parentLang = cs.unitLang(n), cs.unitLang(parent)
 	if parent == nil {
@@ -1072,7 +1102,9 @@ func (cs *computeState) element(n, parent *html.Node) {
 		}
 	}
 	cs.out[n] = st
-	cs.vars[n] = vars
+	if vars != nil {
+		cs.vars[n] = vars
+	}
 	cs.varBytes = 0
 	if st.SizeContainer() {
 		cs.sizeContainers++
@@ -1147,10 +1179,10 @@ func (cs *computeState) element(n, parent *html.Node) {
 }
 
 // elementCands returns the declarations competing for the element n: its
-// matching rules, its presentational hints and its style attribute, in a
+// matching rules of the index x, its presentational hints and its style attribute, in a
 // buffer the next match reuses.
-func (cs *computeState) elementCands(n *html.Node) []cand {
-	cands := cs.match(n, &cs.r.elems)
+func (cs *computeState) elementCands(n *html.Node, x *selIndex) []cand {
+	cands := cs.match(n, x)
 	if cs.opts.Hints != nil {
 		hints := cs.opts.Hints(n)
 		for i := range hints {
@@ -1162,7 +1194,7 @@ func (cs *computeState) elementCands(n *html.Node) []cand {
 	// The style attribute of an HTML, SVG and MathML element (MathML Core,
 	// 2.1.4: the same syntax and semantics as on an HTML element).
 	if v, ok := attr(n, "style"); ok && (n.Namespace == "" || n.Namespace == "svg" || n.Namespace == "math") {
-		decls := ParseDeclarations(v, ParseOptions{BaseURL: cs.opts.BaseURL, Quirks: cs.opts.Mode == Quirks, Mem: cs.mem})
+		decls := ParseDeclarations(v, ParseOptions{BaseURL: cs.opts.BaseURL, Quirks: cs.opts.Mode == Quirks, Mem: cs.mem, SVG: cs.svg})
 		var own *html.Node
 		if cs.opts.Shadows != nil {
 			own = treeScope(n)
@@ -1189,7 +1221,7 @@ func (cs *computeState) restyle(n *html.Node, x *selIndex, parent *Style, parent
 	cs.elem++
 	var cands []cand
 	if elem {
-		cands = cs.elementCands(n)
+		cands = cs.elementCands(n, &cs.r.elems)
 	} else {
 		cands = cs.match(n, x)
 	}
@@ -1226,15 +1258,9 @@ func (cs *computeState) boxParentOf(p *html.Node) Display {
 	return Block
 }
 
-// cascade sorts the declarations competing for one element or
-// pseudo-element and computes its style from them, and its custom
-// properties. only, when not nil, names the longhands the declarations
-// may set: the others take their inherited or initial values.
-func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map[string][]token, isRoot bool, only *[numProps]bool) (*Style, map[string][]token) {
-	cs.mem.Release(cs.varBytes)
-	cs.varBytes = 0
-	inherited := parentVars
-	parentVars = cs.registeredBase(parentVars)
+// sortCands orders cands by ascending precedence (CSS Cascade 5, 6.1): the
+// last declaration of a property wins.
+func sortCands(cands []cand) {
 	slices.SortStableFunc(cands, func(a, b cand) int {
 		if c := cmp.Compare(a.rank, b.rank); c != 0 {
 			return c
@@ -1261,18 +1287,38 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 		}
 		return cmp.Compare(a.idx, b.idx)
 	})
-	cs.containerUnits = cs.sizeContainers > 0 && slices.ContainsFunc(cands, func(c cand) bool { return c.d.containerUnits || len(c.d.pending) > 0 })
+}
+
+// cascade sorts the declarations competing for one element or
+// pseudo-element and computes its style from them, and its custom
+// properties. only, when not nil, names the longhands the declarations
+// may set: the others take their inherited or initial values.
+func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map[string][]token, isRoot bool, only *[numProps]bool) (*Style, map[string][]token) {
+	cs.mem.Release(cs.varBytes)
+	cs.varBytes = 0
+	sortCands(cands)
+	own := cs.customVars(cands, parentVars)
+	vars := own.vars
+	cs.containerUnits = cs.sizeContainers > 0 && slices.ContainsFunc(cands, func(c cand) bool { return c.d.containerUnits || c.reads() })
+	// read is the custom properties the style depends on. A @position-try rule
+	// may read them for declarations that do not.
+	var read map[string][]token
 	reuse := cs.reusable(cands, only)
+	if !reuse || len(cs.r.positionTries) > 0 {
+		read = vars
+		reuse = own.shared && cs.repeats(cands, only)
+	}
+	cs.perNode = false
 	var key reuseKey
 	if reuse {
-		key = cs.reuseKeyOf(cands, parentStyle, isRoot)
+		key = cs.reuseKeyOf(cands, parentStyle, isRoot, read)
 		if st := cs.reused(key, cands); st != nil {
 			for _, c := range cands {
 				for _, w := range c.d.warns {
 					cs.warns.add(w)
 				}
 			}
-			return st, parentVars
+			return st, vars
 		}
 	}
 	var winners [numProps]any
@@ -1292,8 +1338,6 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 	// imp records the longhands an !important declaration sets, which an
 	// animation does not override (CSS Cascade 4, 6.2).
 	var imp [numProps]bool
-	var customNames []string
-	custom := map[string][]token{}
 	// The flow-relative properties take their sides from the direction
 	// and the writing mode (CSS Logical Properties 1, 4).
 	flow := cascadedFlow(cands, parentStyle)
@@ -1312,11 +1356,17 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 	// declaration needs them.
 	var belowUser, belowAuthor *[numProps]any
 	reverts := slices.ContainsFunc(cands, func(c cand) bool { return c.d.revert })
-	// below holds the state of the cascade at the start of each rank and
-	// layer, which a revert-layer rolls back to; kept only when a
-	// declaration needs it.
-	var below []layerState
-	revertsLayer := slices.ContainsFunc(cands, func(c cand) bool { return c.d.revertLayer })
+	// writes holds the values each longhand took, for a revert-layer to roll
+	// back to; kept only when a declaration needs them.
+	var writes [][]layerWrite
+	if slices.ContainsFunc(cands, func(c cand) bool { return c.d.revertLayer }) {
+		writes = make([][]layerWrite, numProps)
+	}
+	wrote := func(i int, id propID) {
+		if writes != nil {
+			writes[id] = append(writes[id], layerWrite{at: i, value: winners[id], imp: imp[id]})
+		}
+	}
 	// styled holds, for each longhand of [authorStyledProps], whether its
 	// winning declaration is an author's or a user's.
 	var styled [numProps]bool
@@ -1329,9 +1379,6 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 		for _, w := range c.d.warns {
 			cs.warns.add(w)
 		}
-		if revertsLayer && (i == 0 || c.rank != cands[i-1].rank || c.layer != cands[i-1].layer) {
-			below = append(below, layerState{rank: c.rank, layer: c.layer, winners: winners, imp: imp})
-		}
 		if reverts && belowAuthor == nil && c.rank >= rank(User, false) {
 			snap := winners
 			if belowUser == nil {
@@ -1343,10 +1390,12 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 		}
 		switch {
 		case c.d.revertLayer:
-			s := stateBelow(below, c)
+			at := cs.belowLayer(cands, &c)
 			for _, e := range c.d.entries {
 				id := side(c.d, e.id)
-				winners[id], imp[id] = s.winners[id], s.imp[id]
+				w := before(writes[id], at)
+				winners[id], imp[id] = w.value, w.imp
+				wrote(i, id)
 			}
 			continue
 		case c.d.revert:
@@ -1367,26 +1416,26 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 				} else {
 					winners[id] = e.v
 				}
+				wrote(i, id)
 			}
 			continue
 		case c.d.isCustom:
-			if _, seen := custom[c.d.Property]; !seen {
-				customNames = append(customNames, c.d.Property)
-			}
-			custom[c.d.Property] = c.d.custom
+			// customVars computed them.
 		case len(c.d.pending) > 0:
 			for _, id := range longhandsOf(c.d.Property) {
 				scopes(c, id)
-				winners[side(c.d, id)] = pendingRef{c.d}
-				imp[side(c.d, id)] = c.d.Important
-				written(c, side(c.d, id))
+				to := side(c.d, id)
+				winners[to], imp[to] = pendingRef{c.d}, c.d.Important
+				written(c, to)
+				wrote(i, to)
 			}
 		default:
 			for _, e := range c.d.entries {
 				scopes(c, e.id)
-				winners[side(c.d, e.id)] = e.v
-				imp[side(c.d, e.id)] = c.d.Important
-				written(c, side(c.d, e.id))
+				to := side(c.d, e.id)
+				winners[to], imp[to] = e.v, c.d.Important
+				written(c, to)
+				wrote(i, to)
 			}
 		}
 	}
@@ -1396,10 +1445,6 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 				winners[id] = nil
 			}
 		}
-	}
-	vars := parentVars
-	if len(customNames) > 0 {
-		vars = cs.resolveCustom(customNames, custom, parentVars, inherited)
 	}
 	expanded := map[*Declaration][]entry{}
 	pend := cs.pend[:0]
@@ -1425,15 +1470,13 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 	cs.pend = pend[:0]
 	cs.nameScope = nameScope
 	if only == nil && cs.animates(winners[pAnimationName], parentStyle) {
-		vars = cs.animate(&winners, &imp, pend, cands, parentStyle, parentVars, vars, isRoot)
+		vars = cs.animate(&winners, &imp, pend, cands, parentStyle, own.base, vars, isRoot)
 	}
 	st := cs.computeStyle(&winners, &imp, vars, parentStyle, isRoot, authorStyledBits(&styled))
 	st = cs.scopeCounterNames(st, listScope, contentScope)
-	if len(customNames) > 0 {
-		vars = cs.absolutize(vars, customNames)
-	}
-	if reuse {
-		cs.remember(key, cands, st)
+	vars = cs.absolutize(vars, own.lengths)
+	if reuse && !cs.perNode {
+		cs.remember(key, cands, read, st)
 	}
 	return st, vars
 }
@@ -1468,33 +1511,42 @@ func sortedByLayer[T any](xs []T, pos []int) []T {
 	return xs
 }
 
-// layerState is the cascade's winners and their importance at the start
-// of one rank and cascade layer.
-type layerState struct {
-	rank, layer int
-	winners     [numProps]any
-	imp         [numProps]bool
+// layerWrite is a value a longhand took in the cascade, from the declaration at
+// index at, and whether that declaration is important.
+type layerWrite struct {
+	at    int
+	value any
+	imp   bool
 }
 
-// stateBelow returns the state a revert-layer declaration c rolls back to
-// (CSS Cascade 5, 7.3.5): the cascade as if no rule of c's layer had been
-// given. below holds the states at the start of each rank and layer up to
-// c's, in cascade order. An important declaration of a layer also drops
-// everything between the normal and the important declarations of its
-// layer, so it rolls back to the start of the layer's normal
-// declarations; one of a style attribute rolls back over the style
-// attribute alone.
-func stateBelow(below []layerState, c cand) *layerState {
+// belowLayer returns the index of the first of cands, in cascade order, that a
+// revert-layer declaration c rolls back (CSS Cascade 5, 7.3.5): the cascade is
+// then as if no rule of c's layer had been given. An important declaration of a
+// layer also drops everything between the normal and the important declarations
+// of its layer, so it rolls back to the start of the layer's normal
+// declarations; one of a style attribute rolls back over the style attribute
+// alone.
+func (cs *computeState) belowLayer(cands []cand, c *cand) int {
 	r, l := c.rank, c.layer
 	if c.d.Important && l != attachedRank {
 		r, l = rank(originOf(r), false), -l
 	}
-	for i := range below {
-		if s := &below[i]; s.rank > r || s.rank == r && s.layer >= l {
-			return s
-		}
+	rolled := func(x cand) bool { return x.rank > r || x.rank == r && x.layer >= l }
+	if cs.opts.Shadows != nil {
+		// The trees of a rank each have their layers.
+		return slices.IndexFunc(cands, rolled)
 	}
-	return &below[len(below)-1]
+	return sort.Search(len(cands), func(i int) bool { return rolled(cands[i]) })
+}
+
+// before returns the last of writes, in cascade order, that a declaration
+// before the index at made, the zero value for none.
+func before(writes []layerWrite, at int) layerWrite {
+	i := sort.Search(len(writes), func(i int) bool { return writes[i].at >= at })
+	if i == 0 {
+		return layerWrite{}
+	}
+	return writes[i-1]
 }
 
 // linearClasses is how many distinct classes of an element match tells
@@ -1575,6 +1627,11 @@ func (cs *computeState) match(n *html.Node, r *selIndex) []cand {
 		}
 		cs.classes = seen[:0]
 	}
+	if len(r.byAttr) > 0 {
+		for i := range n.Attr {
+			test(r.byAttr[lower(n.Attr[i].Key)])
+		}
+	}
 	test(r.byTag[lower(n.Data)])
 	test(r.universal)
 	if sh != nil {
@@ -1584,7 +1641,7 @@ func (cs *computeState) match(n *html.Node, r *selIndex) []cand {
 	out := cs.cands[:0]
 	for _, ri := range matched {
 		rr := &cs.r.rules[ri]
-		if rr.rule.cont != nil && !cs.matchesContainers(rr.rule.cont, n, r != &cs.r.elems) {
+		if rr.rule.cont != nil && !cs.matchesContainers(rr.rule.cont, n, r.pseudo) {
 			continue
 		}
 		ctx := cs.ctx

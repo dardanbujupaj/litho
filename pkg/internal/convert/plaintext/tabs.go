@@ -59,7 +59,8 @@ func (l *layouter) measureSpace(ctx context.Context) error {
 }
 
 // tabbed lays s, a piece of one source line that holds a tab, out at the
-// line width and places its lines. A tab advances to the next tab stop, a
+// line width and places its lines, but for the last when [layouter.paragraph]
+// would return it for more. A tab advances to the next tab stop, a
 // multiple of [Options.TabWidth] times the advance of a space counted from
 // the start of the line it lands on, the one after when the next lies
 // closer than half a space, as CSS Text 3, 4.2 places a preserved tab and
@@ -87,19 +88,28 @@ func (l *layouter) measureSpace(ctx context.Context) error {
 //     line, whose next tab goes to 24 points from that line's start; DejaVu
 //     Sans Mono at stops 57.8 points apart, those of a wrapped line counted
 //     from its start too.
-func (l *layouter) tabbed(ctx context.Context, s string) error {
-	for _, part := range splitForced(s) {
-		var err error
+func (l *layouter) tabbed(ctx context.Context, s string, more bool) (rest string, err error) {
+	parts := splitForced(s)
+	for i, part := range parts {
+		lay := l.paragraph
 		if strings.ContainsRune(part, '\t') {
-			err = l.tabbedPart(ctx, part)
-		} else {
-			err = l.paragraph(ctx, part)
+			lay = l.tabbedPart
 		}
-		if err != nil {
-			return err
+		last := more && i == len(parts)-1
+		if last && i > 0 && utf8.RuneCountInString(part) <= maxParagraphRunes/2 {
+			return part, nil // a forced break starts it, and more follows
+		}
+		if rest, err = lay(ctx, part, last); err != nil {
+			return "", err
 		}
 	}
-	return nil
+	return rest, nil
+}
+
+// isForcedBreak reports a character that starts a new line within a source
+// line.
+func isForcedBreak(r rune) bool {
+	return r == '\v' || r == '\u0085' || r == '\u2028' || r == '\u2029'
 }
 
 // splitForced returns s cut at the forced breaks a source line can hold,
@@ -108,8 +118,7 @@ func splitForced(s string) []string {
 	var parts []string
 	start := 0
 	for i, r := range s {
-		switch r {
-		case '\v', '\u0085', '\u2028', '\u2029':
+		if isForcedBreak(r) {
 			parts = append(parts, s[start:i])
 			start = i + utf8.RuneLen(r)
 		}
@@ -132,9 +141,9 @@ func (t *tabLine) tab(i int) bool { return t.runs[t.p.RunOf(i)].Object != nil }
 
 // tabbedPart lays out s, a piece of a source line without forced breaks
 // that holds a tab, as [layouter.tabbed] says.
-func (l *layouter) tabbedPart(ctx context.Context, s string) error {
+func (l *layouter) tabbedPart(ctx context.Context, s string, more bool) (rest string, err error) {
 	if err := l.measureSpace(ctx); err != nil {
-		return err
+		return "", err
 	}
 	obj := &text.Object{Tab: true, BreakAs: ' ', Ascent: l.ascent, Descent: l.descent}
 	var t tabLine
@@ -158,23 +167,26 @@ func (l *layouter) tabbedPart(ctx context.Context, s string) error {
 		}
 	}
 	if err := l.mem.ChargeUnits(int64(chars), tabRuneCost, "text being shaped"); err != nil {
-		return err
+		return "", err
 	}
 	defer l.mem.Release(int64(chars) * tabRuneCost)
 	p, rep, err := l.fonts.Shape(ctx, t.runs, text.ParagraphOptions{})
 	if err != nil {
-		return fmt.Errorf("laying out a line of text: %w", err)
+		return "", fmt.Errorf("laying out a line of text: %w", err)
 	}
 	defer p.Release()
 	t.p = p
 	ends := l.breakTabbed(&t)
 	if l.columnsAgree(&t, ends) {
-		return l.paragraph(ctx, expandTabs(s, l.opts.TabWidth))
+		return l.paragraph(ctx, expandTabs(s, l.opts.TabWidth), more)
+	}
+	if n := len(ends); more && n > 1 && chars-ends[n-2] <= maxParagraphRunes/2 {
+		rest, ends = lastRunes(s, chars-ends[n-2]), ends[:n-1]
 	}
 	first, start := 0, 0
 	for i, end := range ends {
 		if err := ctx.Err(); err != nil {
-			return err
+			return "", err
 		}
 		var out []*typeset.Text
 		for _, sp := range p.Line(start, end, true).Spans {
@@ -184,7 +196,7 @@ func (l *layouter) tabbedPart(ctx context.Context, s string) error {
 			case l.space.glyph != nil && sp.End == sp.Start+1 && t.tab(sp.Start):
 				g, err := l.tabSpaces(sp.X, sp.Width)
 				if err != nil {
-					return err
+					return "", err
 				}
 				out = append(out, g)
 			}
@@ -194,7 +206,7 @@ func (l *layouter) tabbedPart(ctx context.Context, s string) error {
 		// page gives back those merged holds ([typeset.TextHeld]).
 		l.mem.Release(int64(len(out)-len(merged)) * limits.RunCost)
 		if err := l.place(ctx, merged); err != nil {
-			return err
+			return "", err
 		}
 		if i == 0 {
 			first = l.pages
@@ -202,7 +214,7 @@ func (l *layouter) tabbedPart(ctx context.Context, s string) error {
 		start = end
 	}
 	l.report(rep, first)
-	return nil
+	return rest, nil
 }
 
 // mergeRuns joins each glyph run of runs, a line's in visual order, to the

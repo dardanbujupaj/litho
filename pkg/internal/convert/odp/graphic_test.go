@@ -36,13 +36,13 @@ func TestRead_Fill(t *testing.T) {
 		name, props string
 		want        slides.Fill
 	}{
-		{"pool default", ``, slides.Fill{Kind: slides.FillSolid, Color: cssColor(poolFill)}},
+		{"pool default", ``, slides.Fill{Kind: slides.FillSolid, Color: poolFill.CSS()}},
 		{"none", `draw:fill="none"`, slides.Fill{}},
 		{"solid with opacity", `draw:fill="solid" draw:fill-color="#ff0000" draw:opacity="25%"`, slides.Fill{Kind: slides.FillSolid, Color: css.Color{R: 1, A: 0.25}}},
 		// Measured on the pinned LibreOffice: a linear gradient at 90
 		// degrees runs left to right, its border in the start colour.
 		{"linear", `draw:fill="gradient" draw:fill-gradient-name="lin"`, slides.Fill{Kind: slides.FillGradient, Gradient: &slides.Gradient{
-			CenterX: 0.5, CenterY: 0.5, Border: 0.4, Stops: []slides.Stop{{Position: 0, Color: red}, {Position: 1, Color: blue}},
+			CenterX: 0.5, CenterY: 0.5, Stops: []slides.Stop{{Position: 0, Color: red}, {Position: 0.4, Color: red}, {Position: 1, Color: blue}},
 		}}},
 		// An axial gradient puts the start colour in the middle and its
 		// border in the end colour at both edges.
@@ -53,7 +53,7 @@ func TestRead_Fill(t *testing.T) {
 		// A radial gradient has the end colour at the centre, its border
 		// in the start colour outside.
 		{"radial", `draw:fill="gradient" draw:fill-gradient-name="rad"`, slides.Fill{Kind: slides.FillGradient, Gradient: &slides.Gradient{
-			Radial: true, CenterX: 0.25, CenterY: 0.75,
+			Radial: true, Circle: true, Tile: [4]float64{-0.25, 0.25, 0.25, -0.25}, CenterX: 0.5, CenterY: 0.5,
 			Stops: []slides.Stop{{Position: 0, Color: blue}, {Position: 0.5, Color: red}, {Position: 1, Color: red}},
 		}}},
 		{"intensity", `draw:fill="gradient" draw:fill-gradient-name="int"`, slides.Fill{Kind: slides.FillGradient, Gradient: &slides.Gradient{
@@ -80,7 +80,7 @@ func TestRead_Fill(t *testing.T) {
 			}
 			if tt.want.Gradient != nil {
 				g, w := got.Gradient, tt.want.Gradient
-				if g.Angle != w.Angle || g.Radial != w.Radial || !near(g.CenterX, w.CenterX) || !near(g.CenterY, w.CenterY) || !near(g.Border, w.Border) || !slices.EqualFunc(g.Stops, w.Stops, func(a, b slides.Stop) bool {
+				if g.Angle != w.Angle || g.Radial != w.Radial || g.Circle != w.Circle || g.Tile != w.Tile || !near(g.CenterX, w.CenterX) || !near(g.CenterY, w.CenterY) || !slices.EqualFunc(g.Stops, w.Stops, func(a, b slides.Stop) bool {
 					return near(a.Position, b.Position) && a.Color == b.Color
 				}) {
 					t.Errorf("gradient = %+v, want %+v", *g, *w)
@@ -121,7 +121,7 @@ func TestRead_Line(t *testing.T) {
 		want        slides.Line
 	}{
 		{"none", `draw:stroke="none"`, slides.Line{}},
-		{"pool default hairline", ``, slides.Line{Width: hairline, Hairline: true, Color: cssColor(poolStroke)}},
+		{"pool default hairline", ``, slides.Line{Width: hairline, Hairline: true, Color: poolStroke.CSS()}},
 		{
 			"solid", `draw:stroke="solid" svg:stroke-width="0.1cm" svg:stroke-color="#ff0000" svg:stroke-linecap="square" draw:stroke-linejoin="miter"`,
 			slides.Line{Width: cm(0.1), Color: css.Color{R: 1, A: 1}, Cap: slides.CapSquare, Join: slides.JoinMiter},
@@ -269,7 +269,7 @@ func TestTiling_Placement(t *testing.T) {
 
 // TestTiling_Pattern tiles an area with more tiles than are drawn one by one:
 // they are one pattern, of a cell of two rows where every other one is
-// shifted, and tiles too small to show are the picture stretched.
+// shifted, and tiles too small to show are drawn larger.
 func TestTiling_Pattern(t *testing.T) {
 	area := typeset.Rect{Width: 1000, Height: 1000}
 	src := &layout.Picture{Width: 1, Height: 1, Source: &typeset.ImageSource{}}
@@ -292,11 +292,16 @@ func TestTiling_Pattern(t *testing.T) {
 		}
 	}
 	tiny := tiling{offset: 0.5, size: fillImageSize{w: 0.001, h: 0.001}}
-	if whole := (tiling{offset: 0.5, size: fillImageSize{w: 5, h: 4}}); !tiny.stretched(area) || whole.stretched(area) {
-		t.Errorf("stretched: %v and %v, want the tiny tiles alone", tiny.stretched(area), whole.stretched(area))
+	for _, tc := range []struct {
+		size              fillImageSize
+		stretched, larger bool
+	}{{tiny.size, false, true}, {fillImageSize{w: 5, h: 4}, false, false}, {fillImageSize{}, true, false}} {
+		if one, larger := (tiling{offset: 0.5, size: tc.size}).stretched(area); one != tc.stretched || larger != tc.larger {
+			t.Errorf("tiles of %+v: stretched %v, larger %v, want %v and %v", tc.size, one, larger, tc.stretched, tc.larger)
+		}
 	}
 	frags := tiny.picture(src).Vector(t.Context(), area)
-	if im, ok := frags[0].(*typeset.Image); !ok || im.Rect != area {
-		t.Errorf("tiles of a thousandth of a point are drawn as %#v, want the picture over the area", frags)
+	if p, ok := frags[0].(*typeset.Path); !ok || p.Fill.Tiling == nil || p.Fill.Tiling.Width != 1.024 || p.Fill.Tiling.Height != 2.048 {
+		t.Errorf("tiles of a thousandth of a point are drawn as %#v, want two rows of 1.024 point ones repeated", frags)
 	}
 }

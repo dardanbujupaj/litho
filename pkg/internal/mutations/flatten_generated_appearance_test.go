@@ -452,7 +452,7 @@ func offering(programs ...[]byte) TextFontSource {
 	return func(context.Context, TextFontRequest) ([]TextFontCandidate, error) {
 		out := make([]TextFontCandidate, len(programs))
 		for i, p := range programs {
-			out[i] = func(context.Context) ([]byte, error) { return p, nil }
+			out[i].Program = func(context.Context) ([]byte, error) { return p, nil }
 		}
 		return out, nil
 	}
@@ -748,10 +748,7 @@ func TestFlattenDrawsAGlyphTwoCharactersShare(t *testing.T) {
 	if !ok {
 		t.Fatal("the font carries no ToUnicode stream")
 	}
-	raw, err := cmap.Bytes(ctx)
-	if err != nil {
-		t.Fatalf("reading the ToUnicode CMap: %v", err)
-	}
+	raw := inflated(t, cmap)
 	if !strings.Contains(string(raw), "<0001> <65E5>") || strings.Contains(string(raw), "<2F47>") {
 		t.Errorf("the ToUnicode CMap holds %q, want code 1 named U+65E5, the character the value held, not the radical", raw)
 	}

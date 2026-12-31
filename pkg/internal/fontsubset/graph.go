@@ -145,7 +145,7 @@ func (g *graph) scan(ctx context.Context, v ast.PdfObject, at loc, depth int) {
 		if _, ok := v["ByteRange"]; ok {
 			g.signed = true
 		}
-		if da, ok := v["DA"].(ast.PdfString); ok {
+		if da, ok := g.deref(v["DA"], at).val.(ast.PdfString); ok {
 			g.readDA(ctx, da)
 		}
 		for key, elem := range v {

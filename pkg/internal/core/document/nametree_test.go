@@ -330,28 +330,6 @@ func TestSearchNameTree_ByteExactKey(t *testing.T) {
 	}
 }
 
-func TestSearchNameTree_DepthCapBreaksCycle(t *testing.T) {
-	doc := &Document{
-		xrefEntries: make(map[int]xref.XRefEntry),
-		fontCache:   make(map[int]any),
-	}
-
-	// PdfDict is a map (reference type), so wrapping the same dict in
-	// its own Kids array creates a true self-cycle. Without the depth
-	// cap searchNameTree would recurse until the runtime's stack
-	// overflows.
-	cyclic := ast.PdfDict{}
-	cyclic["Kids"] = ast.PdfArray{cyclic}
-
-	result, err := searchNameTree(context.Background(), doc, cyclic, "anything")
-	if err != nil {
-		t.Fatalf("searchNameTree on cycle: %v", err)
-	}
-	if result != nil {
-		t.Errorf("expected nil on cyclic name tree, got %v", result)
-	}
-}
-
 func TestSearchNameTree_RespectsContextCancel(t *testing.T) {
 	doc := &Document{
 		xrefEntries: make(map[int]xref.XRefEntry),

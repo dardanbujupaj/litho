@@ -157,6 +157,15 @@ type Slide struct {
 	// zero for none.
 	NotesFill Fill
 	NotesLine Line
+	// NotesFurniture, when not nil, are the shapes the slide's notes page
+	// repeats in place of the document's NotesShapes: the notes master's
+	// decorations and the slide number, date and footer placeholders the
+	// slide's own notes page holds.
+	NotesFurniture []*Shape
+	// NotesShapes are the other shapes of the slide's notes page, a text box
+	// or a picture put on it by hand, at their places on the page; nil for
+	// none, and when no notes page prints.
+	NotesShapes []*Shape
 	// Comments are the comments of the slide that its page writes as
 	// annotations, in the order the file lists them; nil when the
 	// conversion writes none.
@@ -458,9 +467,10 @@ type Fill struct {
 	// says otherwise.
 	Tile bool
 	// Stretched, set on a Picture that draws its own tiles, reports whether
-	// it draws one stretched copy over an area instead, the tiles being
-	// more than [shape.MaxTileCells].
-	Stretched func(area typeset.Rect) bool
+	// it draws one copy over an area, for tiles without a size, or tiles
+	// larger than the document's, those being more than
+	// [shape.MaxTileCells] ([shape.TileSize]).
+	Stretched func(area typeset.Rect) (stretched, larger bool)
 	// TileRule scales and places the tiles of a Tile fill
 	// (ECMA-376 Part 1, 20.1.8.58 tile); nil for natural-size tiles from
 	// the top-left corner.
@@ -518,20 +528,21 @@ type Gradient struct {
 	// gradient instead, Angle ignored.
 	Angle  float64
 	Radial bool
+	// Scaled and Upright are those of [shape.Paint].
+	Scaled  bool
+	Upright float64
 	// CenterX and CenterY are the centre of a radial gradient as fractions
 	// of the box's width and height (20.1.8.46 path with fillToRect; ODF
 	// draw:cx and draw:cy), 0.5 each for the middle: the reader resolves
-	// them. Border is the share of the gradient's run, in [0, 1), painted
-	// in the first stop's colour before the stops begin (ODF draw:border);
-	// 0 for none.
+	// them.
 	CenterX, CenterY float64
-	Border           float64
 	// Rect draws a radial gradient along rectangles instead: from that
 	// centre, stop 0, to the box's edges, stop 1, the contours the box
-	// scaled about it (20.1.10.67 ST_PathShadeType rect and shape). Circle draws it as a circle centred on the tile rectangle,
-	// through its corners, CenterX and CenterY ignored (20.1.10.67
-	// circle, as PowerPoint prints it). Neither keeps the ellipse through
-	// the box's corners that Impress draws.
+	// scaled about it (20.1.10.67 ST_PathShadeType rect and shape).
+	// Circle draws it as a circle centred on the tile rectangle, through
+	// its corners, CenterX and CenterY ignored (20.1.10.67 circle, as
+	// PowerPoint prints it). Neither draws ellipses, the outermost of the
+	// size of the one through the box's corners.
 	Rect, Circle bool
 	// Tile is the tile rectangle a Circle gradient is fitted to: its
 	// insets from the box's left, top, right and bottom edges as
@@ -564,8 +575,8 @@ type Line struct {
 	Paint *Fill
 	Color css.Color
 	// Dash is the dash pattern in points, dash then gap, repeated; nil for
-	// a solid line. The reader resolves a dash to the lengths its judging
-	// engine strokes at Width under Cap: Impress for ODP, PowerPoint for
+	// a solid line. The reader resolves a dash to the lengths its application
+	// strokes at Width under Cap: Impress for ODP, PowerPoint for
 	// PPTX (a preset of 20.1.10.48 ST_PresetLineDashVal, with the change a
 	// round cap makes).
 	Dash []float64
@@ -705,8 +716,9 @@ type TextBody struct {
 	// descent, as Impress lays an OpenDocument text out unless the
 	// paragraph's style:font-independent-line-spacing is true (ODF 1.3
 	// Part 3, 20.330); false, the default, makes every line 1.2 times its
-	// largest size tall with the baseline the size below the line's top,
-	// whatever the face, as Impress lays a PresentationML text out.
+	// largest size tall, whatever the face, the baseline where the
+	// application of [Document.Fallback] puts it in a PresentationML text:
+	// the size below the line's top under Impress's rules.
 	FontLineSpacing bool
 	// MaxParagraphSpacing makes the space between two paragraphs the
 	// larger of the first's SpaceAfter and the second's SpaceBefore, as
@@ -839,11 +851,11 @@ type Paragraph struct {
 	SpaceBeforePct, SpaceAfterPct float64
 	// RightToLeft is the paragraph's base direction.
 	RightToLeft bool
-	// TabStops are the paragraph's tab stop positions in points from the
-	// text rectangle's left edge; DefaultTab is the interval of the tab
+	// TabStops are the paragraph's tab stops, their positions in points
+	// from the text rectangle's left edge; DefaultTab is the interval of the tab
 	// stops past the last of them, in points (21.1.2.2.7 defTabSz; ODF
 	// style:tab-stop-distance), 0 for the builder's default.
-	TabStops   []float64
+	TabStops   []css.TabStop
 	DefaultTab float64
 }
 
@@ -874,10 +886,9 @@ type Bullet struct {
 	// Format is the number format of a BulletNumber (21.1.10.62
 	// ST_TextAutonumberScheme: "arabicPeriod", "alphaLcParenR",
 	// "romanUcPeriod", ...; an ODF style:num-format with its prefix and
-	// suffix mapped onto one). StartAt, when not 0, restarts the level's
-	// count at that number for this paragraph, as Impress numbers a
-	// paragraph whose file states a start (21.1.2.4.1 buAutoNum startAt);
-	// 0 continues the count.
+	// suffix mapped onto one). StartAt, when not 0, is the number the
+	// level's count starts at (21.1.2.4.1 buAutoNum startAt): a value other
+	// than the one the count began at restarts it; 0 continues the count.
 	Format  string
 	StartAt int
 	// Picture is the picture of a BulletPicture.
@@ -967,7 +978,7 @@ type RunStyle struct {
 	Bold, Italic bool
 	// Underline and Strike decorate the text. UnderlineStyle is the
 	// underline's line, solid by default, and UnderlineHeavy draws it
-	// twice as thick; DoubleStrike draws the strike as two lines.
+	// thicker; DoubleStrike draws the strike as two lines.
 	Underline      bool
 	UnderlineStyle css.DecorationStyle
 	UnderlineHeavy bool

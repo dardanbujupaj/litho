@@ -1,108 +1,271 @@
 package svg
 
 import (
-	"cmp"
+	"context"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/net/html"
+
+	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// ranked is a declaration with what orders it in the cascade.
-type ranked struct {
-	d declaration
-	// level is 0 for a presentation attribute, 1 for a style rule, 2 for
-	// the style attribute.
-	level int
-	spec  uint32
-	order int
+// Page is the document the drawings of [FromNode] sit in: what styles them,
+// and where their references lead. One Page serves every drawing of a
+// document, and is safe for concurrent use.
+type Page struct {
+	// Styles cascades the document's style sheets.
+	Styles *css.SVGStyles
+	// Element returns the first element of the document whose id is id, nil
+	// for none, for a drawing whose svg element is from. known is false
+	// where the drawing resolves its references alone, in a shadow tree.
+	Element func(from *html.Node, id string) (n *html.Node, known bool)
+	// Context returns what the drawing of an svg element of the document
+	// inherits.
+	Context func(svg *html.Node) Context
+	// Hidden reports an element display: none hides, itself or an ancestor.
+	Hidden func(n *html.Node) bool
+	// Units is what the font-relative and viewport units resolve against,
+	// its FontSize aside.
+	Units css.Units
+
+	mu sync.Mutex
+	// visited counts the elements the drawings visited, and paid is how
+	// many the source pays for ([Page.visit]), 0 until it is asked for.
+	visited, paid int64
+	styles        map[*html.Node]*style
+	// recent holds the values the elements met last share ([Page.shared]),
+	// and around what the last drawings inherit.
+	recent [recentValues]sharedValues
+	around [recentInherited]inherited
 }
 
-// declsOf returns the declarations that apply to the element n in
-// ascending precedence (CSS Cascade 4, 6): presentation attributes first,
-// with the specificity zero of SVG 1.1, 6.4, then style rules by
-// specificity and source order, then the style attribute, then the
-// important declarations of the rules and of the style attribute. Applying
-// them in order lets the last valid one win. The caller holds d.mu.
-func (d *Document) declsOf(n *html.Node) []declaration {
-	if v, ok := d.decls[n]; ok {
-		return v
+// ownPage returns the page of a drawing that is a document of its own, styled
+// by sheets alone.
+func (d *Document) ownPage(ctx context.Context, sheets []sheetText) (*Page, error) {
+	var parsed []css.Sheet
+	for _, s := range sheets {
+		src := s.text
+		if s.media != "" {
+			src = "@media " + s.media + "{" + src + "}"
+		}
+		sheet, err := css.Parse(ctx, []byte(src), css.ParseOptions{SVG: true, Fetch: func(context.Context, string) ([]byte, string, error) {
+			d.warn(warn.ContentUnsupported, warn.Omitted, "an @import rule of an SVG drawing was left out: the style sheet it names is not loaded")
+			return nil, "", nil
+		}})
+		if err != nil {
+			return nil, err
+		}
+		parsed = append(parsed, css.Sheet{Sheet: sheet, Origin: css.Author})
 	}
-	var all []ranked
-	for _, a := range n.Attr {
-		if a.Namespace == "" && presentationAttrs[a.Key] {
-			all = append(all, ranked{d: declaration{prop: a.Key, value: a.Val}})
+	// Chromium shows an SVG image on a screen of the image's size, whatever
+	// medium shows the image.
+	w, h := d.defaultViewport()
+	r := css.NewResolver(css.Media{Type: "screen", Width: w * ptPerPx, Height: h * ptPerPx}, parsed)
+	if len(r.FontFaces()) > 0 {
+		d.warn(warn.ContentUnsupported, warn.Approximated, "an @font-face rule of an SVG drawing was left out: the font it names is not loaded")
+	}
+	return &Page{Styles: r.SVGStyles(d.mem, css.ComputeOptions{}, nil), Units: css.Units{RootFontSize: 16, ViewportWidth: w, ViewportHeight: h}}, nil
+}
+
+// sheetText is the text of a style element and its media attribute.
+type sheetText struct{ text, media string }
+
+// styleText returns the text of a style element: its text and CDATA
+// children joined.
+func styleText(n *html.Node) string {
+	var b strings.Builder
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.TextNode {
+			b.WriteString(c.Data)
 		}
 	}
-	order := 0
-	match := func(rs []rule) {
-		for i := range rs {
-			r := &rs[i]
-			spec, ok := d.matcher.Match(r.sel, n)
-			if !ok {
-				continue
+	return b.String()
+}
+
+// byID returns the SVG element of id a reference of the drawing names, nil for
+// none: the document's first element of that id, in another drawing or not.
+func (d *Document) byID(id string) *html.Node {
+	if d.page.Element != nil {
+		if n, known := d.page.Element(d.root, id); known {
+			if n == nil || n.Namespace != "svg" {
+				return nil
 			}
-			for _, dc := range r.decls {
-				all = append(all, ranked{d: dc, level: 1, spec: spec, order: order})
-				order++
-			}
+			return n
 		}
 	}
-	d.eachOuter(match)
-	match(d.rules)
-	if s, ok := attrOK(n, "style"); ok {
-		for _, dc := range parseDeclarations(s) {
-			all = append(all, ranked{d: dc, level: 2, order: order})
-			order++
+	return d.ids[id]
+}
+
+// server returns the element of id a paint, a clip-path, a mask or a marker
+// names. One in another drawing that is not displayed gives nothing.
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium 156 paints a gradient and a pattern of an svg of
+//     display: none, or inside a div of display: none, as their fallback,
+//     drops the clip path, the mask and the marker, and draws the filter,
+//     the textPath and the use that name an element there; those of an svg
+//     of no size all apply. A gradient named by the id of a div before it,
+//     or of a gradient of display: none before it, paints nothing.
+func (d *Document) server(id string) *html.Node {
+	n := d.byID(id)
+	if n == nil || d.page.Hidden == nil {
+		return n
+	}
+	top := outermost(n)
+	if top != d.root && d.page.Hidden(top) {
+		return nil
+	}
+	return n
+}
+
+// outermost returns the svg element of the drawing the SVG element n is in.
+func outermost(n *html.Node) *html.Node {
+	for n.Parent != nil && n.Parent.Type == html.ElementNode && n.Parent.Namespace == "svg" {
+		n = n.Parent
+	}
+	return n
+}
+
+// boxProperties are the properties of an svg element of an HTML document
+// that apply to its box: its own style, and the layout, have them.
+var boxProperties = map[string]bool{
+	"all": true, "color": true, "background-color": true, "opacity": true, "visibility": true, "display": true,
+	"clip-path": true, "mask": true, "mix-blend-mode": true, "isolation": true, "filter": true, "overflow": true,
+	"font": true, "font-family": true, "font-size": true, "font-weight": true, "font-style": true,
+	"transform": true, "transform-origin": true, "transform-box": true, "translate": true, "rotate": true, "scale": true,
+}
+
+// ownDeclarations returns the declarations an svg element of an HTML document
+// applies inside its drawing: those of its box are left out, with the
+// presentation attributes they override.
+func ownDeclarations(list []css.SVGDeclaration) []css.SVGDeclaration {
+	set := map[string]bool{}
+	for _, dc := range list {
+		if boxProperties[dc.Property] && !dc.Attribute {
+			set[dc.Property] = true
 		}
 	}
-	slices.SortStableFunc(all, func(a, b ranked) int {
-		if a.d.important != b.d.important {
-			if a.d.important {
-				return 1
-			}
-			return -1
-		}
-		if c := cmp.Compare(a.level, b.level); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.spec, b.spec); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.order, b.order)
-	})
-	cost := int64(len(all)) * declarationCost
-	for _, r := range all {
-		if len(r.d.value) > chargeStep {
-			// A list the style keeps, as a dash array's.
-			cost += int64(len(r.d.value)) * lengthCost
+	if len(set) == 0 {
+		return list
+	}
+	var out []css.SVGDeclaration
+	for _, dc := range list {
+		if !set[dc.Property] && (!set["all"] || !dc.Attribute) {
+			out = append(out, dc)
 		}
 	}
-	d.hold(cost)
-	out := make([]declaration, len(all))
-	for i, r := range all {
-		out[i] = r.d
-	}
-	d.decls[n] = out
 	return out
 }
 
 // computeStyle returns the computed style of the element n whose parent in
 // the rendering tree has the computed style parent: for an element a use
-// instantiates, the use element (SVG 1.1, 5.6).
-func (d *Document) computeStyle(n *html.Node, parent *style) *style {
-	d.mu.Lock()
-	decls := d.declsOf(n)
-	d.mu.Unlock()
-	st := parent.inherit()
-	if lang, ok := langAttr(n); ok {
-		st.lang = lang
+// instantiates, the use element (SVG 2, 5.6), whose custom properties it
+// takes too. held is what the budget holds for them, which the caller
+// releases.
+func (d *Document) computeStyle(ctx context.Context, n *html.Node, parent *style) (st *style, held int64) {
+	var vars *css.SVGVars
+	if up := parent.vars; parent.node != nil && (up != nil || d.page.Styles.Parent(n) != parent.node) {
+		if up == nil {
+			up = d.page.Styles.Vars(parent.node)
+		}
+		vars = up.Under(n)
 	}
-	for _, dc := range decls {
-		st.apply(dc, parent)
-	}
-	return st
+	return d.styled(ctx, n, parent, vars, false)
 }
+
+// declarationBuffers hold the declarations of the elements being styled, 16
+// at the most without another allocation: most have fewer.
+var declarationBuffers = sync.Pool{New: func() any {
+	b := make([]css.SVGDeclaration, 16)
+	return &b
+}}
+
+// styled returns the style of n inheriting from parent, with the custom
+// properties vars, nil for those of the document. root reports the svg
+// element of a drawing of an HTML document.
+func (d *Document) styled(ctx context.Context, n *html.Node, parent *style, vars *css.SVGVars, root bool) (*style, int64) {
+	buf := declarationBuffers.Get().(*[]css.SVGDeclaration) //nolint:forcetypeassert,errcheck // the pool holds nothing else
+	defer func() {
+		clear(*buf)
+		declarationBuffers.Put(buf)
+	}()
+	res := d.page.Styles.Declarations(ctx, n, vars, (*buf)[:0])
+	list := res.Declarations
+	if root {
+		list = ownDeclarations(list)
+	}
+	st := &style{node: n, vars: vars}
+	if res.Geometry {
+		st.geometry = slices.DeleteFunc(slices.Clone(list), func(dc css.SVGDeclaration) bool { return !dc.Geometry && dc.Property != "all" })
+	}
+	key := d.page.shared(n, parent.values, list)
+	st.values = key.values
+	shared, plain := st.values != nil, true
+	if !shared {
+		st.values = parent.inherit()
+		st.units = &d.page.Units
+		if lang, ok := langAttr(n); ok {
+			st.lang = lang
+		}
+	}
+	warned := func(code warn.Code, effect warn.Effect, msg string) {
+		plain = false
+		d.warn(code, effect, msg)
+	}
+	for _, dc := range list {
+		if shared && !ofElement(dc) {
+			continue
+		}
+		if len(dc.Value) > chargeStep {
+			// A list the style keeps, as a dash array's.
+			d.hold(int64(len(dc.Value)) * lengthCost)
+		}
+		switch {
+		case dc.Property == "font":
+			warned(warn.CSSUnsupported, warn.Approximated, "the font shorthand is not read on an SVG element: its longhands are")
+		case textProperties[dc.Property]:
+			if textElements[n.Data] && !css.WideKeyword(dc.Value) && !plainText[strings.ToLower(strings.TrimSpace(dc.Value))] {
+				warned(warn.CSSUnsupported, warn.Approximated, fmt.Sprintf("property %q is not drawn on an SVG element", dc.Property))
+			}
+		case st.apply(dc, parent):
+		case dc.Substituted:
+			warned(warn.CSSInvalid, warn.Approximated, fmt.Sprintf("a var() value for %q is invalid after substitution; the property computes as unset", dc.Property))
+			st.apply(css.SVGDeclaration{Property: dc.Property, Value: "unset"}, parent)
+		case dc.Property == "clip-path" && strings.HasSuffix(dc.Value, ")"):
+			warned(warn.CSSUnsupported, warn.Approximated, "a clip-path shape is not drawn on an SVG element; the content is drawn unclipped")
+		}
+	}
+	for _, w := range res.Warnings {
+		d.warn(w.Code, w.Effect, w.Message)
+	}
+	if !shared {
+		st.settle()
+		if plain {
+			d.page.share(key, st.values, list)
+		}
+	}
+	return st, res.Held
+}
+
+// textProperties are the properties of text the renderer does not draw,
+// plainText their values that ask for nothing, and textElements the elements
+// it warns of them on.
+var (
+	textProperties = map[string]bool{
+		"letter-spacing": true, "word-spacing": true, "text-decoration": true, "text-decoration-line": true,
+		"dominant-baseline": true, "alignment-baseline": true, "baseline-shift": true, "writing-mode": true,
+	}
+	plainText = map[string]bool{
+		"normal": true, "none": true, "0": true, "0px": true, "0em": true, "auto": true, "baseline": true,
+		"alphabetic": true, "horizontal-tb": true, "lr": true, "lr-tb": true,
+	}
+	textElements = map[string]bool{"g": true, "text": true, "tspan": true, "textPath": true}
+)
 
 // langAttr returns the language the element n states: its xml:lang
 // attribute, else its lang attribute, trimmed, and whether it states one
@@ -123,25 +286,60 @@ func langAttr(n *html.Node) (string, bool) {
 // styleOf returns the computed style of n in the document tree, its
 // ancestors' styles inherited: what a gradient stop or a clipPath child
 // is styled with, since they are not drawn where they sit (SVG 1.1, 13.2.4
-// and 14.3.5).
-func (d *Document) styleOf(n *html.Node, depth int) *style {
-	d.mu.Lock()
-	if st, ok := d.domStyle[n]; ok {
-		d.mu.Unlock()
+// and 14.3.5). An element around a drawing has the properties of SVG alone,
+// which the drawing inherits.
+func (d *Document) styleOf(ctx context.Context, n *html.Node) *style {
+	// The nesting is bounded by the conversion's limit on the depth of a
+	// document.
+	p := d.page
+	p.mu.Lock()
+	st := p.styles[n]
+	p.mu.Unlock()
+	if st != nil {
 		return st
 	}
-	d.mu.Unlock()
-	var parent *style
-	p := n.Parent
-	if n == d.root || p == nil || p.Type != html.ElementNode || p.Namespace != "svg" || depth > maxDepth {
-		parent = initialStyle(d.opts.Context)
-	} else {
-		parent = d.styleOf(p, depth+1)
+	inline := p.Context != nil
+	var up *html.Node
+	if inline || n != d.root {
+		up = p.Styles.Parent(n)
 	}
-	st := d.computeStyle(n, parent)
-	d.hold(styleCost)
-	d.mu.Lock()
-	d.domStyle[n] = st
-	d.mu.Unlock()
+	var held int64
+	cost := int64(styleCost)
+	switch {
+	case n.Namespace == "svg" && up != nil && up.Namespace == "svg":
+		st, held = d.styled(ctx, n, d.styleOf(ctx, up), nil, false)
+	case n.Namespace == "svg" && inline:
+		var around *values
+		if up != nil {
+			around = d.styleOf(ctx, up).values
+		}
+		st, held = d.styled(ctx, n, &style{values: p.inheritedBy(around, p.Context(n))}, nil, true)
+	case n.Namespace == "svg":
+		st, held = d.styled(ctx, n, initialStyle(d.opts.Context), nil, false)
+	default:
+		if up != nil {
+			st = d.styleOf(ctx, up)
+		} else {
+			st = initialStyle(Context{})
+		}
+		if !p.Styles.Declares(n) {
+			cost = styleEntryCost
+			break
+		}
+		values := *st.values
+		around := style{values: &values, transforms: st.transforms, node: st.node, vars: st.vars}
+		if inline {
+			around.fontSize = p.Context(n).FontSize
+		}
+		st, held = d.styled(ctx, n, &around, nil, false)
+	}
+	d.mem.Release(held)
+	d.hold(cost)
+	p.mu.Lock()
+	if p.styles == nil {
+		p.styles = map[*html.Node]*style{}
+	}
+	p.styles[n] = st
+	p.mu.Unlock()
 	return st
 }

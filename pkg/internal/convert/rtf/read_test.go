@@ -86,6 +86,7 @@ d}`, main, []string{"t[a—]", "p[r[t[b—], tab, t[c—]", "p[r[t[d]"}, nil},
 		{"styles of characters, sections and tables", `{\rtf1{\stylesheet{\s0\sa200 Normal;}{\*\cs10\additive A;}{\*\ds11 B;}{\*\ts12\tsrowd C;}{\*\nosuch D;}{}}a}`, "word/styles.xml", []string{"style type=paragraph styleId=P0 default=1[name val=Normal, pPr[spacing", "styleId=C10[name val=A"}, []string{"name val=B", "name val=D"}},
 		{"spacing past what a word holds", `{\rtf1\expnd500000000 a}`, main, []string{"spacing val=32767"}, nil},
 		{"fallback inside a character's group", `{\rtf1{\upr{a}{\*\ud{\u8364 ?}}}}`, main, []string{"t[€]"}, []string{"t[a"}},
+		{"spacing taken back", `{\rtf1\expnd4 a\expnd0 b\expnd8 c\expndtw22\expnd4 d}`, main, []string{"spacing val=20], t[a]", "r[t[b]]", "spacing val=40], t[c]", "spacing val=22], t[d]"}, nil},
 		{"color", `{\rtf1{\colortbl;\red255\green0\blue16;}\cf1 a}`, main, []string{"color val=FF0010"}, nil},
 		{"paragraphs", `{\rtf1\qc a\par\pard b\par}`, main, []string{"jc val=center", "t[a]", "t[b]"}, nil},
 		{"line ends as bytes", `{\rtf1 a\'0db}`, main, []string{"t[a]", "t[b]"}, []string{"t[ab]"}},
@@ -96,7 +97,10 @@ d}`, main, []string{"t[a—]", "p[r[t[b—], tab, t[c—]", "p[r[t[d]"}, nil},
 		{"rows of other edges", `{\rtf1\trowd\cellx1000\cellx3000\intbl a\cell b\cell\row\trowd\cellx2000\cellx3000\intbl c\cell d\cell\row}`, main, []string{"gridSpan val=2"}, nil},
 		{"nested table", `{\rtf1\intbl\itap2 a\nestcell{\*\nesttableprops\trowd\cellx500\nestrow}\itap1 b\cell{\trowd\cellx2000\row}}`, main, []string{"tc[", "tbl[tblPr", "t[a]", "t[b]"}, nil},
 		{"footnote on its page", `{\rtf1\ftnbj a{\super\chftn}{\footnote{\super\chftn} n}}`, notes, []string{"footnoteRef", "t[ n]"}, nil},
+		{"symbol field with its result", `{\rtf1{\fonttbl{\f1\fcharset2 Symbol;}}{\field{\*\fldinst SYMBOL 183 \\f "Symbol"}{\fldrslt\f1\'b7}}}`, main, []string{"t[\uf0b7]"}, []string{"sym "}},
 		{"footnote without a place", `{\rtf1 a{\super\chftn}{\footnote{\super\chftn} n}}`, ends, []string{"endnoteRef", "t[ n]"}, nil},
+		{"text before a footnote", `{\rtf1{\stylesheet{\s0\fs24 Normal;}{\s15\fs20 note;}}\pard\plain\fs20 a{\super\chftn{\footnote\pard\plain\s15\fs20 n}}}`, main, []string{"r[rPr[sz val=20, szCs val=20], t[a]]"}, nil},
+		{"text before a comment", `{\rtf1{\stylesheet{\s0\fs24 Normal;}{\s15\fs20 note;}}\pard\plain\fs20 a{\*\annotation\pard\plain\s15\fs18 n}}`, main, []string{"r[rPr[sz val=20, szCs val=20], t[a], commentReference"}, nil},
 		{"field", `{\rtf1{\field{\*\fldinst HYPERLINK "http://a.example"}{\fldrslt b}}}`, main, []string{"fldCharType=begin", `instrText[HYPERLINK "http://a.example"]`, "t[b]", "fldCharType=end"}, nil},
 		{"locked field", `{\rtf1{\field\fldlock{\*\fldinst DATE}{\fldrslt b}}}`, main, []string{"fldCharType=begin fldLock=1"}, nil},
 		{"symbol field", `{\rtf1{\field{\*\fldinst SYMBOL 253 \\f "Wingdings"}{\fldrslt}}}`, main, []string{"sym font=Wingdings char=fd"}, nil},
@@ -110,11 +114,14 @@ d}`, main, []string{"t[a—]", "p[r[t[b—], tab, t[c—]", "p[r[t[d]"}, nil},
 		{"layout of an old Word", `{\rtf1\nolead a}`, settings, []string{"noLeading", "balanceSingleByteDoubleByteWidth", "ulTrailSpace", "spaceForUL", "doNotExpandShiftReturn"}, nil},
 		{"layout of a later Word", `{\rtf1\noultrlspc\dntblnsbdb\nospaceforul\expshrtn a}`, settings, nil, []string{"balanceSingleByteDoubleByteWidth", "ulTrailSpace", "spaceForUL", "doNotExpandShiftReturn"}},
 		{"frame at its paragraph", `{\rtf1\posxc\nowrap a}`, main, []string{"framePr wrap=around hAnchor=text vAnchor=text xAlign=center"}, nil},
+		{"frame after a text box formatted alike", `{\rtf1{\shp{\*\shpinst{\shptxt\pard\absw2000 a\par}}}\pard\absw2000 a\par}`, main, []string{"framePr w=2000"}, nil},
 		{"borders of a row", `{\rtf1\trowd\trbrdrt\brdrs\brdrw10\clbrdrb\brdrs\brdrw20\cellx1000\intbl a\cell\row}`, main, []string{"tcBorders[bottom val=single"}, []string{"tblBorders", "top val=single"}},
 		{"list level", `{\rtf1{\*\listtable{\list{\listlevel\levelnfc0{\leveltext\'03(\'00);}{\levelnumbers\'02;}}\listid7}}{\*\listoverridetable{\listoverride\listid7\ls1}}\ls1 a}`, numbers, []string{"numFmt val=decimal", "lvlText val=(%1)"}, nil},
+		{"list level that states what a plain holds", `{\rtf1\deff0{\fonttbl{\f0 Courier New;}}{\*\listtable{\list{\listlevel\levelnfc0\f0\b0\fs24{\leveltext\'02\'00.;}{\levelnumbers\'01;}}\listid7}}{\*\listoverridetable{\listoverride\listid7\ls1}}\ls1 a}`, numbers, []string{"rPr[rFonts ascii=Courier New hAnsi=Courier New, b val=0, sz val=24, szCs val=24]"}, nil},
 		{"legacy list", `{\rtf1{\pntext 4)\tab}{\*\pn\pnlvlbody\pndec\pnstart4{\pntxta )}}a\par}`, numbers, []string{"start val=4", "lvlText val=%1)"}, nil},
 		{"legacy list's own label", `{\rtf1{\pntext 4)\tab}{\*\pn\pnlvlbody\pndec{\pntxta )}}a\par}`, main, []string{"t[a]"}, []string{"4)"}},
 		{"legacy list in bold italics", `{\rtf1{\pntext 4)\tab}{\*\pn\pnlvlbody\pndec\pnb1\pni1\pnstart4{\pntxta )}}a\par}`, numbers, []string{"rPr[b val=1, i val=1]"}, nil},
+		{"legacy list across a footnote", `{\rtf1{\*\pn\pnlvlbody\pndec}a{\footnote n}\par{\*\pn\pnlvlbody\pndec}b\par}`, numbers, []string{"num numId=1048577"}, []string{"1048578"}},
 		{"page", `{\rtf1\paperw5000\paperh6000\margl100 a}`, main, []string{"pgSz w=5000 h=6000", "left=100", "right=1440"}, nil},
 		{"page Word takes no", `{\rtf1\paperw5000\sectd\pgwsxn40000\pghsxn1 a}`, main, []string{"pgSz w=5000 h=15840"}, nil},
 		{"sections", `{\rtf1\sectd\sbkcol\cols2 a\sect\sectd b}`, main, []string{"type val=nextColumn", "cols num=2"}, nil},
@@ -128,6 +135,8 @@ d}`, main, []string{"t[a—]", "p[r[t[b—], tab, t[c—]", "p[r[t[d]"}, nil},
 		{"legacy drawing", `{\rtf1{\*\do\dobxpage\dobypage\dodhgt1\dprect\dpx100\dpy200\dpxsize300\dpysize400}}`, main, []string{"margin-left:5pt", "position-vertical-relative:page"}, nil},
 		{"footnote of a header", `{\rtf1\ftnbj{\header h{\footnote n}}a}`, notes, []string{"t[n]"}, nil},
 		{"comment in a note", `{\rtf1\ftnbj a{\footnote n\chatn{\*\annotation c}}}`, notes, []string{"t[n]", "commentReference id=c0"}, nil},
+		{"shape behind the text", `{\rtf1{\shp{\*\shpinst\shpleft100\shptop0\shpright300\shpbottom200\shpz5\shpfblwtxt1{\sp{\sn shapeType}{\sv 1}}}}}`, main, []string{"z-index:-503316475"}, nil},
+		{"shape behind the text of the highest order", `{\rtf1{\shp{\*\shpinst\shpleft100\shptop0\shpright300\shpbottom200\shpz2147483647\shpfblwtxt1{\sp{\sn shapeType}{\sv 1}}}}}`, main, []string{"z-index:-1;"}, nil},
 		{"comment of a text box", `{\rtf1{\shp{\*\shpinst{\shptxt a\chatn{\*\annotation c}}}}}`, "word/comments.xml", []string{"t[c]"}, nil},
 		{"primitive in the text of a text box", `{\rtf1{\*\do\dptxbx{\dptxbxtext a\dpx20\dpxsize60\dprect b}\dpx40\dpxsize80\dpline\dpx60\dpxsize90}}`, main, []string{"rect", "margin-left:1pt;margin-top:0pt;width:3pt", "t[ab]", "margin-left:2pt;margin-top:0pt;width:4pt", "margin-left:3pt;margin-top:0pt;width:4.5pt"}, nil},
 		{"math without its runs", `{\rtf1{\*\moMath a{\mf{\mfPr x{\mtype lin}}y{\mnum b}{\mden {\mr c}d}}}}`, main, []string{"oMath[r[t[a]], f[fPr[type val=lin], num[r[t[b]]], den[r[", "t[c]], r[t[d]]]], r[t[y]]]"}, []string{"t[x"}},
@@ -263,6 +272,20 @@ func TestPicture_Data(t *testing.T) {
 		got, err := r.pkg.Read(t.Context(), "word/media/picture1")
 		if err != nil || string(got) != "\x89\x50" {
 			t.Errorf("%s: %x, %v", src, got, err)
+		}
+	}
+}
+
+// TestRead_NotePictures checks that the picture of a note is related to the
+// part the note ends in.
+func TestRead_NotePictures(t *testing.T) {
+	for _, tc := range []struct{ src, part string }{
+		{`{\footnote{\pict\pngblip 8950}}`, "word/endnotes.xml"},
+		{`\ftnbj{\footnote{\pict\pngblip 8950}}`, "word/footnotes.xml"},
+	} {
+		r := read(t, `{\rtf1 a`+tc.src+`}`)
+		if rels, err := r.pkg.Relationships(t.Context(), tc.part); err != nil || len(rels) != 1 {
+			t.Errorf("%s: %d relationships of %s, %v", tc.src, len(rels), tc.part, err)
 		}
 	}
 }

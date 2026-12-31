@@ -3,6 +3,7 @@ package odt
 import (
 	"cmp"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -157,7 +158,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 	if b.marginComments {
 		marginComments = b.pages.marginComments
 	}
-	lay := func() (*layout.Result, error) {
+	pass := func() (*layout.Result, error) {
 		b.pages.reset()
 		return layout.Layout(ctx, root, fonts, layout.Options{
 			Page:           first,
@@ -185,67 +186,54 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 		// The indexes hold their entries from the first layout on, their
 		// page numbers blank: the entries move the text after them once,
 		// and the layout that numbers them moves it no more.
-		if b.updateTOCs(nil); b.err != nil {
+		if take := b.nextTOCs(nil); take != nil {
+			take()
+		}
+		if b.err != nil {
 			return nil, b.err
 		}
 	}
-	// Each pass that lays the document out again drops the result before
-	// it, which gives back what its pages hold.
-	res, err := lay()
+	// lay lays the document out. A single page whose content passes 14,400
+	// points is laid out again on the tallest one; a shorter document keeps
+	// the page it was laid out on.
+	lay := func() (*layout.Result, error) {
+		res, err := pass()
+		if err == nil && b.single && len(res.Pages) > 1 && fittedLimit > office.MaxPageSide && !b.pages.tall && b.pages.height == 0 {
+			b.pages.tall = true
+			res.Release()
+			res, err = pass()
+		}
+		if err == nil {
+			err = b.err
+		}
+		if err != nil {
+			return nil, err
+		}
+		return res, nil
+	}
+	// A footnote numbered on each page takes its page's number, a page whose
+	// chapter field makes its header or footer taller than measured a box that
+	// holds it, and an index the pages its sources landed on: the document is
+	// laid out again until they settle.
+	var parts []office.Settling
+	if b.notes != nil {
+		parts = append(parts, office.Settling{Next: func(res *layout.Result) func() { return b.notes.perPage.Next(res.Anchors) }, Message: office.NoteNumbersMessage})
+	}
+	if len(b.tocs) > 0 {
+		parts = append(parts, office.Settling{Next: b.nextTOCs, Message: office.IndexPagesMessage})
+	}
+	if !b.single {
+		parts = append(parts, office.Settling{Next: func(*layout.Result) func() { return b.pages.heads.Next() }, Message: office.RunningHeadsMessage})
+	}
+	res, unsettled, err := office.Settle(lay, parts...)
 	if err != nil {
 		return nil, err
 	}
 	if b.err != nil {
 		return nil, b.err
 	}
-	if b.single && len(res.Pages) > 1 && fittedLimit > office.MaxPageSide {
-		// The content passes 14,400 points: it is laid out again on the
-		// tallest single page. A shorter document keeps the page it was
-		// laid out on.
-		b.pages.tall = true
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-		if b.err != nil {
-			return nil, b.err
-		}
-	}
-	for pass := 0; pass < maxNotePasses && b.renumberNotes(res.Anchors); pass++ {
-		// A footnote numbered on each page takes its page's number: the
-		// document is laid out again with it.
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-		if b.err != nil {
-			return nil, b.err
-		}
-	}
-	for pass := 0; b.chapters != nil && !b.single && pass < maxRunningHeadPasses && b.pages.relayout(); pass++ {
-		// A chapter field made a header or footer taller than measured:
-		// its page is laid out again on a box that holds it.
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-		if b.err != nil {
-			return nil, b.err
-		}
-	}
-	// A table of contents is numbered from where the headings landed,
-	// then laid out again until the numbers settle.
-	for pass := 1; pass < maxIndexPasses && len(b.tocs) > 0 && b.updateTOCs(res); pass++ {
-		if b.err != nil {
-			return nil, b.err
-		}
-		res.Release()
-		if res, err = lay(); err != nil {
-			return nil, err
-		}
-	}
-	if b.err != nil {
-		return nil, b.err
+	for _, m := range unsettled {
+		b.warn(m, warn.LimitReached, warn.Approximated, m)
 	}
 	if b.single && len(res.Pages) == 1 && b.placeOnSinglePage(res) {
 		// The frames centred in the page or at its bottom moved to the
@@ -256,9 +244,6 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 		again, err := lay()
 		if err != nil {
 			return nil, err
-		}
-		if b.err != nil {
-			return nil, b.err
 		}
 		if len(again.Pages) == 1 {
 			res.Release()
@@ -372,15 +357,22 @@ func oneText(body *odf.Element) {
 		return
 	}
 	keep := body.Children[:0]
+	// joined holds the elements the later texts' join, by name, once read.
+	joined := map[xml.Name]*odf.Element{}
 	for _, c := range body.Children {
 		if !c.Is(odf.NSOffice, "text") || c == first {
 			keep = append(keep, c)
 			continue
 		}
 		for _, k := range c.Children {
-			if into := first.Child(k.Name.Space, k.Name.Local); into != nil && joinedInText(k) {
-				into.Children = append(into.Children, k.Children...)
-				continue
+			if joinedInText(k) {
+				if joined[k.Name] == nil {
+					joined[k.Name] = first.Child(k.Name.Space, k.Name.Local)
+				}
+				if into := joined[k.Name]; into != nil {
+					into.Children = append(into.Children, k.Children...)
+					continue
+				}
 			}
 			first.Children = append(first.Children, k)
 		}
@@ -733,14 +725,14 @@ func (b *builder) masterOf(c *odf.Element) (string, int, bool) {
 		cur := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		var st *odf.Style
-		var kind string
+		var props string
 		switch {
 		case cur.Is(odf.NSText, "p"), cur.Is(odf.NSText, "h"):
 			st = b.styles.Style(b.scope, odf.FamilyParagraph, b.paraStyleName(cur))
-			kind = odf.ParagraphProps
+			props = "paragraph-properties"
 		case cur.Is(odf.NSTable, "table"):
 			st = b.styles.Style(b.scope, odf.FamilyTable, cur.A(odf.NSTable, "style-name"))
-			kind = odf.TableProps
+			props = "table-properties"
 		case cur.Is(odf.NSText, "list"), cur.Is(odf.NSText, "list-item"), cur.Is(odf.NSText, "section"),
 			cur.Is(odf.NSText, "list-header"), cur.Is(odf.NSText, "numbered-paragraph"):
 			for _, k := range slices.Backward(cur.Children) {
@@ -756,7 +748,7 @@ func (b *builder) masterOf(c *odf.Element) (string, int, bool) {
 			return "", 0, false
 		}
 		restart := 0
-		if n, err := intconv.Atoi(st.Props(kind).Get("style:page-number")); err == nil && n > 0 {
+		if n, err := intconv.Atoi(st.El.Child(odf.NSStyle, props).A(odf.NSStyle, "page-number")); err == nil && n > 0 {
 			restart = min(n, intconv.MaxCountStart)
 		}
 		return st.MasterPage, restart, true
@@ -782,7 +774,9 @@ func (b *builder) assemble(res *layout.Result, opts office.Options, lang string)
 		notes = office.NewMarginNotes(b.ctx, b.fonts, marginFace, marginSize)
 		notes.Prepare(res.Pages)
 	}
-	doc := &typeset.Document{Metadata: b.metadata(lang), Structure: res.Structure}
+	meta := b.pkg.Metadata()
+	meta.Lang = cmp.Or(meta.Lang, lang)
+	doc := &typeset.Document{Metadata: meta, Structure: res.Structure}
 	if err := b.attachControls(res); err != nil {
 		return nil, err
 	}
@@ -847,39 +841,3 @@ const (
 	marginFace = "Liberation Serif"
 	marginSize = 12
 )
-
-// metadata reads meta.xml's office:meta (ODF 1.3, Part 3, 4): the title,
-// who created the document, else who edited it last, as LibreOffice writes
-// the PDF's author, the subject, else the description, the keywords, the
-// generator and the language; never a date.
-func (b *builder) metadata(lang string) typeset.Metadata {
-	m := typeset.Metadata{Lang: lang}
-	meta := odf.Section(b.pkg.Meta, "meta")
-	if meta == nil {
-		return m
-	}
-	get := func(space, local string) string {
-		return strings.Join(strings.Fields(meta.Child(space, local).TextContent()), " ")
-	}
-	m.Title = get(odf.NSDC, "title")
-	m.Author = get(odf.NSMeta, "initial-creator")
-	if m.Author == "" {
-		m.Author = get(odf.NSDC, "creator")
-	}
-	m.Subject = get(odf.NSDC, "subject")
-	if m.Subject == "" {
-		m.Subject = get(odf.NSDC, "description")
-	}
-	var kw []string
-	for _, k := range meta.All(odf.NSMeta, "keyword") {
-		if s := strings.TrimSpace(k.TextContent()); s != "" {
-			kw = append(kw, s)
-		}
-	}
-	m.Keywords = strings.Join(kw, ", ")
-	m.Creator = get(odf.NSMeta, "generator")
-	if l := get(odf.NSDC, "language"); l != "" {
-		m.Lang = l
-	}
-	return m
-}

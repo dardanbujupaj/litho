@@ -89,7 +89,7 @@ func (e *engine) noteRoom(a *box) float64 {
 // being the area's top left), a right float against the right edge, any
 // other at the top left.
 func (e *engine) noteOffset(p int, a *box) (float64, float64) {
-	aw, ah := areaOf(e.box(p))
+	aw, ah := e.box(p).Area()
 	x0, y0 := a.x-a.m[css.Left], a.y-a.m[css.Top]
 	// The area was laid out as a block in the flow, whose right margin
 	// takes the room its width leaves: out of the flow it is the
@@ -128,7 +128,7 @@ func (e *engine) placeAreaNote(p int, call *box, bottom float64, later bool) (ok
 	calls := append(slices.Clone(fp.notes), call)
 	h := e.noteRoom(e.layoutNoteArea(p, calls, e.noteStyle(p)))
 	first := later && len(fp.notes) == 0
-	_, ah := areaOf(e.box(p))
+	_, ah := e.box(p).Area()
 	used := max(bottom-e.pageTop(p), 0)
 	if used+h+fp.h > ah+eps && !(first && used <= eps) {
 		return false, true
@@ -178,7 +178,7 @@ func (e *engine) assembleNoteArea(pg *typeset.Page, k int, pb PageBox, used map[
 		markTree(fr, used)
 	}
 	pg.Content = append(pg.Content, &typeset.Group{
-		Transform: typeset.Matrix{A: 1, D: 1, E: pb.Margin[css.Left] + pa.x, F: pb.Margin[css.Top] + pa.y},
+		Transform: typeset.Translate(pb.Margin[css.Left]+pa.x, pb.Margin[css.Top]+pa.y),
 		Opacity:   1,
 		Content:   frags,
 	})

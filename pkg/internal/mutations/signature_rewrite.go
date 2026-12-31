@@ -199,12 +199,14 @@ func BakeSignaturesForRewrite(ctx context.Context, doc *document.Document, overr
 		if page.Ref.ObjectNum == 0 {
 			continue
 		}
-		flattenPageWidgets(ctx, doc, alloc, page, tags, func(annotObj ast.PdfObject, annotDict ast.PdfDict) (widgetOutcome, ast.PdfStream) {
+		if err := flattenPageWidgets(ctx, doc, alloc, page, tags, func(annotObj ast.PdfObject, annotDict ast.PdfDict) (widgetOutcome, ast.PdfStream) {
 			if _, signed := widgetSignedField(ctx, alloc, doc, values, nil, annotObj, annotDict); !signed {
 				return widgetKept, ast.PdfStream{}
 			}
 			return signedWidgetOutcome(ctx, doc, alloc, annotDict)
-		})
+		}); err != nil {
+			return nil, fmt.Errorf("drawing the signatures into their pages: %w", err)
+		}
 	}
 	if err := tags.commit(ctx, alloc, doc); err != nil {
 		return nil, fmt.Errorf("tagging the drawn signatures: %w", err)

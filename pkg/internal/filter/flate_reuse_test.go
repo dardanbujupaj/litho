@@ -121,6 +121,39 @@ func TestDecodeFlate_SmallStreamsReuseTheDecompressor(t *testing.T) {
 	}
 }
 
+// TestFlateStream_SmallStreamsReuseTheCompressor pins that compressing many
+// small streams does not allocate a compressor for each, about 1 MiB a stream,
+// and that a reused one writes what a new one does, after a stream cut at its
+// limit too.
+//
+// Not parallel, so no other test allocates while the heap is measured.
+func TestFlateStream_SmallStreamsReuseTheCompressor(t *testing.T) {
+	const streams = 200
+	data := sampleText(5, 300)
+	want := zlibOf(t, data)
+	compress := func() {
+		s := FlateStream(nil, data)
+		if got, err := s.Bytes(context.Background()); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("compressed to %d bytes, %v; want the %d of a new writer", len(got), err, len(want))
+		}
+	}
+	compress()
+	if _, fits, err := CompressFlate(sampleText(6, 100<<10), 10); fits || err != nil {
+		t.Fatalf("a stream past its limit: %t, %v", fits, err)
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range streams {
+		compress()
+	}
+	runtime.ReadMemStats(&after)
+	// The race detector's pool drops a quarter of what it is given back.
+	if per := (after.TotalAlloc - before.TotalAlloc) / streams; per > 512<<10 {
+		t.Errorf("allocated %d bytes a 300-byte stream, want under %d", per, 512<<10)
+	}
+}
+
 // TestDecodeFlate_AllocatesTheOutputOnce pins that a decode allocates its
 // output about once, even with every pool emptied before it by a garbage
 // collection: a buffer grown by doubling would allocate about twice the

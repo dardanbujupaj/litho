@@ -15,10 +15,12 @@ import (
 // resources its glyphs were shown against ([type3ScopeCache]). Anti-DoS
 // guard, not spec-mandated: each entry holds a resource dictionary alive, and
 // a file whose every page states its own resources would otherwise grow the
-// cache with its page count. Past the cap a glyph is bounded again at every
-// show, which costs time and no correctness. A real document shows a font
-// against a few resource dictionaries, one per page or form at most, and a
-// few dozen glyphs, so the cap is far above what it meets.
+// cache with its page count. Past the cap a glyph a page or a form shows is
+// bounded again at every show, which costs time and no correctness. One that
+// another glyph's description shows is bounded by its clip: bounding it again
+// too would walk k^depth glyphs where each shows k of the next. A real document
+// shows a font against a few resource dictionaries, one per page or form at
+// most, and a few dozen glyphs, so the cap is far above what it meets.
 const maxType3ScopeEntries = 4096
 
 // type3ScopeKey names one glyph bounded against one resource dictionary:
@@ -54,9 +56,10 @@ type type3ScopeCache struct {
 // so the glyph is bounded against those. It reports false when code names no
 // glyph [resolveType3Font] left to bound here, or the glyph cannot be
 // bounded again: no resources, a font already being bounded this way below
-// (a glyph showing itself through the resources), or one more descent past
-// [maxType3InkDepth]. The bound may still be unbounded, as for a shading
-// over a clip the description never set.
+// (a glyph showing itself through the resources), one more descent past
+// [maxType3InkDepth], or a cache that holds [maxType3ScopeEntries] below
+// another glyph. The bound may still be unbounded, as for a shading over a clip
+// the description never set.
 //
 // The bound is cached per glyph and resource dictionary, so the glyphs of a
 // page cost one walk each however often they are shown.
@@ -89,16 +92,20 @@ func (f *Font) type3ScopedInk(ctx context.Context, doc *document.Document, resou
 		return type3InkBounds{}, false
 	}
 	chain := type3ChainFrom(ctx)
-	if chain.scoped[f] || chain.depth+1 >= maxType3InkDepth {
+	if chain.scoped[f] || chain.depth >= maxType3InkDepth {
 		return type3InkBounds{}, false
 	}
 	key := type3ScopeKey{glyph: name, resources: reflect.ValueOf(resources).Pointer()}
 	cache := f.type3ScopeInk
 	cache.mu.Lock()
 	entry, hit := cache.entries[key]
+	full := len(cache.entries) >= maxType3ScopeEntries
 	cache.mu.Unlock()
 	if hit {
 		return entry.ink, true
+	}
+	if full && chain.depth > 0 {
+		return type3InkBounds{}, false
 	}
 	inner := context.WithValue(ctx, type3ChainKey{}, chain.descendScoped(f))
 	g, err := extractType3Glyph(inner, doc, stream, type3Painter{doc: doc, resources: resources})

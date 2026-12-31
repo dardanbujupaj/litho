@@ -11,7 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 )
 
-// shareWalkCheckInterval is how many objects [shareRepeatedPages] walks
+// shareWalkCheckInterval is how many objects [sourceCopies.share] walks
 // between two checks of its context.
 const shareWalkCheckInterval = 256
 
@@ -77,7 +77,7 @@ func pageCopyPlan(ctx context.Context, doc *document.Document, allPages, pages [
 	return overrides, structs, nil
 }
 
-// shareNode is one object [shareRepeatedPages] walks.
+// shareNode is one object a [shareWalk] holds.
 type shareNode struct {
 	// parents are the objects whose values name this one.
 	parents []int
@@ -89,10 +89,63 @@ type shareNode struct {
 	shareable bool
 }
 
-// shareRepeatedPages prepares copier, which copies pages of doc that a copy
-// names again, to write each as a page object of its own. first is the copier
-// that wrote their first copies, and firstCopies maps the object number of
-// each page the output holds to its first copy.
+// sourceCopies records the objects of a source document that an output holds
+// copies of, so that a later copy from the same document names them rather than
+// writing them again (see [sourceCopies.share]).
+//
+// A record holds for as long as nothing edits the copies in place: one made
+// before such an edit would give a later copy the edited object.
+type sourceCopies struct {
+	doc *document.Document
+	// objects maps the number of each source object written as the source holds
+	// it to its latest copy.
+	objects map[int]int
+	// patched holds the source objects a copier wrote otherwise than the source
+	// holds them (see [writer.Copier.Override]).
+	patched map[int]bool
+	// latest is the copier recorded last, read once a later copy asks: most
+	// documents are copied from once.
+	latest *writer.Copier
+}
+
+func newSourceCopies(doc *document.Document) *sourceCopies {
+	return &sourceCopies{doc: doc, objects: make(map[int]int), patched: make(map[int]bool)}
+}
+
+// record adds what copier has written of the document, or writes before the
+// next copy asks for it.
+func (s *sourceCopies) record(copier *writer.Copier) {
+	s.settle()
+	s.latest = copier
+}
+
+// settle reads the copier recorded last. An object a copier stood in for (see
+// [writer.Copier.MapTo]) is not one it wrote.
+func (s *sourceCopies) settle() {
+	if s.latest == nil {
+		return
+	}
+	for num, dst := range s.latest.Mapping() {
+		if s.latest.StandsIn(num) {
+			continue
+		}
+		if _, override := s.latest.Override(num); override {
+			s.patched[num] = true
+			continue
+		}
+		s.objects[num] = dst
+	}
+	s.latest = nil
+}
+
+// empty reports whether nothing of the document was copied yet.
+func (s *sourceCopies) empty() bool { return s.latest == nil && len(s.objects) == 0 }
+
+// shareRepeatedPages prepares copier, which copies pages of a document that a
+// copy names again, to write each as a page object of its own. copies records
+// the first copies, and firstCopies maps the object number of each page the
+// output holds to its first copy, nil when the references to them are the
+// copier's own to follow.
 //
 // The page object has to be new: a page has one /Parent and one place in the
 // page tree (ISO 32000-1, 7.7.3.3, Table 30), so a second reference to the
@@ -131,7 +184,7 @@ type shareNode struct {
 //     14 PDF/UA-2 fixtures included.
 //   - pdfjs issue19319.pdf: page 1 named 50 times makes a 10.0 MB file, where
 //     page 1 once makes a 9.96 MB one.
-func shareRepeatedPages(ctx context.Context, doc *document.Document, first, copier *writer.Copier, pages []*document.Page, firstCopies map[int]ast.PdfIndirectRef) error {
+func shareRepeatedPages(ctx context.Context, copies *sourceCopies, copier *writer.Copier, pages []*document.Page, firstCopies map[int]ast.PdfIndirectRef) error {
 	own := make(map[int]bool, len(pages))
 	for _, page := range pages {
 		if page.Ref.ObjectNum > 0 {
@@ -144,19 +197,7 @@ func shareRepeatedPages(ctx context.Context, doc *document.Document, first, copi
 		}
 	}
 
-	nodes := make(map[int]*shareNode)
-	var queue []int
-	visit := func(num, parent int) {
-		node, seen := nodes[num]
-		if !seen {
-			node = &shareNode{}
-			nodes[num] = node
-			queue = append(queue, num)
-		}
-		if parent > 0 {
-			node.parents = append(node.parents, parent)
-		}
-	}
+	walk := newShareWalk()
 	for _, page := range pages {
 		source := page.Dict
 		if override, ok := copier.Override(page.Ref.ObjectNum); ok && page.Ref.ObjectNum != 0 {
@@ -168,39 +209,79 @@ func shareRepeatedPages(ctx context.Context, doc *document.Document, first, copi
 		// [copyPageForOutput]), so they are walked as the page's own.
 		roots := []ast.PdfObject{source, writer.PageResourcesEntry(source, page)}
 		if page.Ref.ObjectNum > 0 {
-			visit(page.Ref.ObjectNum, 0)
-			nodes[page.Ref.ObjectNum].owned = true
+			walk.visit(page.Ref.ObjectNum, 0)
+			walk.nodes[page.Ref.ObjectNum].owned = true
 			roots = roots[1:]
 		}
 		for _, root := range roots {
-			for _, ref := range referencesIn(root) {
-				visit(ref.ObjectNum, page.Ref.ObjectNum)
-			}
+			walk.follow(root, page.Ref.ObjectNum)
 		}
 	}
+	return copies.share(ctx, copier, walk, own)
+}
 
-	for walked := 0; len(queue) > 0; walked++ {
+// shareWalk holds the objects [sourceCopies.share] walks: those its caller
+// starts from, and those they reach.
+type shareWalk struct {
+	nodes map[int]*shareNode
+	queue []int
+	// refs is the buffer of [shareWalk.follow].
+	refs []int
+}
+
+func newShareWalk() *shareWalk { return &shareWalk{nodes: make(map[int]*shareNode)} }
+
+// visit adds source object num, named by source object parent, 0 for none.
+func (w *shareWalk) visit(num, parent int) {
+	node, seen := w.nodes[num]
+	if !seen {
+		node = &shareNode{}
+		w.nodes[num] = node
+		w.queue = append(w.queue, num)
+	}
+	if parent > 0 {
+		node.parents = append(node.parents, parent)
+	}
+}
+
+// follow adds the objects value names, value being source object parent's, 0
+// for none.
+func (w *shareWalk) follow(value ast.PdfObject, parent int) {
+	w.refs = appendRefs(w.refs[:0], value)
+	for _, num := range w.refs {
+		if num > 0 {
+			w.visit(num, parent)
+		}
+	}
+}
+
+// share stands the recorded copies in, on copier, for the objects walk reaches
+// that no place owns (see [shareRepeatedPages]). own holds the object numbers
+// of the pages copier writes.
+func (s *sourceCopies) share(ctx context.Context, copier *writer.Copier, walk *shareWalk, own map[int]bool) error {
+	s.settle()
+	nodes := walk.nodes
+	for walked := 0; len(walk.queue) > 0; walked++ {
 		if walked%shareWalkCheckInterval == 0 {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("sharing the objects of a repeated page: %w", err)
 			}
 		}
-		num := queue[0]
-		queue = queue[1:]
+		num := walk.queue[0]
+		walk.queue = walk.queue[1:]
 		node := nodes[num]
 		if copier.StandsIn(num) {
 			// Another page of the output, already its first copy.
 			continue
 		}
-		_, firstOverride := first.Override(num)
 		value, override := copier.Override(num)
-		if firstOverride || override {
+		if s.patched[num] || override {
 			// The two copies read different objects here, or may, so the
 			// first copy's is not this one's.
 			node.owned = true
 		}
 		if !override {
-			resolved, err := doc.Resolve(ctx, ast.PdfIndirectRef{ObjectNum: num})
+			resolved, err := s.doc.Resolve(ctx, ast.PdfIndirectRef{ObjectNum: num})
 			if err != nil {
 				if ctx.Err() != nil {
 					return fmt.Errorf("sharing the objects of a repeated page: %w", err)
@@ -208,7 +289,7 @@ func shareRepeatedPages(ctx context.Context, doc *document.Document, first, copi
 				continue
 			}
 			value = resolved
-			node.shareable = !firstOverride
+			node.shareable = !s.patched[num]
 		}
 		dict := objectDict(value)
 		if ownedByOnePlace(dict) {
@@ -220,9 +301,7 @@ func shareRepeatedPages(ctx context.Context, doc *document.Document, first, copi
 			node.owned = true
 			continue
 		}
-		for _, ref := range referencesIn(value) {
-			visit(ref.ObjectNum, num)
-		}
+		walk.follow(value, num)
 	}
 
 	var owned []int
@@ -242,13 +321,12 @@ func shareRepeatedPages(ctx context.Context, doc *document.Document, first, copi
 		}
 	}
 
-	mapping := first.Mapping()
 	for _, num := range slices.Sorted(maps.Keys(nodes)) {
 		node := nodes[num]
-		if node.owned || !node.shareable || copier.StandsIn(num) || first.StandsIn(num) {
+		if node.owned || !node.shareable || copier.StandsIn(num) {
 			continue
 		}
-		if dst, copied := mapping[num]; copied {
+		if dst, copied := s.objects[num]; copied {
 			copier.MapTo(num, ast.PdfIndirectRef{ObjectNum: dst})
 		}
 	}
@@ -265,32 +343,6 @@ func objectDict(obj ast.PdfObject) ast.PdfDict {
 		return v.Dict
 	}
 	return nil
-}
-
-// referencesIn returns the indirect references obj holds, in its direct
-// arrays and dictionaries, a stream's dictionary included.
-func referencesIn(obj ast.PdfObject) []ast.PdfIndirectRef {
-	var refs []ast.PdfIndirectRef
-	stack := []ast.PdfObject{obj}
-	for len(stack) > 0 {
-		top := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		switch v := top.(type) {
-		case ast.PdfIndirectRef:
-			if v.ObjectNum > 0 {
-				refs = append(refs, v)
-			}
-		case ast.PdfArray:
-			stack = append(stack, v...)
-		case ast.PdfDict:
-			for _, key := range slices.Sorted(maps.Keys(v)) {
-				stack = append(stack, v[key])
-			}
-		case ast.PdfStream:
-			stack = append(stack, v.Dict)
-		}
-	}
-	return refs
 }
 
 // isPageTreeObject reports whether dict is a page or a page tree node by its

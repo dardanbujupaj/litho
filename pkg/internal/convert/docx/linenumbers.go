@@ -164,10 +164,11 @@ func (p *pages) linesPlaced(lines []layout.NumberedLine) {
 	}
 }
 
-// lineNumberNodes returns the boxes of the line numbers of page index,
-// right-aligned to their distance from the text, their baselines on their
-// lines', in the document's default run properties and the Line Number
-// character style (17.6.8: Word formats the numbers in that style).
+// lineNumberNodes returns the boxes of the line numbers of page index, at
+// their distance from the text, right-aligned left of it and left-aligned
+// right of it, their baselines on their lines', in the document's default
+// run properties and the Line Number character style (17.6.8: Word
+// formats the numbers in that style).
 func (p *pages) lineNumberNodes(index int) []*layout.Node {
 	marks := p.lineMarks[index]
 	if len(marks) == 0 {

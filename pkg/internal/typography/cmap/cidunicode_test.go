@@ -3,6 +3,8 @@ package cmap
 import (
 	"context"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // TestWithCIDValuesAsUnicode pins that a /ToUnicode program written as an
@@ -21,7 +23,7 @@ func TestWithCIDValuesAsUnicode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	got, err := WithCIDValuesAsUnicode(context.Background(), c, data)
+	got, err := WithCIDValuesAsUnicode(context.Background(), c, data, models.Limits{})
 	if err != nil {
 		t.Fatalf("WithCIDValuesAsUnicode: %v", err)
 	}
@@ -58,7 +60,7 @@ func TestWithCIDValuesAsUnicode_IdentityProgram(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	got, err := WithCIDValuesAsUnicode(context.Background(), c, data)
+	got, err := WithCIDValuesAsUnicode(context.Background(), c, data, models.Limits{})
 	if err != nil {
 		t.Fatalf("WithCIDValuesAsUnicode: %v", err)
 	}
@@ -83,7 +85,7 @@ func TestWithCIDValuesAsUnicode_TruncatedCodeYieldsToTheLowest(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	for range 50 {
-		got, err := WithCIDValuesAsUnicode(context.Background(), c, data)
+		got, err := WithCIDValuesAsUnicode(context.Background(), c, data, models.Limits{})
 		if err != nil {
 			t.Fatalf("WithCIDValuesAsUnicode: %v", err)
 		}

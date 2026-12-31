@@ -6,12 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"path"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/offcrypto"
@@ -121,8 +121,14 @@ type Package struct {
 	enc      map[string]*EncryptionData
 	password string
 	mu       sync.Mutex
-	// padded holds what each padded entry was parsed into ([office.PaddedPart]).
-	padded map[string]parsedEntry
+	// parsed holds what each entry that is not parsed again was parsed into:
+	// a padded one ([office.PaddedPart]) and a malformed one.
+	parsed map[string]parsedEntry
+	// charts holds the charts [ParseChart] was asked for twice, by their
+	// directory, and those it was asked for once, nil.
+	charts map[string]*chart.Chart
+	// mediaTypes holds the media types of Manifest, by the entry's name.
+	mediaTypes map[string]string
 }
 
 // parsedEntry is what an entry was parsed into.
@@ -147,9 +153,9 @@ var zipMagic = []byte("PK\x03\x04")
 // decrypted and opened in its place.
 //
 // It fails with office.ErrMalformed for anything else, office.ErrEncrypted
-// for a package whose content or styles are encrypted and opts.Password
-// is empty or does not open, limits.ErrInputTooLarge past the caps, and
-// ctx's error when ctx ends first.
+// when opts.Password is empty or does not open an encrypted entry Open
+// reads, limits.ErrInputTooLarge past the caps, and ctx's error when ctx
+// ends first.
 func Open(ctx context.Context, data []byte, opts Options) (*Package, error) {
 	return OpenSource(ctx, office.NewSource(data), opts)
 }
@@ -203,7 +209,7 @@ func openZip(ctx context.Context, src *office.Source, opts Options, outer bool) 
 	if err := office.CheckParsedBytes(zr.File, opts.MaxParsed); err != nil {
 		return nil, err
 	}
-	p := &Package{files: make(map[string]*zip.File, len(zr.File)), enc: map[string]*EncryptionData{}, password: password}
+	p := &Package{files: make(map[string]*zip.File, len(zr.File)), enc: map[string]*EncryptionData{}, mediaTypes: map[string]string{}, password: password}
 	for _, f := range zr.File {
 		name := strings.TrimPrefix(path.Clean("/"+f.Name), "/")
 		if _, dup := p.files[name]; !dup {
@@ -237,7 +243,7 @@ func openZip(ctx context.Context, src *office.Source, opts Options, outer bool) 
 		if !bytes.HasPrefix(inner, zipMagic) {
 			return nil, fmt.Errorf("%w: the encrypted package is not a zip archive", office.ErrMalformed)
 		}
-		q, err := openZip(ctx, office.NewSource(inner), Options{Password: password}, false)
+		q, err := openZip(ctx, office.NewSource(inner), Options{Password: password, MaxParsed: opts.MaxParsed}, false)
 		if err != nil {
 			return nil, fmt.Errorf("opening the encrypted package: %w", err)
 		}
@@ -328,7 +334,7 @@ func (p *Package) ParseFile(ctx context.Context, name string) (*Element, error) 
 func (p *Package) parseFile(ctx context.Context, name string) (*Element, *office.TreeHold, error) {
 	name = cleanName(name)
 	p.mu.Lock()
-	kept, ok := p.padded[name]
+	kept, ok := p.parsed[name]
 	p.mu.Unlock()
 	if ok {
 		return kept.root, new(office.TreeHold), kept.err
@@ -343,7 +349,7 @@ func (p *Package) parseFile(ctx context.Context, name string) (*Element, *office
 		// The decrypted entry is held while it is parsed.
 		mem := limits.BudgetFrom(ctx)
 		if err := mem.ChargeUnits(int64(len(data)), 1, "decrypted package parts"); err != nil {
-			return nil, nil, fmt.Errorf("reading %s: %w", name, err)
+			return nil, nil, fmt.Errorf("reading %s: %w", warn.Shown(name), err)
 		}
 		defer mem.Release(int64(len(data)))
 		in = office.NewTokenReader(bytes.NewReader(data), limits.BudgetFrom(ctx))
@@ -354,12 +360,15 @@ func (p *Package) parseFile(ctx context.Context, name string) (*Element, *office
 		}
 		defer func() { _ = rc.Close() }() // a read-only zip entry reports nothing worth handling on close
 		in = office.NewTokenReader(rc, limits.BudgetFrom(ctx))
-		read = func() int64 { return rc.n }
+		read = rc.Inflated
 	}
 	el, hold, err := parseXML(ctx, in)
 	if err != nil {
-		err = fmt.Errorf("parsing %s: %w", name, err)
-		if errors.Is(err, office.ErrMalformed) && office.PaddedPart(read(), nil) {
+		err = fmt.Errorf("parsing %s: %w", warn.Shown(name), err)
+		// Kept whatever the entry's size: a document that names a malformed
+		// object many times asks for it again each time. A cancellation says
+		// nothing about the entry.
+		if errors.Is(err, office.ErrMalformed) && ctx.Err() == nil {
 			p.keep(name, nil, err)
 		}
 		return nil, nil, err
@@ -375,10 +384,10 @@ func (p *Package) parseFile(ctx context.Context, name string) (*Element, *office
 func (p *Package) keep(name string, root *Element, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.padded == nil {
-		p.padded = map[string]parsedEntry{}
+	if p.parsed == nil {
+		p.parsed = map[string]parsedEntry{}
 	}
-	p.padded[name] = parsedEntry{root, err}
+	p.parsed[name] = parsedEntry{root, err}
 }
 
 // errNoEntry reports a package entry that does not exist.
@@ -438,18 +447,18 @@ func (p *Package) readEncrypted(ctx context.Context, name string, ed *Encryption
 	}
 	rc, err := f.OpenRaw()
 	if err != nil {
-		return nil, fmt.Errorf("%w: opening the package entry %s: %w", office.ErrMalformed, name, err)
+		return nil, fmt.Errorf("%w: opening the package entry %s: %w", office.ErrMalformed, warn.Shown(name), err)
 	}
 	stored, err := office.ReadEntry(ctx, limits.BudgetFrom(ctx), rc, name, f.CompressedSize64, f.CompressedSize64)
 	if limits.Stops(err) {
 		return nil, err
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: reading the package entry %s: %w", office.ErrMalformed, name, err)
+		return nil, fmt.Errorf("%w: reading the package entry %s: %w", office.ErrMalformed, warn.Shown(name), err)
 	}
 	data, err := offcrypto.OpenODFEntry(ctx, stored, ed.params(), p.password)
 	if err != nil {
-		return nil, fmt.Errorf("decrypting the package entry %s: %w", name, err)
+		return nil, fmt.Errorf("decrypting the package entry %s: %w", warn.Shown(name), err)
 	}
 	return data, nil
 }
@@ -463,60 +472,20 @@ func (p *Package) readRaw(ctx context.Context, name string) ([]byte, error) {
 	defer func() { _ = rc.Close() }() // a read-only zip entry reports nothing worth handling on close
 	data, err := office.ReadEntry(ctx, limits.BudgetFrom(ctx), rc, name, p.files[name].CompressedSize64, p.files[name].UncompressedSize64)
 	if err != nil {
-		return nil, err // entryReader's errors name the entry already
+		return nil, err // the entry's errors name it already
 	}
 	return data, nil
 }
 
-// open opens the entry name for reading as it inflates: the reader fails
-// with limits.ErrInputTooLarge one byte past office.EntryRoom, and with
-// office.ErrMalformed for an entry that does not inflate.
-func (p *Package) open(ctx context.Context, name string) (*entryReader, error) {
+// open opens the entry name for reading as it inflates, as
+// [office.OpenEntry] does.
+func (p *Package) open(ctx context.Context, name string) (*office.EntryReader, error) {
 	f := p.files[name]
 	if f == nil {
 		return nil, fmt.Errorf("%w: %s", errNoEntry, warn.Shown(name))
 	}
-	rc, err := f.Open()
-	if err != nil {
-		return nil, fmt.Errorf("%w: opening the package entry %s: %w", office.ErrMalformed, name, err)
-	}
-	mem := limits.BudgetFrom(ctx)
-	return &entryReader{ctx: ctx, rc: rc, mem: mem, name: name, room: office.EntryRoom(mem)}, nil
+	return office.OpenEntry(ctx, f, name)
 }
-
-// entryReader reads an entry as it inflates, failing one byte past room,
-// whatever the entry's header declares, and once ctx ends.
-type entryReader struct {
-	ctx  context.Context //nolint:containedctx // lives for one reading of the entry
-	rc   io.ReadCloser
-	mem  *limits.Budget
-	name string
-	room int64
-	n    int64
-}
-
-func (r *entryReader) Read(b []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	if r.n > r.room {
-		return 0, office.EntryTooLarge(r.mem, r.name)
-	}
-	if left := r.room + 1 - r.n; int64(len(b)) > left {
-		b = b[:left]
-	}
-	n, err := r.rc.Read(b)
-	r.n += int64(n)
-	if r.n > r.room {
-		return n, office.EntryTooLarge(r.mem, r.name)
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		return n, fmt.Errorf("%w: reading the package entry %s: %w", office.ErrMalformed, r.name, err)
-	}
-	return n, err // io.EOF ends the entry and must stay unwrapped
-}
-
-func (r *entryReader) Close() error { return r.rc.Close() } // a read-only zip entry has nothing to flush
 
 // parseManifest reads META-INF/manifest.xml (ODF 1.3, Part 2, 4).
 func (p *Package) parseManifest(ctx context.Context, data []byte) error {
@@ -546,6 +515,10 @@ func (p *Package) parseManifest(ctx context.Context, data []byte) error {
 			p.MimeType = e.MediaType
 		}
 		p.Manifest = append(p.Manifest, e)
+		name := cleanName(e.FullPath)
+		if _, listed := p.mediaTypes[name]; !listed {
+			p.mediaTypes[name] = e.MediaType
+		}
 	}
 	return nil
 }

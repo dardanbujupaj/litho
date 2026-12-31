@@ -28,7 +28,7 @@ func (img *Image) Check(ctx context.Context, chs []Channel) (settled bool, err e
 		return true, err
 	}
 	settled = true
-	budget := &blockBudget{}
+	budget := img.newBlockBudget(0)
 	for _, t := range img.cs.tiles {
 		if t == nil {
 			continue

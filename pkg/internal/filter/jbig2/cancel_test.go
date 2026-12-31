@@ -55,10 +55,10 @@ type oneStrip struct {
 	read int
 }
 
-func (*oneStrip) deltaT() (int64, error)          { return 0, nil }
-func (*oneStrip) firstS() (int64, error)          { return 0, nil }
-func (*oneStrip) symbolID() (int64, error)        { return 0, nil }
-func (*oneStrip) chargeBuffer(int64, int64) error { return nil }
+func (*oneStrip) deltaT() (int64, error)   { return 0, nil }
+func (*oneStrip) firstS() (int64, error)   { return 0, nil }
+func (*oneStrip) symbolID() (int64, error) { return 0, nil }
+func (*oneStrip) charges() *budget         { return &budget{} }
 func (s *oneStrip) deltaS() (int64, bool, error) {
 	s.read++
 	return 0, true, nil

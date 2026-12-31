@@ -74,6 +74,13 @@ const maxLineWidth = 1 << 16
 // glyph positions are rescaled to the exact size after shaping.
 const maxShapingUnitsPerPoint = 64
 
+// maxShapingSize is the largest size, in shaping units, text is handed to
+// go-text at: larger text is shaped at fewer units a point. Overflow guard,
+// not spec-mandated: go-text's HarfBuzz multiplies a 16-bit glyph metric by
+// 64 times the size in a 32-bit integer, which holds for every metric up to
+// 1,024 units.
+const maxShapingSize = 1000
+
 // maxWordRunes bounds the characters go-text's line wrapper sees between two
 // break opportunities. Complexity guard, not spec-mandated: the wrapper
 // rescans the text up to the next opportunity for every line it ends inside
@@ -134,6 +141,22 @@ type Line struct {
 	Ascent, Descent float64
 	// LineGap is the largest line gap of the faces on the line.
 	LineGap float64
+}
+
+// At returns the glyph runs of the line, copies whose baseline starts at
+// (x, y), but for those of a fully transparent color, which paint nothing
+// and the composition model refuses.
+func (l *Line) At(x, y float64) []typeset.Fragment {
+	out := make([]typeset.Fragment, 0, len(l.Runs))
+	for _, run := range l.Runs {
+		if run.Color.A <= 0 {
+			continue
+		}
+		t := *run
+		t.Origin = typeset.Point{X: x + run.Origin.X, Y: y}
+		out = append(out, &t)
+	}
+	return out
 }
 
 // Report records what a [Fonts.Layout] call could not draw faithfully.
@@ -407,14 +430,14 @@ type resolveKey struct {
 
 // newLayoutState resolves the styles of runs. The shaping scale is the
 // finest power of two, up to [maxShapingUnitsPerPoint], at which the
-// largest size stays within [maxFontSize] units.
+// largest size stays within [maxShapingSize] units.
 func newLayoutState(f *Fonts, runs []Run, mem *limits.Budget) (*layoutState, error) {
 	largest := 0.0
 	for _, r := range runs {
 		largest = max(largest, r.Style.Size)
 	}
 	unit := float64(maxShapingUnitsPerPoint)
-	for unit > 1 && largest*unit > maxFontSize {
+	for largest*unit > maxShapingSize {
 		unit /= 2
 	}
 	st := &layoutState{

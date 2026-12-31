@@ -66,6 +66,36 @@ func TestSniff_TellsAnSVGWhoseRootHasAPrefix(t *testing.T) {
 	}
 }
 
+// TestSniff_TellsAnSVGInUTF16 checks that an SVG written in UTF-16 is told
+// by its root, as one in UTF-8 is, and no other text in UTF-16 is.
+func TestSniff_TellsAnSVGInUTF16(t *testing.T) {
+	wide := func(s string, big bool) []byte {
+		out := []byte{0xFF, 0xFE}
+		if big {
+			out = []byte{0xFE, 0xFF}
+		}
+		for _, c := range []byte(s) {
+			if big {
+				out = append(out, 0, c)
+			} else {
+				out = append(out, c, 0)
+			}
+		}
+		return out
+	}
+	for in, want := range map[string]Format{
+		`<?xml version="1.0" encoding="UTF-16"?><!-- c --><svg/>`: SVG,
+		`<?xml version="1.0" encoding="UTF-16"?><html/>`:          Unknown,
+		"svg": Unknown,
+	} {
+		for _, big := range []bool{false, true} {
+			if got := Sniff(wide(in, big)); got != want {
+				t.Errorf("%s, big-endian %v: %v, want %v", in, big, got, want)
+			}
+		}
+	}
+}
+
 // TestSniff_TellsAnSVGPastALongProlog locks that an SVG whose XML
 // declaration, comments or processing instructions run past
 // [svgHeadBytes], as a licence comment does, is told as SVG, and that

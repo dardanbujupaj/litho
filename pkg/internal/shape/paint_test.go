@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 func TestPresetDash(t *testing.T) {
@@ -91,10 +93,69 @@ func TestStroke_Arrowheads(t *testing.T) {
 	}
 }
 
+// TestStroke_ArrowheadsPastTheLine checks a line shorter than its arrowheads:
+// each arrowhead is drawn at its own end, whatever the other covers, and the
+// line stays between its ends, or is gone when they cover it.
+//
+// # Corpus evidence
+//
+//   - probe, pptx: the pinned image's PDF draws both arrowheads of 4 pt lines 5
+//     and 12 pt long under triangles of 20 pt, and nothing past them.
+func TestStroke_ArrowheadsPastTheLine(t *testing.T) {
+	t.Parallel()
+	pt := func(x, y float64) [3]typeset.Point { return [3]typeset.Point{{X: x, Y: y}} }
+	short := []typeset.PathOp{{Kind: typeset.MoveTo, P: pt(0, 0)}, {Kind: typeset.LineTo, P: pt(5, 0)}}
+	bent := []typeset.PathOp{{Kind: typeset.MoveTo, P: pt(-50, 0)}, {Kind: typeset.LineTo, P: pt(0, 0)}, {Kind: typeset.LineTo, P: pt(0, 5)}}
+	curved := []typeset.PathOp{
+		{Kind: typeset.MoveTo, P: pt(0, 0)},
+		{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: 1}, {X: 4}, {X: 5}}},
+	}
+	big := func(k ArrowKind) Arrowhead { return Arrowhead{Kind: k, Width: ArrowLarge, Length: ArrowLarge} }
+	for _, tc := range []struct {
+		name string
+		ops  []typeset.PathOp
+		line Line
+		// tips are the arrowheads' tips; body is whether a line is left, and
+		// end its last point.
+		tips []typeset.Point
+		body bool
+		end  typeset.Point
+	}{
+		{"one arrowhead", short, Line{Width: 4, Tail: big(ArrowTriangle)}, []typeset.Point{{X: 5}}, false, typeset.Point{}},
+		{"two arrowheads", short, Line{Width: 4, Head: big(ArrowTriangle), Tail: big(ArrowTriangle)}, []typeset.Point{{}, {X: 5}}, false, typeset.Point{}},
+		{"the bands of a line", short, Line{Width: 4, Compound: CompoundDouble, Head: big(ArrowOpen), Tail: big(ArrowOpen)}, []typeset.Point{{}, {X: 5}}, false, typeset.Point{}},
+		{"a last segment", bent, Line{Width: 4, Tail: big(ArrowTriangle)}, []typeset.Point{{Y: 5}}, true, typeset.Point{}},
+		{"a curve", curved, Line{Width: 4, Tail: big(ArrowTriangle)}, []typeset.Point{{X: 5}}, true, typeset.Point{}},
+	} {
+		tc.line.Color = typeset.Color{A: 1}
+		frags := Stroke(tc.ops, tc.line)
+		if tc.body {
+			ops := frags[0].(*typeset.Path).Ops
+			if end := pathEnd(ops[len(ops)-1]); math.Abs(end.X-tc.end.X) > 1e-9 || math.Abs(end.Y-tc.end.Y) > 1e-9 {
+				t.Errorf("%s: the line ends at %v, want %v", tc.name, end, tc.end)
+			}
+			frags = frags[1:]
+		}
+		if len(frags) != len(tc.tips) {
+			t.Errorf("%s: %d arrowheads, want %d", tc.name, len(frags), len(tc.tips))
+			continue
+		}
+		for i, want := range tc.tips {
+			if p := frags[i].(*typeset.Path); p.Fill == nil || p.Ops[0].P[0] != want {
+				t.Errorf("%s: arrowhead %d at %v, want %v", tc.name, i, p.Ops[0].P[0], want)
+			}
+		}
+	}
+	// A line of no length keeps the dot its caps draw.
+	if got := Stroke([]typeset.PathOp{short[0], {Kind: typeset.LineTo, P: pt(0, 0)}}, Line{Width: 4, Cap: typeset.RoundCap, Tail: big(ArrowOval)}); len(got) != 1 {
+		t.Errorf("a line of no length: %d fragments, want 1", len(got))
+	}
+}
+
 func TestFill_Gradient(t *testing.T) {
 	box := typeset.Rect{X: 0, Y: 0, Width: 200, Height: 100}
 	stops := []typeset.ColorStop{{Offset: 0.8, Color: typeset.Color{B: 1, A: 1}}, {Offset: 0.2, Color: typeset.Color{R: 1, A: 1}}}
-	f := Fill(RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops, Angle: 90})
+	f := Fill(typeset.RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops, Angle: 90})
 	sh := f[0].(*typeset.Path).Fill.Shading
 	if sh.Kind != typeset.Axial || math.Abs(sh.From.X-100) > 1e-9 || math.Abs(sh.From.Y) > 1e-9 || math.Abs(sh.To.Y-100) > 1e-9 {
 		t.Errorf("axial %v to %v", sh.From, sh.To)
@@ -103,16 +164,33 @@ func TestFill_Gradient(t *testing.T) {
 		t.Errorf("stops %v", sh.Stops)
 	}
 	// At 0 degrees the axis spans the width.
-	sh = Fill(RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops})[0].(*typeset.Path).Fill.Shading
+	sh = Fill(typeset.RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops})[0].(*typeset.Path).Fill.Shading
 	if sh.From != (typeset.Point{X: 0, Y: 50}) || sh.To != (typeset.Point{X: 200, Y: 50}) {
 		t.Errorf("0 degrees: %v to %v", sh.From, sh.To)
 	}
-	sh = Fill(RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops, Radial: true})[0].(*typeset.Path).Fill.Shading
+	sh = Fill(typeset.RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops, Radial: true})[0].(*typeset.Path).Fill.Shading
 	if sh.Kind != typeset.Radial || sh.Transform.E != 100 || sh.Transform.F != 50 {
 		t.Errorf("radial %+v", sh)
 	}
-	// A box without area: the first stop, flat.
-	flat := Fill(RectOps(box), typeset.Rect{Width: 10}, Paint{Kind: PaintGradient, Stops: stops})
+	// The ellipses keep their size about another centre; the circle goes
+	// through the corners of its tile rectangle, of the box for none.
+	for name, tt := range map[string]struct {
+		p    Paint
+		want typeset.Matrix
+	}{
+		"ellipse off the middle": {Paint{Radial: true, Off: [2]float64{-0.5, 1}}, typeset.Matrix{A: box.Width / math.Sqrt2, D: box.Height / math.Sqrt2, E: box.X + box.Width/4, F: box.Y + box.Height}},
+		"circle":                 {Paint{Radial: true, Circle: true, Off: [2]float64{1, 1}}, typeset.Matrix{A: math.Hypot(box.Width, box.Height) / 2, D: math.Hypot(box.Width, box.Height) / 2, E: 100, F: 50}},
+		"circle of a tile":       {Paint{Radial: true, Circle: true, Tile: [4]float64{-1, -1, 0, 0}}, typeset.Matrix{A: math.Hypot(box.Width, box.Height), D: math.Hypot(box.Width, box.Height), E: box.X, F: box.Y}},
+		"circle of no tile":      {Paint{Radial: true, Circle: true, Tile: [4]float64{0.5, 0, 0.5, 0}}, typeset.Matrix{A: math.Hypot(box.Width, box.Height) / 2, D: math.Hypot(box.Width, box.Height) / 2, E: 100, F: 50}},
+	} {
+		tt.p.Kind, tt.p.Stops = PaintGradient, stops
+		m := Fill(typeset.RectOps(box), box, tt.p)[0].(*typeset.Path).Fill.Shading.Transform
+		if math.Abs(m.A-tt.want.A) > 1e-9 || math.Abs(m.D-tt.want.D) > 1e-9 || math.Abs(m.E-tt.want.E) > 1e-9 || math.Abs(m.F-tt.want.F) > 1e-9 {
+			t.Errorf("%s: %+v, want %+v", name, m, tt.want)
+		}
+	}
+	// A box without a length along the gradient: the first stop, flat.
+	flat := Fill(typeset.RectOps(box), typeset.Rect{Height: 10}, Paint{Kind: PaintGradient, Stops: stops})
 	if p := flat[0].(*typeset.Path); p.Fill.Shading != nil || p.Fill.Color.R != 1 {
 		t.Errorf("flat %+v", p.Fill)
 	}
@@ -120,7 +198,7 @@ func TestFill_Gradient(t *testing.T) {
 
 func TestFill_Kinds(t *testing.T) {
 	box := typeset.Rect{Width: 60, Height: 30}
-	ops := RectOps(box)
+	ops := typeset.RectOps(box)
 	if f := Fill(ops, box, Paint{Kind: PaintSolid, Color: typeset.Color{G: 1, A: 1}}); len(f) != 1 || f[0].(*typeset.Path).Fill.Rule != FillRule {
 		t.Errorf("solid %v", f)
 	}
@@ -175,7 +253,7 @@ func TestShade(t *testing.T) {
 }
 
 func TestSplitOpen(t *testing.T) {
-	ops := slices.Concat(RectOps(typeset.Rect{Width: 1, Height: 1}), line())
+	ops := slices.Concat(typeset.RectOps(typeset.Rect{Width: 1, Height: 1}), line())
 	got := splitOpen(Path{Ops: ops, Fill: true, Stroke: true})
 	if len(got) != 2 || len(got[0].Ops) != 5 || got[0].Stroke || got[1].Fill || len(got[1].Ops) != 7 {
 		t.Errorf("%+v", got)
@@ -196,7 +274,7 @@ func TestFill_FarFromOrigin(t *testing.T) {
 	}
 	for name, p := range paints {
 		done := make(chan []typeset.Fragment, 1)
-		go func() { done <- Fill(RectOps(box), box, p) }()
+		go func() { done <- Fill(typeset.RectOps(box), box, p) }()
 		select {
 		case f := <-done:
 			if len(f) == 0 {
@@ -244,7 +322,7 @@ func TestFill_RectGradient(t *testing.T) {
 func TestGradientStroke(t *testing.T) {
 	ops := []typeset.PathOp{{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: 0, Y: 10}}}, {Kind: typeset.LineTo, P: [3]typeset.Point{{X: 100, Y: 10}}}}
 	stops := []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 1}}, {Offset: 1, Color: typeset.Color{B: 1, A: 1}}}
-	frags := GradientStroke(ops, Line{Width: 4}, Paint{Kind: PaintGradient, Stops: stops}, typeset.Rect{Width: 100, Height: 20})
+	frags := GradientStroke(nil, ops, Line{Width: 4}, Paint{Kind: PaintGradient, Stops: stops}, typeset.Rect{Width: 100, Height: 20})
 	if len(frags) != 1 {
 		t.Fatalf("%d fragments", len(frags))
 	}
@@ -261,8 +339,42 @@ func TestGradientStroke(t *testing.T) {
 	if math.Abs(y0-8) > 1e-6 || math.Abs(y1-12) > 1e-6 {
 		t.Errorf("outline spans y %v..%v, want 8..12", y0, y1)
 	}
-	if GradientStroke(ops, Line{}, Paint{}, typeset.Rect{}) != nil {
+	if GradientStroke(nil, ops, Line{}, Paint{}, typeset.Rect{}) != nil {
 		t.Error("a line of no width painted")
+	}
+}
+
+// TestFill_GradientAxis checks the axis of a linear gradient scaled to its
+// box, and of one that does not follow the turn of its box.
+func TestFill_GradientAxis(t *testing.T) {
+	t.Parallel()
+	box := typeset.Rect{X: 10, Y: 20, Width: 90, Height: 50}
+	stops := []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 1}}, {Offset: 1, Color: typeset.Color{B: 1, A: 1}}}
+	for _, tc := range []struct {
+		name string
+		p    Paint
+		// page is the direction on the page of box turned by turn, length
+		// the axis's.
+		turn, page, length float64
+	}{
+		{"unscaled", Paint{Angle: 45}, 0, 45, 140 / math.Sqrt2},
+		// Across the diagonal: tan = 90/50.
+		{"scaled", Paint{Angle: 45, Scaled: true}, 0, 60.945395900922854, 2 * 90 * 50 / math.Hypot(90, 50)},
+		{"scaled along a side", Paint{Angle: 180, Scaled: true}, 0, 180, 90},
+		{"turned", Paint{Angle: 90}, 30, 120, 50},
+		{"upright", Paint{Angle: 90, Upright: 30}, 30, 90, 45 + 25*math.Sqrt(3)},
+		{"upright, a quarter", Paint{Angle: 45, Scaled: true, Upright: 90}, 90, 29.054604099077146, 2 * 90 * 50 / math.Hypot(90, 50)},
+	} {
+		tc.p.Kind, tc.p.Stops = PaintGradient, stops
+		sh := Fill(typeset.RectOps(box), box, tc.p)[0].(*typeset.Path).Fill.Shading
+		dx, dy := sh.To.X-sh.From.X, sh.To.Y-sh.From.Y
+		page := math.Atan2(dy, dx)*180/math.Pi + tc.turn
+		if math.Abs(math.Remainder(page-tc.page, 360)) > 1e-9 || math.Abs(math.Hypot(dx, dy)-tc.length) > 1e-9 {
+			t.Errorf("%s: %v degrees, %v long, want %v and %v", tc.name, page, math.Hypot(dx, dy), tc.page, tc.length)
+		}
+		if x, y := (sh.From.X+sh.To.X)/2, (sh.From.Y+sh.To.Y)/2; math.Abs(x-55) > 1e-9 || math.Abs(y-45) > 1e-9 {
+			t.Errorf("%s: about (%v, %v), want the centre (55, 45)", tc.name, x, y)
+		}
 	}
 }
 
@@ -301,5 +413,22 @@ func TestFill_UprightPicture(t *testing.T) {
 				t.Errorf("%+v: turned back", p)
 			}
 		}
+	}
+}
+
+// TestGradientStrokeOfManyDashes checks that a gradient line of 840,000 dashes,
+// whose outline takes 4.2 million points, is painted with its gradient.
+func TestGradientStrokeOfManyDashes(t *testing.T) {
+	const dashes = 840_000
+	ops := []typeset.PathOp{{Kind: typeset.MoveTo}, {Kind: typeset.LineTo, P: [3]typeset.Point{{X: 2 * dashes}}}}
+	stops := []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 1}}, {Offset: 1, Color: typeset.Color{B: 1, A: 1}}}
+	_, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	frags := GradientStroke(mem, ops, Line{Width: 1, Dash: []float64{1}}, Paint{Kind: PaintGradient, Stops: stops}, typeset.Rect{Width: 2 * dashes, Height: 1})
+	if len(frags) != 1 || mem.Err() != nil {
+		t.Fatalf("%d fragments, %v", len(frags), mem.Err())
+	}
+	if n := len(frags[0].(*typeset.Path).Ops); n <= 1<<22 {
+		t.Errorf("%d operations, want more than %d", n, 1<<22)
 	}
 }

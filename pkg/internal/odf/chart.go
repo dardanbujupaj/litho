@@ -39,37 +39,91 @@ const chartFont = "Liberation Sans"
 // [warn.ChartNoCache]. What the styles leave unset takes LibreOffice's chart
 // defaults: Liberation Sans text, its twelve series colours.
 //
+// A chart the document names again is read twice at most: the calls after the
+// first return copies that share what [chart.Chart.Share] says, for the caller
+// to set the fields of.
+//
 // It fails with an error [IsNotExist] reports when the object has no
 // content.xml, office.ErrMalformed when it holds no chart, and wraps the
-// errors of [Package.ReadFile] and [ParseXML].
+// errors of [Package.ReadFile] and [ParseXML]. A styles.xml that does not
+// parse is reported, and the chart takes the defaults.
 func ParseChart(ctx context.Context, pkg *Package, dir string) (*chart.Chart, error) {
 	dir = strings.TrimSuffix(cleanName(dir), "/")
-	content, err := pkg.ParseFile(ctx, path.Join(dir, "content.xml"))
+	kept, asked := pkg.chart(dir)
+	if kept != nil {
+		return kept.Share(), nil
+	}
+	content, hold, err := pkg.parseFile(ctx, path.Join(dir, "content.xml"))
 	if IsNotExist(err) {
 		return nil, err
 	}
 	if err != nil {
-		return nil, fmt.Errorf("parsing the chart %s: %w", dir, err)
+		return nil, fmt.Errorf("reading the chart: %w", err)
 	}
-	// A chart reads without its styles document, missing or not, as
-	// LibreOffice's defaults.
-	var styles *Element
-	if s, err := pkg.ParseFile(ctx, path.Join(dir, "styles.xml")); err == nil {
-		styles = s
+	// The chart keeps strings of the trees, none of their elements.
+	defer hold.Keep(0)
+	// A chart reads without its styles document as LibreOffice's defaults.
+	styles, stylesHold, err := pkg.parseFile(ctx, path.Join(dir, "styles.xml"))
+	unread := err != nil && !IsNotExist(err)
+	switch {
+	case unread && limits.Stops(err):
+		return nil, fmt.Errorf("reading the chart: %w", err)
+	case err != nil:
+		styles = nil
+	default:
+		defer stylesHold.Keep(0)
 	}
-	return ChartFromDocument(ctx, content, styles)
+	c, err := ChartFromDocument(ctx, content, styles)
+	if err != nil {
+		return nil, err
+	}
+	if unread {
+		c.Warnings = append(c.Warnings, typeset.Warning{Code: warn.PartMalformed, Effect: warn.Approximated, Message: "a chart's styles do not parse; its text and its data take their default styles"})
+	}
+	if !asked {
+		pkg.keepChart(dir, nil)
+		return c, nil
+	}
+	pkg.keepChart(dir, c)
+	return c.Share(), nil
+}
+
+// chart returns the chart kept for the directory dir, nil for none, and
+// whether [ParseChart] was asked for it before. A chart its document names
+// once is not kept: it would stay in memory for nothing.
+func (p *Package) chart(dir string) (c *chart.Chart, asked bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, asked = p.charts[dir]
+	return c, asked
+}
+
+// keepChart keeps c, or that it was asked for when c is nil, for the
+// directory dir.
+func (p *Package) keepChart(dir string, c *chart.Chart) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.charts == nil {
+		p.charts = map[string]*chart.Chart{}
+	}
+	if p.charts[dir] == nil {
+		p.charts[dir] = c
+	}
 }
 
 // ChartFromDocument reads a chart from its parsed content document, an
 // office:document-content root or the office:document a flat document
 // embeds in its draw:object, and its styles document, nil for none. The
-// points it styles are charged to the budget ctx carries.
+// points it styles are charged to the budget ctx carries. It fails with
+// office.ErrMalformed when content holds no chart, with the budget's error
+// when the budget refuses what the chart holds, and with ctx's error once
+// ctx ends.
 func ChartFromDocument(ctx context.Context, content, styles *Element) (*chart.Chart, error) {
 	ch := Section(content, "body").Child(NSOffice, "chart").Child(NSChart, "chart")
 	if ch == nil {
 		return nil, fmt.Errorf("%w: the object holds no chart:chart", office.ErrMalformed)
 	}
-	r := &chartReader{styles: map[string]*Element{}, formats: DataStylesOf(content, styles), c: &chart.Chart{}, mem: limits.BudgetFrom(ctx)}
+	r := &chartReader{ctx: ctx, styles: map[string]*Element{}, formats: DataStylesOf(content, styles), c: &chart.Chart{}, mem: limits.BudgetFrom(ctx)}
 	for _, doc := range []*Element{styles, content} {
 		for _, sec := range []string{"styles", "automatic-styles"} {
 			for _, el := range kids(Section(doc, sec)) {
@@ -82,6 +136,9 @@ func ChartFromDocument(ctx context.Context, content, styles *Element) (*chart.Ch
 	r.read(ch)
 	if err := r.mem.Err(); err != nil {
 		return nil, fmt.Errorf("reading the chart: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return r.c, nil
 }
@@ -100,6 +157,8 @@ const chartPointCost = 576
 
 // chartReader holds the state of one chart's reading.
 type chartReader struct {
+	// ctx is the context of the reading, which the reader does not outlive.
+	ctx    context.Context
 	c      *chart.Chart
 	styles map[string]*Element
 	// formats indexes the chart document's data styles, which name the
@@ -114,6 +173,9 @@ type chartReader struct {
 	// chart that states any, which a later series without its own takes
 	// ([chartReader.series]).
 	domains []string
+	// ranges holds what [chartReader.data] read, for the series that name a
+	// range again: their domains and labels.
+	ranges map[chartRange]chart.Data
 	// mem is the conversion's budget, charged the points data points
 	// style.
 	mem *limits.Budget
@@ -135,16 +197,20 @@ func (r *chartReader) warn(code warn.Code, effect warn.Effect, msg string) {
 	}
 }
 
-// maxChartStyleChain bounds the parent chain of a chart style. Anti-DoS
-// guard, not spec-mandated: chart styles are automatic and rarely have a
-// parent.
-const maxChartStyleChain = 16
-
 // prop returns the attribute ns:local of the property element kind
 // ("chart-properties", "graphic-properties", "text-properties") of the
-// chart style name, following its parents, and whether it is set.
+// chart style name, following its parents, and whether it is set. A chain
+// of more than [models.Limits.MaxConvertDepth] styles fails the conversion;
+// one that comes back to a style of its own ends there.
 func (r *chartReader) prop(name, kind, ns, local string) (string, bool) {
-	for range maxChartStyleChain {
+	limit := r.mem.Limits().MaxConvertDepth
+	for start, n := name, 0; ; n++ {
+		if n > limit {
+			if !r.cyclic(start) {
+				_ = r.mem.Refuse(limits.TooDeep(limit)) // ChartFromDocument returns it
+			}
+			return "", false
+		}
 		st := r.styles[name]
 		if st == nil {
 			return "", false
@@ -157,7 +223,20 @@ func (r *chartReader) prop(name, kind, ns, local string) (string, bool) {
 			return "", false
 		}
 	}
-	return "", false
+}
+
+// cyclic reports a parent chain of the chart style name that comes back to
+// one of its styles.
+func (r *chartReader) cyclic(name string) bool {
+	seen := map[string]bool{}
+	for name != "" && r.styles[name] != nil {
+		if seen[name] {
+			return true
+		}
+		seen[name] = true
+		name = r.styles[name].A(NSStyle, "parent-style-name")
+	}
+	return false
 }
 
 // propOr returns a property or def.
@@ -196,7 +275,7 @@ func color(s string) (typeset.Color, bool) {
 	if !ok {
 		return typeset.Color{}, false
 	}
-	return typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}, true
+	return typeset.Color(c.CSS()), true
 }
 
 // fill reads a style's area fill (ODF 1.3 Part 3, 20.110 draw:fill and
@@ -643,9 +722,17 @@ func (r *chartReader) plotArea(ch, pa *Element) {
 		name := w.A(NSChart, "style-name")
 		c.PlotArea = chart.Frame{Fill: noneToNil(r.fill(name, nil)), Border: r.lineOf(name, nil)}
 	}
+	named := map[string][]*Element{}
+	for _, a := range pa.All(NSChart, "axis") {
+		name := a.A(NSChart, "name")
+		named[name] = append(named[name], a)
+	}
 	groups := map[string]*chart.Group{}
 	var order []string
 	for i, se := range pa.All(NSChart, "series") {
+		if r.ctx.Err() != nil {
+			return
+		}
 		sClass := strings.TrimPrefix(se.A(NSChart, "class"), "chart:")
 		if sClass == "" {
 			sClass = class
@@ -673,10 +760,7 @@ func (r *chartReader) plotArea(ch, pa *Element) {
 			// LibreOffice writes a bar group's gap and overlap on the
 			// style of the value axis it is drawn against (its
 			// GapwidthSequence and OverlapSequence are per axis).
-			for _, a := range pa.All(NSChart, "axis") {
-				if a.A(NSChart, "name") != ax {
-					continue
-				}
+			for _, a := range named[ax] {
 				aName := a.A(NSChart, "style-name")
 				if v := r.numProp(aName, "gap-width"); !math.IsNaN(v) {
 					g.GapWidth = v
@@ -1074,7 +1158,12 @@ func (r *chartReader) series(se *Element, g *chart.Group, i int, cats chart.Data
 		}
 	}
 	idx := 0
+	// styled holds the format of each style, which its points share.
+	styled := map[string]chart.Point{}
 	for _, dp := range se.All(NSChart, "data-point") {
+		if r.ctx.Err() != nil {
+			break
+		}
 		rep := 1
 		if v, err := intconv.Atoi(dp.A(NSChart, "repeated")); err == nil && v > 1 {
 			rep = min(v, math.MaxInt32-idx)
@@ -1085,11 +1174,16 @@ func (r *chartReader) series(se *Element, g *chart.Group, i int, cats chart.Data
 				// The refusal stops the conversion.
 				break
 			}
+			pt, ok := styled[dName]
+			if !ok {
+				pt = r.point(dName, s, g)
+				styled[dName] = pt
+			}
+			if pt.HasLabels {
+				r.labelFrame(dp, &pt.Labels)
+			}
 			for k := range rep {
-				pt := r.point(dName, idx+k, s, g)
-				if pt.HasLabels {
-					r.labelFrame(dp, &pt.Labels)
-				}
+				pt.Index = idx + k
 				s.Points = append(s.Points, pt)
 			}
 		}
@@ -1114,9 +1208,10 @@ func (r *chartReader) series(se *Element, g *chart.Group, i int, cats chart.Data
 	return s
 }
 
-// point reads the format of a chart:data-point (ODF 1.3 Part 3, 11.12).
-func (r *chartReader) point(name string, idx int, s *chart.Series, g *chart.Group) chart.Point {
-	p := chart.Point{Index: idx}
+// point reads the format the chart style name gives a chart:data-point
+// (ODF 1.3 Part 3, 11.12).
+func (r *chartReader) point(name string, s *chart.Series, g *chart.Group) chart.Point {
+	var p chart.Point
 	if _, ok := r.prop(name, "graphic-properties", NSDraw, "fill-color"); ok {
 		p.Fill = r.fill(name, nil)
 	} else if v, ok := r.prop(name, "graphic-properties", NSDraw, "fill"); ok && v == "none" {
@@ -1365,10 +1460,30 @@ func (r *chartReader) labels(name string, inherit chart.Labels, g *chart.Group) 
 	return l
 }
 
+// chartRange is a cell range address read as labels or as data.
+type chartRange struct {
+	addr   string
+	labels bool
+}
+
 // data returns the data of a cell range address from the embedded table,
 // with the address as the reference; nil values when the table does not
-// hold the range.
+// hold the range. Every use of a range shares its values.
 func (r *chartReader) data(addr string, labels bool) chart.Data {
+	key := chartRange{addr, labels}
+	d, ok := r.ranges[key]
+	if !ok {
+		d = r.readData(addr, labels)
+		if r.ranges == nil {
+			r.ranges = map[chartRange]chart.Data{}
+		}
+		r.ranges[key] = d
+	}
+	return d
+}
+
+// readData reads what data returns.
+func (r *chartReader) readData(addr string, labels bool) chart.Data {
 	d := chart.Data{Ref: addr}
 	if addr == "" || r.table == nil {
 		return d

@@ -3,23 +3,28 @@ package typography
 import (
 	"context"
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// maxType3InkDepth bounds how deeply bounding a Type 3 glyph descends into
-// the Type 3 fonts its description shows text in: a glyph showing text in a
-// Type 3 font, whose glyph shows text in another, resolves each font in turn.
-// Anti-DoS guard, not spec-mandated: ISO 32000-1, 9.6.5 sets no limit. It
-// mirrors maxType3Depth in render/page, the nesting the renderer draws, so a
-// glyph the renderer draws whole is bounded whole. A glyph nested deeper is
-// bounded by the clip it is shown under ([type3InkBounds]), which holds
-// whatever it paints.
-const maxType3InkDepth = 4
+// maxType3InkDepth bounds how deeply bounding a Type 3 glyph descends into the
+// Type 3 fonts its description shows text in: a glyph showing text in a Type 3
+// font, whose glyph shows text in another, resolves each font in turn.
+// Anti-DoS guard, not spec-mandated: ISO 32000-1, 9.6.5 sets no limit, and each
+// level holds the resolver's frames on the stack, which this protects. The work
+// does not multiply level by level: the document's font cache resolves each font
+// once, and [maxType3ScopeEntries] bounds the fonts that state no /Resources.
+//
+// It is the nesting the renderer draws (render/page, maxNesting), so a glyph the
+// renderer draws whole is bounded whole. A glyph nested deeper is bounded by the
+// clip it is shown under ([type3InkBounds]), which holds whatever it paints.
+const maxType3InkDepth = limits.MaxFormDepthCeiling
 
 // type3ChainKey is the context key of the [type3Chain] in force.
 type type3ChainKey struct{}
@@ -102,7 +107,10 @@ func (p type3Painter) xobjectBox(ctx context.Context, name ast.PdfObject) ([4][2
 	if !ok {
 		return [4][2]float64{}, false
 	}
-	subtype, _ := stream.Dict["Subtype"].(ast.PdfName)
+	subtype, err := document.ResolveName(ctx, p.doc, stream.Dict["Subtype"])
+	if err != nil {
+		return [4][2]float64{}, false
+	}
 	switch subtype {
 	case "Image":
 		return rectCorners(0, 0, 1, 1), true
@@ -208,11 +216,11 @@ func (p type3Painter) cachedFont(ctx context.Context, chain type3Chain, name ast
 	if _, ok := p.doc.CachedFont(ref.ObjectNum); ok {
 		return true
 	}
-	if chain.depth+1 >= maxType3InkDepth {
+	if chain.depth >= maxType3InkDepth {
 		return false
 	}
 	inner := context.WithValue(ctx, type3ChainKey{}, chain.descend(ref.ObjectNum))
-	if font, _ := resolveFontFromResources(inner, p.doc, p.resources, key); font == nil {
+	if font, _ := resolveFontFromResources(inner, p.doc, nil, p.resources, key); font == nil {
 		return false
 	}
 	_, ok = p.doc.CachedFont(ref.ObjectNum)
@@ -549,8 +557,10 @@ func type3PaintBounds(ctx context.Context, p type3Painter, ops []content.Operati
 // extractor in glyph space, and returns the ink box of each glyph it shows,
 // by the index in ops of the operator that showed it, against the fonts p's
 // resources name, all of them in the font cache ([type3Painter.cachedFont]).
-// A glyph a form XObject shows is the form's, which the walk bounds by its
-// box. It returns false when the extraction fails.
+// It leaves out the forms the description paints, which the walk bounds by their
+// boxes: a form names fonts of its own, which nothing checked against the
+// [type3Chain], and one that names the font being bounded would resolve it
+// without end. It returns false when the extraction fails.
 //
 // The machine's clip starts unbounded, so a nested Type 3 glyph that paints
 // past every box reports a box that is not finite ([clippedInkBox]).
@@ -560,12 +570,20 @@ func type3PaintBounds(ctx context.Context, p type3Painter, ops []content.Operati
 // bounded with the initial one. It also returns each such stroke, in glyph
 // space, by the index in ops of the operator that showed its glyph
 // ([type3Lift]), in the order the glyphs are shown, for the caller to add
-// to the description's own [type3Pen]. A glyph a form XObject shows hands up
-// none: the form's box bounds it. It returns false as well when the strokes
-// pass [maxType3LiftedStrokes].
+// to the description's own [type3Pen]. It returns false as well when the
+// strokes pass [maxType3LiftedStrokes].
 func type3TextBoxes(ctx context.Context, p type3Painter, ops []content.Operation) (map[int][][4]float64, []type3LiftedStroke, bool) {
 	machine := graphics.NewMachine([4]float64{math.Inf(-1), math.Inf(-1), math.Inf(1), math.Inf(1)})
 	machine.IgnoreOCVisibility = true
+	isDo := func(op content.Operation) bool { return op.Operator == "Do" }
+	if slices.ContainsFunc(ops, isDo) {
+		ops = slices.Clone(ops)
+		for i := range ops {
+			if isDo(ops[i]) {
+				ops[i] = content.Operation{} // keeps the indices of the operators after it
+			}
+		}
+	}
 	var elements []models.TextElement
 	var origins []int
 	lift := &type3Lift{}
@@ -578,14 +596,14 @@ func type3TextBoxes(ctx context.Context, p type3Painter, ops []content.Operation
 	}
 	boxes := make(map[int][][4]float64)
 	for k, el := range elements {
-		if k >= len(origins) || origins[k] < 0 {
+		if k >= len(origins) {
 			continue
 		}
 		boxes[origins[k]] = append(boxes[origins[k]], el.InkBox)
 	}
 	var lifted []type3LiftedStroke
 	for _, l := range lift.strokes {
-		if l.at >= len(origins) || origins[l.at] < 0 {
+		if l.at >= len(origins) {
 			continue
 		}
 		lifted = append(lifted, type3LiftedStroke{at: origins[l.at], stroke: l.stroke})

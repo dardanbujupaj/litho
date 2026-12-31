@@ -4,12 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/glyph"
 	"github.com/gotenberg/litho/pkg/internal/render/raster"
@@ -17,15 +17,13 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// maxType3Depth bounds how deeply Type 3 glyph descriptions nest: a glyph
-// whose description shows text in a Type 3 font, whose glyph shows text in
-// another, and so on. Anti-DoS guard, not spec-mandated: ISO 32000-1, 9.6.5
-// lets a glyph description hold any content, a text object included, so a
-// font may show itself; the nesting would only end at the operator budget,
-// each level on the stack. Real Type 3 fonts draw paths and images, and a
-// glyph showing text in another font is rare enough that a handful of levels
-// holds every one.
-const maxType3Depth = 4
+// maxType3Loop bounds how deeply a Type 3 glyph whose description shows the
+// glyph itself, directly or through others, is drawn inside itself. Anti-DoS
+// guard, not spec-mandated: ISO 32000-1, 9.6.5 lets a glyph description hold any
+// content, a text object included, so a font may show itself without end. Each
+// level is usually a smaller copy, and four show what the file draws. Glyphs
+// that nest without a loop are bounded by [maxNesting].
+const maxType3Loop = 4
 
 // maxGlyphMemo bounds the glyphs one render keeps resolved, so a code shown a
 // thousand times is drawn from its program once. Anti-DoS guard, not
@@ -88,7 +86,7 @@ func (r *renderer) endText(s *scope) error {
 	if !t.clipped {
 		return nil
 	}
-	c, err := r.clip().withPath(r.ctx, t.clip, raster.NonZero, true, r.width, r.height, r.budget)
+	c, err := r.narrowed(t.clip, raster.NonZero, true)
 	if err != nil {
 		if fatal(err) {
 			return err
@@ -113,9 +111,9 @@ func (r *renderer) showText(s *scope, op content.Operation) error {
 	if len(op.Operands) == 0 {
 		return nil
 	}
-	font, size, ok := r.textFont(s)
-	if !ok {
-		return nil
+	font, size, err := r.textFont(s)
+	if err != nil || font == nil {
+		return err
 	}
 	last := op.Operands[len(op.Operands)-1]
 	if op.Operator == "TJ" {
@@ -146,9 +144,10 @@ func (r *renderer) showText(s *scope, op content.Operation) error {
 
 // textFont returns the current text font and size: the font an ExtGState's
 // /Font set when it is the latest (ISO 32000-1, 8.4.5, Table 58), else the
-// /Font resource Tf named (9.3.1). A font that does not load shows nothing
-// and moves nothing, as poppler skips a show with no font ("No font in show").
-func (r *renderer) textFont(s *scope) (*glyph.Font, float64, bool) {
+// /Font resource Tf named (9.3.1). A font that does not load is nil, and so
+// shows nothing and moves nothing, as poppler skips a show with no font ("No
+// font in show"). The error is that of a render whose ctx ended.
+func (r *renderer) textFont(s *scope) (*glyph.Font, float64, error) {
 	ts := r.m.Current().Text
 	var (
 		font *glyph.Font
@@ -163,20 +162,20 @@ func (r *renderer) textFont(s *scope) (*glyph.Font, float64, bool) {
 		font, err = r.fonts.Resource(r.ctx, s.resources, ts.Tf)
 	default:
 		r.skip("text", errors.New("text shown with no font set"))
-		return nil, 0, false
+		return nil, 0, nil
 	}
 	if err != nil {
-		if r.ctx.Err() != nil {
-			return nil, 0, false
+		if ctxErr := r.ctx.Err(); ctxErr != nil {
+			return nil, 0, fmt.Errorf("rendering text: %w", ctxErr)
 		}
 		if font == nil {
 			r.skip("text", err)
-			return nil, 0, false
+			return nil, 0, nil
 		}
 		// A provider that failed leaves the font drawing placeholders.
 		r.doc.Logger.Debug("render: font provider failed", slog.Any("err", err))
 	}
-	return font, size, true
+	return font, size, nil
 }
 
 // adjust applies a TJ position adjustment n, in thousandths of text space
@@ -199,6 +198,9 @@ func (r *renderer) adjust(font *glyph.Font, size, n float64) {
 // the glyph's displacement (ISO 32000-1, 9.4.4).
 func (r *renderer) showString(s *scope, font *glyph.Font, size float64, data []byte) error {
 	for _, code := range font.Codes(data) {
+		if err := r.work.step(); err != nil {
+			return err
+		}
 		key := glyphKey{font: font, code: code.Value, n: len(code.Bytes)}
 		g, err := r.glyph(key, code)
 		if err != nil {
@@ -422,13 +424,13 @@ func unionRect(a geom.Rect, aSet bool, b geom.Rect) geom.Rect {
 // ignored, which the machine enforces (Table 113); one that opens with d0
 // paints in its own colours.
 func (r *renderer) type3Glyph(s *scope, key glyphKey, g glyph.Glyph, glyphToUser geom.Matrix) error {
-	if r.type3Depth >= maxType3Depth {
-		r.skip("Type 3 glyph", fmt.Errorf("nested deeper than %d Type 3 glyphs", maxType3Depth))
+	deep := withinNesting("Type 3 glyph", s.depth)
+	if (deep != nil || len(r.type3Chain) >= maxType3Loop) && slices.Contains(r.type3Chain, key) {
+		r.skip("Type 3 glyph", errors.New("a glyph shows itself"))
 		return nil
 	}
-	if lim := limits.WithDefaults(r.doc.Limits()).MaxFormDepth; s.depth+1 > lim {
-		r.skip("Type 3 glyph", fmt.Errorf("nested deeper than %d forms", lim))
-		return nil
+	if deep != nil {
+		return deep
 	}
 	ops, err := r.type3Ops(key, g)
 	if err != nil {
@@ -449,9 +451,9 @@ func (r *renderer) type3Glyph(s *scope, key glyphKey, g glyph.Glyph, glyphToUser
 	}
 	r.syncClips()
 	r.m.Glyph = nil
-	r.type3Depth++
+	r.type3Chain = append(r.type3Chain, key)
 	defer func() {
-		r.type3Depth--
+		r.type3Chain = r.type3Chain[:len(r.type3Chain)-1]
 		r.m.Glyph = savedGlyph
 		r.m.Stack = r.m.Stack[:savedStack]
 		if len(r.m.MarkedContent) > savedMarked {
@@ -468,7 +470,8 @@ func (r *renderer) type3Glyph(s *scope, key glyphKey, g glyph.Glyph, glyphToUser
 	return r.run(ops, resources, r.toDevice(), s.depth+1)
 }
 
-// type3Ops parses the Type 3 glyph description of key once per render.
+// type3Ops returns the parsed Type 3 glyph description of key, through the
+// render's memo.
 func (r *renderer) type3Ops(key glyphKey, g glyph.Glyph) ([]content.Operation, error) {
 	if ops, ok := r.type3[key]; ok {
 		return ops, nil

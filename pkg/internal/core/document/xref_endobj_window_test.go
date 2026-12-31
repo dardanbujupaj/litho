@@ -60,10 +60,10 @@ func TestValidateEndobjFormat_SupersededObjectBytes(t *testing.T) {
 
 	// Object 1's window reaches the superseded copy of object 2, because the
 	// next listed offset is the live copy well past it.
-	if v := doc.validateEndobjFormat(int64(offs[1]), 1); len(v) != 0 {
+	if v := doc.validateEndobjFormat(ctx, int64(offs[1]), 1); len(v) != 0 {
 		t.Errorf("object 1 reported %v; the defect belongs to a superseded object 2", v)
 	}
-	if v := doc.validateEndobjFormat(int64(offs[2]), 2); len(v) != 0 {
+	if v := doc.validateEndobjFormat(ctx, int64(offs[2]), 2); len(v) != 0 {
 		t.Errorf("the live object 2 is well formed, got %v", v)
 	}
 }
@@ -90,35 +90,77 @@ func TestValidateEndobjFormat_StillReportsOwnDefect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDocument: %v", err)
 	}
-	v := doc.validateEndobjFormat(int64(one), 1)
+	v := doc.validateEndobjFormat(ctx, int64(one), 1)
 	if len(v) != 1 || !strings.Contains(v[0].Error(), "not followed by EOL") {
 		t.Errorf("violations = %v, want the object's own missing EOL", v)
 	}
 }
 
-// TestNextObjectHeader pins the window bound itself.
-func TestNextObjectHeader(t *testing.T) {
+// TestEndobjScanEndsAtTheNextHeader pins which endobj the scan judges: the last
+// before the header of another object, wherever the chunks of the scan end.
+func TestEndobjScanEndsAtTheNextHeader(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name string
-		data string
-		want bool // whether a following header is found
+	for _, tc := range []struct {
+		name, data string
+		want       endobjScan
 	}{
-		{"one object only", "1 0 obj\n<< >>\nendobj\n", false},
-		{"a following header ends the window", "1 0 obj\n<< >>\nendobj\n2 0 obj\n<< >>\nendobj\n", true},
-		{"a lax producer's spaces are stepped over", "1 0 obj\n<< >>\nendobj \r\n12 0 obj\n<< >>\n", true},
-		// Digits inside stream data must not end the window: only a header that
+		{"one object only", "1 0 obj\n<< >>\nendobj\n", endobjScan{true, '\n', '\n', false}},
+		{"nothing follows", "1 0 obj\n<< >> endobj", endobjScan{true, ' ', 0, true}},
+		{"no endobj", "1 0 obj\n<< >>\n2 0 obj\n", endobjScan{}},
+		{"a following header", "1 0 obj\n<< >>\nendobj\n2 0 obj\n<< >> endobj ", endobjScan{true, '\n', '\n', false}},
+		{"spaces before the header", "1 0 obj\n<< >>\nendobj \r\n12 0 obj\n<< >>\r", endobjScan{true, '\n', ' ', false}},
+		// Digits inside stream data must not end the scan: only a header that
 		// follows an endobj counts.
-		{"digits in stream data do not", "1 0 obj\n<< >>\nstream\n9 0 obj junk\nendstream\nendobj\n", false},
-		{"a header with no preceding endobj does not", "1 0 obj\n<< >>\n2 0 obj\n", false},
-	}
-	for _, tc := range cases {
+		{"a header in a stream", "1 0 obj\n<< >>\nstream\n9 0 obj junk\nendstream endobj\n", endobjScan{true, ' ', '\n', false}},
+		{"a keyword in a stream", "1 0 obj\n<< >>\nstream\n(endobj)\nendstream\nendobj\n", endobjScan{true, '\n', '\n', false}},
+		{"a keyword and digits in a stream", "1 0 obj\n<< >>\nstream\n(endobj 9 0 o\nendstream\rendobj\n", endobjScan{true, '\r', '\n', false}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := nextObjectHeader([]byte(tc.data)) > 0; got != tc.want {
-				t.Errorf("nextObjectHeader found=%v, want %v", got, tc.want)
+			for pad := range len(tc.data) + 2 {
+				// The first chunk ends pad bytes into the data.
+				before := strings.Repeat("%", scanChunkSize-pad)
+				data := before + tc.data
+				if pad == 0 {
+					data = tc.data
+				}
+				var got endobjScan
+				if err := scanFile(t.Context(), strings.NewReader(data), int64(len(data)), got.visit); err != nil {
+					t.Fatal(err)
+				}
+				if got != tc.want {
+					t.Errorf("cut at %d: the scan gives %+v, want %+v", pad, got, tc.want)
+				}
 			}
 		})
+	}
+}
+
+// TestValidateEndobjFormat_LongObject asserts that the endobj of an object of
+// any length is judged, and that objects the table misplaces cannot each have
+// the file read to its end.
+func TestValidateEndobjFormat_LongObject(t *testing.T) {
+	t.Parallel()
+
+	stream := "<< /Length 300000 >>\nstream\n" + strings.Repeat("x", 300000) + "\nendstream endobj\n"
+	data := limitsDocBytes("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", stream)
+	read := &countingReader{ReaderAt: bytes.NewReader(data)}
+	doc, err := NewDocument(t.Context(), read, int64(len(data)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := doc.XRefEntry(3)
+	// limitsDocBytes writes an endobj of its own after the stream's, which the
+	// scan reads as the end.
+	data[bytes.LastIndex(data, []byte("\nendobj"))] = ' '
+	if v := doc.ValidateObjectHeaderFormat(t.Context(), entry.Offset, 3); len(v) != 1 || !strings.Contains(v[0].Error(), "not preceded by EOL") {
+		t.Errorf("violations = %v, want the EOL missing before endobj", v)
+	}
+
+	read.bytes = 0
+	doc.validateEndobjFormat(t.Context(), entry.Offset+3, 3)
+	if read.bytes > 2*unboundedEndobjScanBytes {
+		t.Errorf("an object the table misplaces had %d bytes read, want %d at most", read.bytes, unboundedEndobjScanBytes)
 	}
 }

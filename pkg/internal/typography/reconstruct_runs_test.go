@@ -74,7 +74,7 @@ func TestReconstructText_FontChangeStartsRun(t *testing.T) {
 		{Text: "0", X: 393, Y: 428.243, Width: 4, FontSize: 8},
 		{Text: "1", X: 397, Y: 430.2431, Width: 2, FontSize: 4},
 	}
-	fonts := []runFont{
+	fonts := []*runFont{
 		{name: "F7", font: bullet, size: 8},
 		{name: "F6", font: body, size: 8},
 		{name: "F6", font: body, size: 8},
@@ -97,7 +97,7 @@ func TestReconstructText_SizeIsTheTfOperand(t *testing.T) {
 		{Text: "b", X: 105, Y: 502.4, Width: 5, FontSize: 12.5},
 	}
 	f := &Font{}
-	fonts := []runFont{{name: "F1", font: f, size: 1}, {name: "F1", font: f, size: 1}}
+	fonts := []*runFont{{name: "F1", font: f, size: 1}, {name: "F1", font: f, size: 1}}
 	if got := reconstructText(context.Background(), in, fonts, nil); got != "ab" {
 		t.Errorf("with fonts: got %q, want %q", got, "ab")
 	}
@@ -176,6 +176,60 @@ func TestExtractElements_RunFontsPairWithElements(t *testing.T) {
 	if last.name != "F1" || last.size != 12 || last.font == first.font {
 		t.Errorf("form glyph font = %q at %v (same font as the page's F1: %v), want the form's own F1 at 12",
 			last.name, last.size, last.font == first.font)
+	}
+}
+
+// TestExtractElements_RunFontsAreShared pins that glyphs shown alike have one
+// run font in common, within a show operator and across two, until the text
+// state changes.
+func TestExtractElements_RunFontsAreShared(t *testing.T) {
+	t.Parallel()
+	doc, page, _ := runsPage(t)
+	ops, err := content.ParseStreamData(t.Context(), []byte("BT /F1 10 Tf (abc) Tj 0 -12 Td (de) Tj 2 Ts (f) Tj ET"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex, err := extractElements(t.Context(), doc, graphics.NewMachine([4]float64{0, 0, 612, 792}), page, ops, extractionRecord{runFonts: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fonts := ex.runFonts
+	if len(fonts) != 6 {
+		t.Fatalf("got %d run fonts, want 6", len(fonts))
+	}
+	for i, f := range fonts[:5] {
+		if f != fonts[0] {
+			t.Errorf("glyph %d has a run font of its own, want that of the first", i)
+		}
+	}
+	if fonts[5] == fonts[0] {
+		t.Error("the raised glyph shares the run font of the glyphs before it")
+	}
+}
+
+// TestExtractElements_TextPaintsAreShared pins that the glyphs of a string have
+// one paint in common, and that the paint of the next string is its own.
+func TestExtractElements_TextPaintsAreShared(t *testing.T) {
+	t.Parallel()
+	doc, page, _ := runsPage(t)
+	ops, err := content.ParseStreamData(t.Context(), []byte("BT /F1 10 Tf (abc) Tj 1 0 0 rg (d) Tj ET"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := graphics.NewMachine([4]float64{0, 0, 612, 792})
+	machine.RecordTextPaints = true
+	if _, err := extractElements(t.Context(), doc, machine, page, ops, extractionRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	paints := machine.TextPaints()
+	if len(paints) != 4 {
+		t.Fatalf("got %d paints, want 4", len(paints))
+	}
+	if paints[1] != paints[0] || paints[2] != paints[0] {
+		t.Error("the glyphs of one string have paints of their own, want one")
+	}
+	if got := paints[3].Fill.Space.Family; got != graphics.FamilyDeviceRGB {
+		t.Errorf("the second string is painted in %q, want %q", got, graphics.FamilyDeviceRGB)
 	}
 }
 
@@ -301,7 +355,7 @@ func TestReconstructText_RiseReturnKeepsLine(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fonts := []runFont{
+			fonts := []*runFont{
 				{name: "F1", font: f, size: 10, height: 10},
 				{name: "F1", font: f, size: 1, height: 1, rise: tc.rise},
 				{name: "F1", font: f, size: 10, height: 10},
@@ -330,7 +384,7 @@ func TestReconstructText_BackwardMoveAgainstHeight(t *testing.T) {
 		{Text: "a", X: 450, Y: 419.23, Width: 8, FontSize: 3.4},
 		{Text: "P", X: 436, Y: 420.98, Width: 2, FontSize: 3.4},
 	}
-	fonts := []runFont{
+	fonts := []*runFont{
 		{name: "F1", font: f, size: 1, height: 4.2},
 		{name: "F1", font: f, size: 1, height: 4.2},
 	}

@@ -1,30 +1,22 @@
 package odt
 
 import (
-	"bytes"
-	"cmp"
 	"context"
-	"encoding/base64"
 	"encoding/xml"
-	"errors"
 	"fmt"
-	"image/color"
 	"math"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/metafile"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/svg"
-	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -63,9 +55,6 @@ func (b *builder) loadPicture(_ context.Context, u string) (*layout.Picture, err
 func (b *builder) picture(href string, bin *odf.Element) *layout.Picture {
 	key := href
 	if href == "" {
-		if bin == nil {
-			return nil
-		}
 		key = fmt.Sprintf("binary:%p", bin)
 	}
 	if r, ok := b.pics[key]; ok {
@@ -97,174 +86,12 @@ func (b *builder) pdfFailure(href string, bin *odf.Element) error {
 //     the tiles 19 points apart. pagestyle_background_lo70.odt tiles one
 //     that states no resolution 14.25 points apart.
 func (b *builder) decodePicture(href string, bin *odf.Element) *layout.Picture {
-	var data []byte
-	switch {
-	case href != "":
-		if strings.Contains(href, "://") {
-			b.warn("external-picture", warn.PictureMissing, warn.Omitted, "a linked picture outside the package is not fetched")
-			return nil
-		}
-		if b.pkg.Flat {
-			b.warn("missing-picture", warn.PictureMissing, warn.Omitted, fmt.Sprintf("the picture %s is not in the document", warn.Shown(href)))
-			return nil
-		}
-		d, err := b.pkg.ReadFile(b.ctx, href)
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			b.warn("missing-picture", warn.PictureMissing, warn.Omitted, fmt.Sprintf("the picture %s is not read: %v", warn.Shown(href), err))
-			return nil
-		}
-		data = d
-	default:
-		d, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(bin.TextContent()), ""))
-		if err != nil {
-			b.warn("binary-data", warn.PictureUnreadable, warn.Omitted, "an inline picture's base64 does not decode")
-			return nil
-		}
-		data = d
-	}
-	if odf.IsPDF(data) {
-		// LibreOffice prints an embedded PDF's first page as the page
-		// itself, its text text, ahead of the frame's bitmap replacement.
-		src, err := typeset.PDFPageImage(b.ctx, data, 0)
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			// The frame warns, drawing its replacement picture if it has
-			// one (see [builder.frame]).
-			b.pdfErr = err
-			return nil
-		}
-		return &layout.Picture{Width: float64(src.Width), Height: float64(src.Height), Source: src}
-	}
-	if name := metafile.Format(data); name != "" {
-		mf, err := metafile.Parse(b.ctx, data, metafile.Options{Fonts: b.fonts, Fallback: text.FallbackLibreOffice})
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			b.warn("picture-"+strings.ToLower(name), warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture is not drawn: %v", name, err))
-			return nil
-		}
-		svg.Collect(b.ctx, mf, metafile.Label(data, href))
-		return &layout.Picture{Width: max(mf.Width, minMetafileSide), Height: max(mf.Height, minMetafileSide), Vector: mf.Draw, Held: &mf.Held}
-	}
-	if name := vectorFormat(data); name != "" {
-		b.warn("picture-"+strings.ToLower(name), warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("%s pictures are not drawn", name))
-		return nil
-	}
-	if imagefile.Sniff(data) == imagefile.SVG {
-		doc, err := svg.Parse(b.ctx, data, svg.Options{Fonts: b.fonts})
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			b.warn("svg", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("an SVG picture is not drawn: %v", err))
-			return nil
-		}
-		svg.Collect(b.ctx, doc, svg.PictureLabel(href))
-		s := doc.Size()
-		w, h := s.Width, s.Height
-		if !s.HasWidth || !s.HasHeight || w <= 0 || h <= 0 {
-			w, h = 300*css.Pt, 150*css.Pt
-		}
-		return &layout.Picture{Width: w, Height: h, Vector: doc.Draw}
-	}
-	if name := odf.UndrawnFormat(data); name != "" {
-		b.warn("picture-"+strings.ToLower(name), warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("%s pictures are not drawn", name))
-		return nil
-	}
-	cfg, format, err := imagefile.DecodeConfig(data)
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		b.warn("picture-format", warn.PictureFormatUnsupported, warn.Omitted, "a picture in an unknown format is not drawn")
-		return nil
-	}
-	tooLarge := limits.BudgetFrom(b.ctx).CheckPicture(cfg.Width, cfg.Height)
-	pic := &layout.Picture{Width: float64(cfg.Width) * css.Pt, Height: float64(cfg.Height) * css.Pt}
-	if dx, dy, ok := office.Density(data); ok {
-		// Writer sizes a picture by the resolution it states.
-		pic.Width, pic.Height = float64(cfg.Width)*72/dx, float64(cfg.Height)*72/dy
-	}
-	if limits.Stops(tooLarge) {
-		// Strict limits: the picture is not read reduced.
-		b.stop(fmt.Errorf("%s: %w", odf.PictureLabel(href), tooLarge))
-		return nil
-	}
-	if tooLarge != nil {
-		pic, _ = b.reducedPicture(pic, data, tooLarge)
-		return pic
-	}
-	if format == "jpeg" && dctModel(cfg.ColorModel) {
-		src, err := typeset.JPEGImage(b.ctx, data)
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, "a jpeg picture does not decode")
-			return nil
-		}
-		pic.Source = src
-		return pic
-	}
-	if format == "png" {
-		src, ok, err := typeset.PNGImage(b.ctx, data, nil)
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a png picture does not encode: %v", err))
-			return nil
-		}
-		if ok {
-			pic.Source = src
-			return pic
-		}
-	}
-	if !imagefile.DecodeFits(b.ctx, data, cfg) {
-		if pic, done := b.reducedPicture(pic, data, nil); done {
-			return pic
-		}
-	}
-	img, err := imagefile.Decode(b.ctx, data)
-	if err != nil {
-		if b.stop(err) {
-			return nil
-		}
-		b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture does not decode", format))
-		return nil
-	}
-	src, err := imagefile.EncodeDecoded(b.ctx, img)
-	if err != nil {
-		if b.stop(err) {
-			return nil
-		}
-		b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a %s picture does not encode: %v", format, err))
-		return nil
-	}
-	pic.Source = src
+	d := odf.PictureDecoder{Fonts: b.fonts, Warn: b.warn, Stop: b.stop}
+	// The frame warns of a PDF that does not draw, drawing its replacement
+	// picture if it has one (see [builder.frame]).
+	pic, err := d.Picture(b.ctx, b.pkg, href, bin)
+	b.pdfErr = err
 	return pic
-}
-
-// dctModel reports a JPEG colour model the backend writes untouched.
-func dctModel(m color.Model) bool {
-	return m == color.GrayModel || m == color.YCbCrModel || m == color.CMYKModel
-}
-
-// minMetafileSide is the smallest side a metafile picture takes, in
-// points: the layout refuses a picture without a positive size.
-const minMetafileSide = 1e-3
-
-// vectorFormat names the StarView metafile, which is not drawn: "SVM", ""
-// for anything else. The Windows metafiles, EMF and WMF, are drawn by
-// package metafile.
-func vectorFormat(d []byte) string {
-	if bytes.HasPrefix(d, []byte("VCLMTF")) {
-		return "SVM"
-	}
-	return ""
 }
 
 // frameGeom is a frame's size, offsets and anchoring as its attributes
@@ -342,8 +169,8 @@ func (b *builder) geometry(c *odf.Element) frameGeom {
 	}
 	if c.Is(odf.NSDraw, "g") {
 		// A group states no box: its members' bounds are its box.
-		if x0, y0, x1, y1, ok := b.groupBounds(c, 0); ok {
-			g.x, g.y, g.w, g.h, g.hasW, g.hasH = x0, y0, x1-x0, y1-y0, true, true
+		if r := b.groupBounds(c); r.ok {
+			g.x, g.y, g.w, g.h, g.hasW, g.hasH = r.x0, r.y0, r.x1-r.x0, r.y1-r.y0, true, true
 		}
 	}
 	if c.Is(odf.NSDraw, "measure") {
@@ -437,7 +264,7 @@ func (b *builder) frameBox(g frameGeom) *css.Style {
 	}
 	if v := g.props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 	}
 	switch g.props.Get("draw:fill") {
@@ -455,9 +282,8 @@ func (b *builder) frameBox(g frameGeom) *css.Style {
 // draw:fill none included, in the page's background. A picture's frame
 // keeps no fill. ODF 1.3, Part 3,
 // 20.175 and 20.106 leave such a frame transparent; the fill is Writer's.
-// A gradient, hatch or bitmap fill, which litho does not paint on a
-// frame, keeps no page colour under it, nor does a page filled with
-// one, which the frame shows through.
+// A gradient, hatch or bitmap fill keeps no page colour under it, nor does
+// a page filled with one, which the frame shows through.
 //
 // # Corpus evidence
 //
@@ -487,6 +313,16 @@ func (b *builder) pageFill(st *css.Style, g frameGeom) {
 	if bg := pg.box.Background; bg != nil && bg.BackgroundColor.A > 0 {
 		st.BackgroundColor = bg.BackgroundColor
 	}
+}
+
+// linkOf returns the link the draw:a c makes of the drawings kids (ODF
+// 1.3 Part 3, 10.4.12), placed as the one drawing it holds is
+// ([builder.placedLink]).
+func (b *builder) linkOf(c *odf.Element, kids []*layout.Node) *layout.Node {
+	for _, k := range kids {
+		office.LinkedBox(limits.BudgetFrom(b.ctx), k)
+	}
+	return b.placedLink(b.node(&layout.Node{Kind: layout.Element, Style: baseStyle(), Href: b.pkg.LinkTarget(c.A(odf.NSXLink, "href")), Role: "Link", Children: kids}))
 }
 
 // placedLink returns the link element link, whose one child is a drawing
@@ -541,10 +377,9 @@ func (b *builder) placedLink(link *layout.Node) *layout.Node {
 		delete(b.topFrames, k)
 		b.topFrames[link] = true
 	}
-	for i := range b.heightFrames {
-		if b.heightFrames[i].n == k {
-			b.heightFrames[i].n = link
-		}
+	if n := len(b.heightFrames) - 1; n >= 0 && b.heightFrames[n].n == k {
+		// k was placed last, after the drawings it holds.
+		b.heightFrames[n].n = link
 	}
 	return link
 }
@@ -578,10 +413,7 @@ func (b *builder) inlineFrame(c *odf.Element, out *[]*layout.Node, ws *wsState, 
 			}
 			b.inlineFrame(k, &kids, ws, depth+1)
 		}
-		for _, k := range kids {
-			office.LinkedBox(limits.BudgetFrom(b.ctx), k)
-		}
-		*out = append(*out, b.placedLink(b.node(&layout.Node{Kind: layout.Element, Style: baseStyle(), Href: b.pkg.LinkTarget(c.A(odf.NSXLink, "href")), Role: "Link", Children: kids})))
+		*out = append(*out, b.linkOf(c, kids))
 		return
 	}
 	if b.duplicateFrame(c) {
@@ -1278,10 +1110,10 @@ func (h *hfFields) pagePlace(st *css.Style, g frameGeom) bool {
 	return true
 }
 
-// maxZIndex bounds the draw:z-index read: 1,048,575. Anti-DoS guard, not
-// spec-mandated: it keeps the stack levels of the background and of the
-// foreground apart in an int, and no document holds a million drawings.
-const maxZIndex = 1<<20 - 1
+// maxZIndex bounds the draw:z-index read: the most Writer holds, a signed
+// 32-bit integer. It keeps the stack levels of the background and of the
+// foreground apart in an int.
+const maxZIndex = math.MaxInt32
 
 // stackLevel returns the stack level of a positioned frame or shape of
 // geometry g: its draw:z-index (ODF 1.3, Part 3, 19.225), the later in
@@ -1545,6 +1377,38 @@ func (b *builder) drawing(c *odf.Element, depth int) *layout.Node {
 	return nil
 }
 
+// scene warns of a dr3d:scene (ODF 1.3, Part 3, 10.5.1), which is not
+// drawn.
+func (b *builder) scene() {
+	b.warn("3d-scene", warn.ContentUnsupported, warn.Omitted, "3D scenes are not drawn")
+}
+
+// groupMember is a drawing of a draw:g and the draw:a that makes it a
+// link, nil for none.
+type groupMember struct{ el, link *odf.Element }
+
+// groupMembers returns the drawings of the draw:g c (ODF 1.3, Part 3,
+// 10.3.15), those a draw:a of the group holds among them: the link states
+// no place of its own.
+func groupMembers(c *odf.Element) []groupMember {
+	var out []groupMember
+	var walk func(el, link *odf.Element)
+	walk = func(el, link *odf.Element) {
+		for _, k := range el.Children {
+			switch {
+			case k.Is(odf.NSDraw, "a"):
+				walk(k, k)
+			case k.Is(odf.NSDraw, "glue-point"):
+				// A point connectors end at, which draws nothing.
+			case k.Name.Space == odf.NSDraw, k.Is(odf.NSDr3d, "scene"):
+				out = append(out, groupMember{k, link})
+			}
+		}
+	}
+	walk(c, nil)
+	return out
+}
+
 // group builds the box of the draw:g c of geometry g, the bounds of its
 // members (ODF 1.3, Part 3, 10.3.15): each member at its offset from the
 // box's corner, as its own svg:x and svg:y place it in the coordinates the
@@ -1565,11 +1429,13 @@ func (b *builder) group(c *odf.Element, g frameGeom, depth int) *layout.Node {
 	if alt := odf.Describe(c); alt != "" {
 		n.Role, n.Alt = "Figure", alt
 	}
-	for _, k := range c.Children {
+	for _, m := range groupMembers(c) {
 		if b.err != nil {
 			break
 		}
-		if k.Name.Space != odf.NSDraw {
+		k := m.el
+		if k.Name.Space == odf.NSDr3d {
+			b.scene()
 			continue
 		}
 		kn := b.drawing(k, depth+1)
@@ -1589,39 +1455,52 @@ func (b *builder) group(c *odf.Element, g frameGeom, depth int) *layout.Node {
 			ks.Padding = [4]css.Dimension{css.Pts(0), css.Pts(0), css.Pts(0), css.Pts(0)}
 		}
 		kn.Style = &ks
+		if m.link != nil {
+			kn = b.linkOf(m.link, []*layout.Node{kn})
+		}
 		n.Children = append(n.Children, kn)
 	}
 	return n
 }
 
+// groupBox is the bounds of a draw:g, ok for one that holds a member.
+type groupBox struct {
+	x0, y0, x1, y1 float64
+	ok             bool
+}
+
 // groupBounds returns the box that holds the members of the draw:g c, in
-// the coordinates they state, and whether it holds any. Members past
-// [odf.MaxDepth] are left out.
-func (b *builder) groupBounds(c *odf.Element, depth int) (x0, y0, x1, y1 float64, ok bool) {
-	if depth > odf.MaxDepth {
-		return 0, 0, 0, 0, false
+// the coordinates they state. A group is measured once, whatever the
+// groups around it that ask.
+func (b *builder) groupBounds(c *odf.Element) groupBox {
+	if box, ok := b.groupBoxes[c]; ok {
+		return box
 	}
-	for _, k := range c.Children {
-		if k.Name.Space != odf.NSDraw {
-			continue
-		}
-		var kx0, ky0, kx1, ky1 float64
-		if k.Is(odf.NSDraw, "g") {
-			var kok bool
-			if kx0, ky0, kx1, ky1, kok = b.groupBounds(k, depth+1); !kok {
+	var box groupBox
+	for _, m := range groupMembers(c) {
+		var kb groupBox
+		switch {
+		case m.el.Is(odf.NSDraw, "g"):
+			if kb = b.groupBounds(m.el); !kb.ok {
 				continue
 			}
-		} else {
-			kg := b.geometry(k)
-			kx0, ky0, kx1, ky1 = kg.x, kg.y, kg.x+max(kg.w, 0), kg.y+max(kg.h, 0)
+		case m.el.Name.Space == odf.NSDr3d:
+			continue
+		default:
+			g := b.geometry(m.el)
+			kb = groupBox{g.x, g.y, g.x + max(g.w, 0), g.y + max(g.h, 0), true}
 		}
-		if !ok {
-			x0, y0, x1, y1, ok = kx0, ky0, kx1, ky1, true
+		if !box.ok {
+			box = kb
 			continue
 		}
-		x0, y0, x1, y1 = min(x0, kx0), min(y0, ky0), max(x1, kx1), max(y1, ky1)
+		box = groupBox{min(box.x0, kb.x0), min(box.y0, kb.y0), max(box.x1, kb.x1), max(box.y1, kb.y1), true}
 	}
-	return x0, y0, x1, y1, ok
+	if b.groupBoxes == nil {
+		b.groupBoxes = map[*odf.Element]groupBox{}
+	}
+	b.groupBoxes[c] = box
+	return box
 }
 
 // undescribed returns n, a drawing of geometry g, as an artifact when its
@@ -1635,12 +1514,30 @@ func undescribed(n *layout.Node, g frameGeom) *layout.Node {
 	return n
 }
 
+// frameObject is a kind of content of a draw:frame that is drawn as the
+// frame's replacement picture: what names it in the warnings of a
+// document, and the words that name it to a reader.
+type frameObject struct{ key, name string }
+
+// frameObjects are the contents of a draw:frame drawn as its replacement
+// picture (ODF 1.3, Part 3, 10.4.6 to 10.4.10), by their local name.
+var frameObjects = map[string]*frameObject{
+	"object":         {"object", "embedded objects"},
+	"object-ole":     {"object", "embedded objects"},
+	"plugin":         {"media", "audio and video"},
+	"applet":         {"frame-applet", "Java applets"},
+	"floating-frame": {"frame-floating-frame", "floating frames"},
+}
+
 // frame builds a draw:frame (10.4.2) from its first content it draws: a
 // picture, a text box, or an object's replacement picture.
 func (b *builder) frame(c *odf.Element, g frameGeom, depth int) *layout.Node {
 	alt := odf.Describe(c)
 	var object *odf.Element
 	var pdfErr error
+	// lacks is what the frame holds that is drawn as its replacement
+	// picture alone, a draw:image after it.
+	var lacks *frameObject
 	for _, k := range c.Children {
 		switch {
 		case k.Is(odf.NSDraw, "image"):
@@ -1658,6 +1555,12 @@ func (b *builder) frame(c *odf.Element, g frameGeom, depth int) *layout.Node {
 			pic = odf.AdjustPicture(b.ctx, &b.adjusted, pic, g.props)
 			if msg := b.adjusted.Cut(); msg != "" {
 				b.warn("picture-adjust", warn.LimitReached, warn.Approximated, msg)
+			}
+			if msg := b.adjusted.Unread(); msg != "" {
+				b.warn("picture-adjust-unread", warn.PictureUnreadable, warn.Approximated, msg)
+			}
+			if lacks != nil {
+				b.warn(lacks.key, warn.ContentUnsupported, warn.Approximated, lacks.name+" are drawn as their replacement picture")
 			}
 			if alt == "" {
 				alt = b.captions[c]
@@ -1696,11 +1599,13 @@ func (b *builder) frame(c *odf.Element, g frameGeom, depth int) *layout.Node {
 			}
 			// The replacement picture, a draw:image after the object, is
 			// tried next.
-			object = k
-			b.warn("object", warn.ContentUnsupported, warn.Approximated, "embedded objects are drawn as their replacement picture")
-		case k.Is(odf.NSDraw, "object-ole"):
-			b.warn("object", warn.ContentUnsupported, warn.Approximated, "embedded objects are drawn as their replacement picture")
+			object, lacks = k, frameObjects["object"]
+		case k.Name.Space == odf.NSDraw && frameObjects[k.Name.Local] != nil:
+			lacks = frameObjects[k.Name.Local]
 		}
+	}
+	if lacks != nil && b.err == nil {
+		b.warn(lacks.key+"-empty", warn.ContentUnsupported, warn.Omitted, lacks.name+" without a replacement picture that draws are left out")
 	}
 	if pdfErr != nil {
 		b.warn("picture-pdf", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("an embedded PDF page is left out, its frame holding no replacement picture: the PDF does not read (%v)", pdfErr))
@@ -1722,19 +1627,9 @@ func (b *builder) frame(c *odf.Element, g frameGeom, depth int) *layout.Node {
 //     from their own tables, where their replacement pictures are
 //     StarView metafiles.
 func (b *builder) chartFrame(obj *odf.Element, g frameGeom, alt string) *layout.Node {
-	var c *chart.Chart
-	var err error
-	if inline := obj.Child(odf.NSOffice, "document"); inline != nil {
-		if inline.A(odf.NSOffice, "mimetype") != odf.MimeChart {
-			return nil
-		}
-		c, err = odf.ChartFromDocument(b.ctx, inline, inline)
-	} else {
-		dir := strings.TrimSuffix(strings.TrimPrefix(obj.A(odf.NSXLink, "href"), "./"), "/")
-		if dir == "" || strings.Contains(dir, "://") || (b.pkg.MediaType(dir+"/") != odf.MimeChart && b.pkg.MediaType(dir) != odf.MimeChart) {
-			return nil
-		}
-		c, err = odf.ParseChart(b.ctx, b.pkg, dir)
+	c, err := b.chartOf(obj)
+	if c == nil && err == nil {
+		return nil
 	}
 	if err != nil {
 		if b.stop(err) {
@@ -1760,7 +1655,7 @@ func (b *builder) chartFrame(obj *odf.Element, g frameGeom, alt string) *layout.
 	case alt != "":
 	case b.derivedAlt:
 		// The node holds no text: its language is its description's.
-		n.Alt, n.Lang = chart.AltText(c), chart.AltTextLang(cmp.Or(b.paraText("Standard").langTag(), b.defaultLang))
+		n.Alt, n.Lang = b.chartAlt(c)
 	case c.Title != nil:
 		n.Alt = strings.Join(strings.Fields(c.Title.Text), " ")
 	}
@@ -1772,9 +1667,7 @@ func (b *builder) chartFrame(obj *odf.Element, g frameGeom, alt string) *layout.
 func (b *builder) imageNode(pic *layout.Picture, g frameGeom, alt string) *layout.Node {
 	st := b.frameBox(g)
 	st.Display = css.Inline
-	if clip := g.props.Get("fo:clip"); clip != "" && clip != "auto" {
-		pic = cropped(pic, clip)
-	}
+	pic = odf.CropPicture(pic, g.props.Get("fo:clip"))
 	switch m := g.props.Get("style:mirror"); {
 	case strings.Contains(m, "horizontal") && m != "none":
 		st.Transform = []css.TransformFunc{{Kind: css.TransformScale, V: [6]float64{-1, 1}}}
@@ -1782,49 +1675,6 @@ func (b *builder) imageNode(pic *layout.Picture, g frameGeom, alt string) *layou
 		st.Transform = []css.TransformFunc{{Kind: css.TransformScale, V: [6]float64{1, -1}}}
 	}
 	return b.node(&layout.Node{Kind: layout.Replaced, Style: st, Picture: pic, Role: "Figure", Alt: alt})
-}
-
-// cropped returns pic cut to fo:clip, "rect(top, right, bottom, left)"
-// (ODF 1.3, Part 3, 20.179; XSL 1.0, 7.21.1): the insets in the picture's
-// natural size; the picture keeps the frame's size and shows the rest.
-func cropped(pic *layout.Picture, clip string) *layout.Picture {
-	inner, ok := strings.CutPrefix(strings.TrimSpace(clip), "rect(")
-	if !ok {
-		return pic
-	}
-	inner = strings.TrimSuffix(inner, ")")
-	parts := strings.FieldsFunc(inner, func(r rune) bool { return r == ',' || r == ' ' })
-	if len(parts) != 4 {
-		return pic
-	}
-	var in [4]float64
-	for i, p := range parts {
-		v, ok := odf.Length(p)
-		if !ok && p != "auto" {
-			return pic
-		}
-		in[i] = max(v, 0)
-	}
-	w := pic.Width - in[css.Left] - in[css.Right]
-	h := pic.Height - in[css.Top] - in[css.Bottom]
-	if w <= 0 || h <= 0 || in == [4]float64{} {
-		return pic
-	}
-	src := pic
-	out := &layout.Picture{Width: w, Height: h}
-	out.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
-		sx, sy := r.Width/w, r.Height/h
-		full := typeset.Rect{X: r.X - float64(in[css.Left]*sx), Y: r.Y - float64(in[css.Top]*sy), Width: src.Width * sx, Height: src.Height * sy}
-		var content []typeset.Fragment
-		if src.Vector != nil {
-			content = src.Vector(ctx, full)
-		} else {
-			content = []typeset.Fragment{&typeset.Image{Rect: full, Source: src.Source}}
-		}
-		clip := &typeset.Path{Ops: rectOps(r)}
-		return []typeset.Fragment{&typeset.Group{Clip: clip, Content: content}}
-	}
-	return out
 }
 
 // bareFrame returns g, the geometry of the text frame c, with the fill
@@ -1862,17 +1712,29 @@ func cropped(pic *layout.Picture, clip string) *layout.Picture {
 //     yellow included; one of fo:border red under a default style
 //     of draw:stroke none prints no line at all.
 func (b *builder) bareFrame(c *odf.Element, g frameGeom) frameGeom {
-	chain := b.styles.Chain(b.scope, odf.FamilyGraphic, c.A(odf.NSDraw, "style-name"))
-	if len(chain) != 1 || !chain[0].Auto || chain[0].Parent != "" {
+	name := c.A(odf.NSDraw, "style-name")
+	chain := b.styles.Chain(b.scope, odf.FamilyGraphic, name)
+	g.bare = len(chain) == 1 && chain[0].Auto && chain[0].Parent == ""
+	g.props = b.remembered(propsKey{scope: b.scope, family: odf.FamilyGraphic, name: name, kind: odf.GraphicProps, textFrame: true}, func() odf.Props {
+		return textFrameProps(g.props, chain, g.bare)
+	})
+	return g
+}
+
+// textFrameProps returns props, those of a text frame whose graphic style
+// has the chain chain, with the fill and the outline of [builder.bareFrame]
+// laid over them when bare, else without the default graphic style's fill.
+func textFrameProps(props odf.Props, chain []*odf.Style, bare bool) odf.Props {
+	if !bare {
 		stated := false
 		for _, st := range chain {
 			stated = stated || st.Props(odf.GraphicProps).Has("draw:fill")
 		}
-		if !stated && g.props.Get("draw:fill") != "" {
+		if !stated && props.Get("draw:fill") != "" {
 			// The default graphic style's draw:fill fills no text frame.
-			g.props = g.props.Over(odf.PropsOf(&odf.Element{Attr: []xml.Attr{{Name: xml.Name{Space: odf.NSDraw, Local: "fill"}, Value: ""}}}))
+			return props.Over(odf.PropsOf(&odf.Element{Attr: []xml.Attr{{Name: xml.Name{Space: odf.NSDraw, Local: "fill"}, Value: ""}}}))
 		}
-		return g
+		return props
 	}
 	var attrs []xml.Attr
 	set := func(space, local, v string) {
@@ -1882,16 +1744,14 @@ func (b *builder) bareFrame(c *odf.Element, g frameGeom) frameGeom {
 	case "none", "gradient", "bitmap", "hatch":
 	default:
 		set(odf.NSDraw, "fill", "solid")
-		if _, ok := odf.ParseColor(g.props.Get("draw:fill-color")); !ok {
+		if _, ok := odf.ParseColor(props.Get("draw:fill-color")); !ok {
 			set(odf.NSDraw, "fill-color", "#729fcf")
 		}
 	}
-	g.bare = true
 	for _, side := range []string{"border", "border-top", "border-bottom", "border-left", "border-right"} {
 		set(odf.NSFO, side, "none")
 	}
-	g.props = g.props.Over(odf.PropsOf(&odf.Element{Attr: attrs}))
-	return g
+	return props.Over(odf.PropsOf(&odf.Element{Attr: attrs}))
 }
 
 // bareOutline gives st, the box of a frame of geometry g that Writer
@@ -1909,24 +1769,13 @@ func bareOutline(st *css.Style, g frameGeom) {
 	}
 	bd := css.Border{Width: css.MinBorderStroke, Style: css.Solid, Color: css.Color{R: 0x34 / 255.0, G: 0x65 / 255.0, B: 0xa4 / 255.0, A: 1}}
 	if col, ok := odf.ParseColor(g.props.Get("svg:stroke-color")); ok {
-		bd.Color = cssColor(col)
+		bd.Color = col.CSS()
 	}
 	if w, ok := odf.Length(g.props.Get("svg:stroke-width")); ok && w > bd.Width {
 		bd.Width = w
 	}
 	st.Border = [4]css.Border{}
 	st.Outline, st.OutlineOffset = bd, -bd.Width/2
-}
-
-// rectOps returns the path of the rectangle r.
-func rectOps(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: r.X, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y + r.Height}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X, Y: r.Y + r.Height}}},
-		{Kind: typeset.ClosePath},
-	}
 }
 
 // textBox builds a draw:text-box (10.4.3): a block of its paragraphs in
@@ -1951,7 +1800,7 @@ func (b *builder) textBox(k *odf.Element, g frameGeom, depth int) *layout.Node {
 		bareOutline(st, g)
 	}
 	b.pageFill(st, g)
-	applyWritingMode(st, writingMode(g.props))
+	b.applyWritingMode(st, writingMode(g.props))
 	st.Display = css.InlineBlock
 	if h, ok := odf.Length(k.A(odf.NSFO, "min-height")); ok && h > 0 {
 		st.MinHeight = css.Pts(h)
@@ -2054,7 +1903,7 @@ func (b *builder) textAreaAlign(n *layout.Node, g frameGeom) {
 // shapeSVG returns an SVG drawing of a shape (ODF 1.3, Part 3, 10.3) in
 // its own box: rectangles, ellipses and circles whole or in part, polylines, polygons
 // and paths with their viewBox; "" for a shape it does not draw (a custom
-// shape draws through [customShape]).
+// shape draws through [geometryPicture]).
 func shapeSVG(c *odf.Element, g frameGeom) string {
 	fill := "#729fcf"
 	if g.props.Get("draw:fill") == "none" {
@@ -2133,8 +1982,8 @@ func xmlEscape(s string) string {
 }
 
 // shape builds a drawing shape through [shapeSVG], or its bounding box
-// with a warning for one it does not draw; its text, when it has
-// paragraphs, is left out with a warning.
+// with a warning for one it does not draw, its text laid over it
+// ([builder.withText]).
 //
 // A shape that shows text is a Div holding its paragraphs, as a text box
 // is ([builder.textBox]), its drawing a Figure when its source describes
@@ -2287,13 +2136,9 @@ func (b *builder) withText(n, text *layout.Node, g frameGeom) *layout.Node {
 	return b.node(&layout.Node{Kind: layout.Element, Style: st, Role: "Div", Children: []*layout.Node{n, inner}})
 }
 
-// customShape returns the picture of a draw:custom-shape (ODF 1.3, Part
-// 3, 10.6.1): its enhanced geometry drawn by the shape engine with the
-// shape's fill (draw:fill, draw:fill-color) and stroke (draw:stroke,
-// svg:stroke-color, svg:stroke-width), Impress's default blue fill and
-// darker blue line where the style says none; nil for a geometry the
-// engine draws as its box.
-func (b *builder) customShape(c *odf.Element, g frameGeom) *layout.Picture {
+// customGeometry returns the enhanced geometry of a draw:custom-shape (ODF
+// 1.3, Part 3, 10.6.1), nil for one the shape engine draws as its box.
+func (b *builder) customGeometry(c *odf.Element) *shape.Geometry {
 	geom := odf.ParseGeometry(limits.BudgetFrom(b.ctx), c)
 	if geom == nil || !shape.Known(geom) {
 		return nil
@@ -2301,7 +2146,7 @@ func (b *builder) customShape(c *odf.Element, g frameGeom) *layout.Picture {
 	if err := shape.Check(geom); err != nil {
 		b.warn("shape-custom-shape", warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("a custom shape's geometry is drawn in part: %v", err))
 	}
-	return geometryPicture(geom, g)
+	return geom
 }
 
 // basicGeometry returns the geometry of a draw:rect without rounded
@@ -2331,23 +2176,37 @@ func basicGeometry(c *odf.Element) *shape.Geometry {
 	return nil
 }
 
-// geometryPicture returns the picture of the geometry geom drawn with the
-// fill (draw:fill, draw:fill-color) and stroke (draw:stroke,
-// svg:stroke-color, svg:stroke-width) of g, LibreOffice's default blue
-// fill and darker blue line where the style says none.
-func geometryPicture(geom *shape.Geometry, g frameGeom) *layout.Picture {
-	fill := &typeset.Color{R: 0x72 / 255.0, G: 0x9f / 255.0, B: 0xcf / 255.0, A: 1}
-	if g.props.Get("draw:fill") == "none" {
-		fill = nil
-	} else if col, ok := odf.ParseColor(g.props.Get("draw:fill-color")); ok {
-		fill = &typeset.Color{R: float64(col.R) / 255, G: float64(col.G) / 255, B: float64(col.B) / 255, A: 1}
+// geometryFill returns the fill (draw:fill, draw:fill-color,
+// draw:fill-gradient-name) of a shape of the graphic properties p, nil for
+// none, LibreOffice's default blue where the style says none.
+func (b *builder) geometryFill(p odf.Props) *shape.Paint {
+	switch p.Get("draw:fill") {
+	case "none":
+		return nil
+	case "gradient":
+		if g := b.draws().Gradients[p.Get("draw:fill-gradient-name")]; g != nil {
+			fill := b.gradient(g, 1)
+			return &fill
+		}
 	}
+	fill := &shape.Paint{Kind: shape.PaintSolid, Color: typeset.Color{R: 0x72 / 255.0, G: 0x9f / 255.0, B: 0xcf / 255.0, A: 1}}
+	if col, ok := odf.ParseColor(p.Get("draw:fill-color")); ok {
+		fill.Color = typeset.Color(col.CSS())
+	}
+	return fill
+}
+
+// geometryPicture returns the picture of the geometry geom drawn with fill,
+// nil for none, and the stroke (draw:stroke, svg:stroke-color,
+// svg:stroke-width) of g, LibreOffice's darker blue line where the style
+// says none.
+func geometryPicture(geom *shape.Geometry, fill *shape.Paint, g frameGeom) *layout.Picture {
 	line := shape.Line{Width: 0.75, Color: typeset.Color{R: 0x34 / 255.0, G: 0x65 / 255.0, B: 0xa4 / 255.0, A: 1}, Join: typeset.RoundJoin}
 	if g.props.Get("draw:stroke") == "none" {
 		line.Width = 0
 	} else {
 		if col, ok := odf.ParseColor(g.props.Get("svg:stroke-color")); ok {
-			line.Color = typeset.Color{R: float64(col.R) / 255, G: float64(col.G) / 255, B: float64(col.B) / 255, A: 1}
+			line.Color = typeset.Color(col.CSS())
 		}
 		if sw, ok := odf.Length(g.props.Get("svg:stroke-width")); ok && sw > 0 {
 			line.Width = sw
@@ -2364,7 +2223,9 @@ func geometryPicture(geom *shape.Geometry, g frameGeom) *layout.Picture {
 		var out, strokes []typeset.Fragment
 		for _, p := range shape.Paths(geom, r) {
 			if p.Fill && fill != nil {
-				out = append(out, shape.Fill(p.Ops, r, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(*fill, p.Mode)})...)
+				paint := *fill
+				paint.Color = shape.Shade(paint.Color, p.Mode)
+				out = append(out, shape.Fill(p.Ops, r, paint)...)
 			}
 			if p.Stroke {
 				strokes = append(strokes, shape.Stroke(p.Ops, line)...)
@@ -2377,14 +2238,16 @@ func geometryPicture(geom *shape.Geometry, g frameGeom) *layout.Picture {
 
 // shapeBody builds the drawing of a shape without its text.
 func (b *builder) shapeBody(c *odf.Element, g frameGeom) *layout.Node {
+	geom := basicGeometry(c)
 	if c.Is(odf.NSDraw, "custom-shape") {
-		if pic := b.customShape(c, g); pic != nil {
-			return b.shapeNode(c, pic)
-		}
+		geom = b.customGeometry(c)
 	}
-	if geom := basicGeometry(c); geom != nil {
-		return b.shapeNode(c, geometryPicture(geom, g))
+	if geom != nil {
+		fill := b.geometryFill(g.props)
+		b.warnShapePaint(c, g.props, fill != nil && fill.Kind == shape.PaintGradient)
+		return b.shapeNode(c, geometryPicture(geom, fill, g))
 	}
+	b.warnShapePaint(c, g.props, false)
 	if c.Is(odf.NSDraw, "line") {
 		return b.shapeNode(c, b.lineOf(c, g).picture())
 	}
@@ -2395,21 +2258,47 @@ func (b *builder) shapeBody(c *odf.Element, g frameGeom) *layout.Node {
 		}
 		return b.shapeNode(c, measurePicture(m))
 	}
-	src := shapeSVG(c, g)
-	if src == "" {
-		b.warnEach("shape-box", c.Name.Local, warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("the shape %s is drawn as its empty box", warn.Shown(c.Name.Local)))
-		st := b.frameBox(g)
-		st.Display = css.InlineBlock
-		return b.node(&layout.Node{Kind: layout.Element, Style: st})
-	}
-	doc, err := svg.Parse(b.ctx, []byte(src), svg.Options{})
-	if err != nil {
+	if src := shapeSVG(c, g); src != "" {
+		doc, err := svg.Parse(b.ctx, []byte(src), svg.Options{})
+		if err == nil {
+			return b.shapeNode(c, &layout.Picture{Width: math.Max(g.w, 1), Height: math.Max(g.h, 1), Vector: doc.Draw})
+		}
 		// The SVG is the converter's own, its path data and viewBox the
-		// document's: one that does not parse draws nothing.
-		return nil
+		// document's: one that does not parse draws its box.
+		if b.stop(err) {
+			return nil
+		}
 	}
-	pic := &layout.Picture{Width: math.Max(g.w, 1), Height: math.Max(g.h, 1), Vector: doc.Draw}
-	return b.shapeNode(c, pic)
+	b.warnEach("shape-box", c.Name.Local, warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("the shape %s is drawn as its empty box", warn.Shown(c.Name.Local)))
+	st := b.frameBox(g)
+	st.Display = css.InlineBlock
+	return b.node(&layout.Node{Kind: layout.Element, Style: st})
+}
+
+// warnShapePaint reports what the graphic properties p ask of the drawing
+// of the shape c and its picture leaves out; filled is whether the picture
+// draws its fill.
+func (b *builder) warnShapePaint(c *odf.Element, p odf.Props, filled bool) {
+	if p.Get("draw:stroke") == "dash" {
+		b.warn("shape-dash", warn.ContentUnsupported, warn.Approximated, "a dashed line is drawn solid")
+	}
+	if p.Get("draw:shadow") == "visible" {
+		b.warn("shape-shadow", warn.ContentUnsupported, warn.Omitted, "the shadow of a shape is not drawn")
+	}
+	if c.Is(odf.NSDraw, "line") || c.Is(odf.NSDraw, "measure") || c.Is(odf.NSDraw, "connector") {
+		return
+	}
+	switch p.Get("draw:fill") {
+	case "none":
+		return
+	case "gradient", "hatch", "bitmap":
+		if !filled {
+			b.warn("shape-fill", warn.ContentUnsupported, warn.Approximated, "a shape's gradient, hatch or picture is drawn as a plain colour")
+		}
+	}
+	if alpha, graded := b.fillAlpha(p); alpha < 1 || graded {
+		b.warn("shape-opacity", warn.ContentUnsupported, warn.Approximated, "a transparent shape is drawn opaque")
+	}
 }
 
 // shapeNode returns the replaced node drawing a shape's picture.
@@ -2421,27 +2310,4 @@ func (b *builder) shapeNode(c *odf.Element, pic *layout.Picture) *layout.Node {
 		b.warn("shape-transform", warn.ContentUnsupported, warn.Approximated, "a shape's draw:transform is not applied")
 	}
 	return b.node(&layout.Node{Kind: layout.Replaced, Style: st, Picture: pic, Role: "Figure"})
-}
-
-// reducedPicture reads the picture data reduced into pic
-// (imagefile.ReducedPicture): one past the pixel cap, which tooLarge
-// reports, or else one the memory budget cannot hold decoded. It returns
-// pic with a warning, or nil when the picture is left out with a warning
-// or stops the conversion; done is false only for a picture the budget
-// cannot hold that cannot be read reduced, which the caller decodes as
-// before, so that the budget refuses it.
-func (b *builder) reducedPicture(pic *layout.Picture, data []byte, tooLarge error) (_ *layout.Picture, done bool) {
-	src, note, err := imagefile.ReducedPicture(b.ctx, data, tooLarge != nil)
-	switch {
-	case err == nil:
-		pic.Source = src
-		b.warn("picture-reduced", warn.LimitReached, warn.Approximated, note)
-		return pic, true
-	case b.stop(err):
-	case tooLarge == nil && errors.Is(err, imagefile.ErrUnreducible):
-		return nil, false
-	default:
-		b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture does not decode: %v", err))
-	}
-	return nil, true
 }

@@ -16,7 +16,7 @@ import (
 // nothing in it converts. id names the stream in overprint judgements, "" for
 // one not judged on its own ([contentRewriter.id]).
 func (s *session) rewriteStreamContent(ctx context.Context, stream ast.PdfStream, res ast.PdfDict, id string, ownResources bool) (ast.PdfStream, resourceAdds, bool, error) {
-	data, err := s.doc.DecodeStream(ctx, stream)
+	data, err := s.doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return ast.PdfStream{}, nil, false, fmt.Errorf("decoding content: %w", err)
 	}

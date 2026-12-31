@@ -147,7 +147,7 @@ func TestChartData_ReadsARangeOnceAndChargesIt(t *testing.T) {
 	read := func(n int) func() []chart.Value {
 		return func() []chart.Value {
 			reads++
-			return sheet.ChartValues(mem, sh, sheet.Range{LastRow: n - 1})
+			return sheet.ChartValues(ctx, sh, sheet.Range{LastRow: n - 1})
 		}
 	}
 	k := chartRange{ref: "S!$A$1:$A$100"}

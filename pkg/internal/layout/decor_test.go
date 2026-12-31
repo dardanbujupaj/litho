@@ -661,7 +661,7 @@ func TestBorders_AroundNothing(t *testing.T) {
 				continue
 			}
 			a, b := p.Ops[0].P[0], p.Ops[2].P[0]
-			if slices.Equal(p.Ops, rectOps(typeset.Rect{X: a.X, Y: a.Y, Width: b.X - a.X, Height: b.Y - a.Y})) {
+			if slices.Equal(p.Ops, typeset.RectOps(typeset.Rect{X: a.X, Y: a.Y, Width: b.X - a.X, Height: b.Y - a.Y})) {
 				got = append(got, typeset.Rect{X: a.X, Y: a.Y, Width: b.X - a.X, Height: b.Y - a.Y})
 			}
 		}

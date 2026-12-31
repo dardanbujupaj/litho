@@ -69,6 +69,12 @@ type builder struct {
 	// resolved counts the paragraph styles resolved by folding their
 	// chains, which tests bound.
 	resolved int
+	// styleProps holds the properties of the styles of the other families
+	// resolved so far ([builder.remembered]), and listIndents what decides
+	// the indents of the items of each paragraph style in each list style
+	// ([builder.listIndent]).
+	styleProps  map[propsKey]odf.Props
+	listIndents map[indentKey]listIndent
 	// spanStyles holds the text properties each text style resolved to
 	// over the properties a span of it sat in ([builder.spanText]).
 	spanStyles map[spanKey]textState
@@ -93,6 +99,9 @@ type builder struct {
 	// linkAnchors holds the anchor of the drawings of a draw:a that state
 	// none of their own: the link's ([builder.inlineFrame]).
 	linkAnchors map[*odf.Element]string
+	// groupBoxes holds the bounds of the groups read so far
+	// ([builder.groupBounds]).
+	groupBoxes map[*odf.Element]groupBox
 	// cellStyle names the style of the table cell whose content is being
 	// built, "" outside a cell ([builder.cellLayers]).
 	cellStyle string
@@ -154,6 +163,11 @@ type builder struct {
 	lists *listState
 	notes *noteState
 	pics  map[string]picResult
+	// charts holds the charts read, by the folder in the package or the
+	// inline document of each ([builder.chartOf]).
+	charts map[any]chartResult
+	// markers holds the outlines of the line ends read, by draw:marker.
+	markers map[*odf.Marker]markerOutline
 	// pdfErr is why the embedded PDF file decodePicture last met does not
 	// draw, which picture records with the picture.
 	pdfErr error
@@ -230,6 +244,9 @@ type builder struct {
 	// changes open where the builder is, innermost last.
 	changeMarks map[string]changeMark
 	openChanges []string
+	// openedAt is the place in openChanges of each change open: another
+	// id it holds is a change closed before the ones after it.
+	openedAt map[string]int
 	// date is the conversion date, which the date and time fields that
 	// are not fixed show; zero for none.
 	date time.Time
@@ -254,10 +271,15 @@ type builder struct {
 	// scriptRuns records the runs of the paragraph being built, which
 	// [builder.splitScripts] cuts by script; nil outside a paragraph.
 	scriptRuns *[]scriptRun
+	// freeRuns holds the emptied buffers of the paragraphs built, for the
+	// next to record its runs in.
+	freeRuns [][]scriptRun
 	// lastSpan holds the text properties of the last text:span met in
-	// the paragraph being built, nil before any: an empty paragraph's line
-	// takes them.
-	lastSpan *textState
+	// the paragraph being built, once spanMet is set: an empty paragraph's
+	// line takes them.
+	lastSpan textState
+	// spanMet is set once the paragraph being built has met a text:span.
+	spanMet bool
 	// meta records the paragraph blocks' spacing properties.
 	meta map[*layout.Node]paraMeta
 	// spaced maps each block [builder.spacing] spaced from the sibling
@@ -305,6 +327,9 @@ type hfFields struct {
 	// shows ([builder.chapterField]).
 	page   int
 	footer bool
+	// read reports a field that shows something of the page: the part is
+	// laid out again for every page.
+	read bool
 	// front collects the part's drawings Writer paints in the
 	// foreground ([builder.place]), and wraps those the body's text
 	// wraps around ([pageFlow.hfExclusions]).
@@ -394,10 +419,10 @@ type blockCtx struct {
 
 // blocks builds the block content of el's children (ODF 1.3, Part 3, 5:
 // the text body's paragraphs, headings, lists, tables, sections and
-// indexes).
+// indexes), none for a nil el.
 func (b *builder) blocks(el *odf.Element, ctx blockCtx) []*layout.Node {
 	var out []*layout.Node
-	if ctx.depth > odf.MaxDepth || b.err != nil {
+	if el == nil || ctx.depth > odf.MaxDepth || b.err != nil {
 		return nil
 	}
 	ctx.depth++
@@ -776,6 +801,9 @@ func (b *builder) block(c *odf.Element, ctx *blockCtx) []*layout.Node {
 		// A frame anchored to the page or a paragraph sits among the body's
 		// blocks.
 		return b.blockFrame(c, *ctx)
+	case odf.NSDr3d:
+		b.scene()
+		return nil
 	case odf.NSOffice:
 		if c.Name.Local == "annotation-end" && b.comments != nil {
 			// A range ending between paragraphs ends with the last one.
@@ -946,12 +974,12 @@ func (b *builder) paragraph(el *odf.Element, isHeading bool, ctx *blockCtx) *lay
 	t, p := b.paraStyle(name)
 	var outline *odf.ListLevel
 	if ctx.indent != nil {
-		p = ctx.indent.indent(p, b.styles.Chain(b.scope, odf.FamilyParagraph, name))
+		p = ctx.indent.indent(b, p, name)
 	} else if isHeading {
 		outline = b.outlineIndents(el, name)
 		if outline != nil {
 			item := &itemCtx{lvl: outline, style: b.styles.Outline.Name}
-			p = item.indent(p, b.styles.Chain(b.scope, odf.FamilyParagraph, name))
+			p = item.indent(b, p, name)
 		}
 	}
 	// The paragraph's style is built here and shared once its children
@@ -970,17 +998,17 @@ func (b *builder) paragraph(el *odf.Element, isHeading bool, ctx *blockCtx) *lay
 	t.noAutospace = p.autospace == "none"
 	ws := &wsState{space: true}
 	var kids []*layout.Node
-	outer, outerBreak, outerSpan := b.scriptRuns, b.lineBreak, b.lastSpan
-	var runs []scriptRun
-	b.scriptRuns, b.lineBreak, b.lastSpan = &runs, st.LineBreak, nil
+	outer, outerBreak, outerSpan, outerMet := b.scriptRuns, b.lineBreak, b.lastSpan, b.spanMet
+	runs := b.takeRuns()
+	b.scriptRuns, b.lineBreak, b.spanMet = &runs, st.LineBreak, false
 	outerBack := b.backdrop
 	if p.background.A > 0 {
 		b.backdrop = p.background
 	}
 	b.inline(el, t, &kids, ws, ctx.depth)
 	b.backdrop = outerBack
-	lastSpan := b.lastSpan
-	b.scriptRuns, b.lastSpan = outer, outerSpan
+	lastSpan, spanMet := b.lastSpan, b.spanMet
+	b.scriptRuns, b.lastSpan, b.spanMet = outer, outerSpan, outerMet
 	if p.dropCap != nil {
 		kids = b.dropCap(kids, runs, p.dropCap, strings.HasPrefix(p.writing, "rl"))
 	}
@@ -993,6 +1021,7 @@ func (b *builder) paragraph(el *odf.Element, isHeading bool, ctx *blockCtx) *lay
 	if st.TextAlign == css.AlignJustify && slices.ContainsFunc(runs, func(r scriptRun) bool { return hasArabic(r.text) }) {
 		b.warn("kashida", warn.ContentUnsupported, warn.Approximated, "justified Arabic text is stretched at its spaces, without kashida")
 	}
+	b.giveRuns(runs)
 	b.anchorFrames(kids, st, 0)
 	if !hasText(kids) && b.floatCount(kids) > 1 {
 		b.pinFloats(kids, p)
@@ -1014,10 +1043,10 @@ func (b *builder) paragraph(el *odf.Element, isHeading bool, ctx *blockCtx) *lay
 			break
 		}
 	}
-	if lastSpan != nil && visible(kids) == 0 {
+	if spanMet && visible(kids) == 0 {
 		// Writer sets an empty paragraph's line in the text properties
 		// at its start, which its last empty span gives.
-		applyText(st, *lastSpan, false)
+		applyText(st, lastSpan, false)
 	}
 	n.Style = b.share(st)
 	if lineBreak {
@@ -1286,17 +1315,33 @@ type wsState struct {
 // 6.1.2 asks: each run of space, tab, carriage return and line feed is
 // one space, none at the start of the paragraph.
 func (ws *wsState) collapse(s string) string {
+	// kept is how much of s stands as it is; most text holds nothing to
+	// collapse and is returned whole.
+	kept := 0
+	for ; kept < len(s); kept++ {
+		c := s[kept]
+		if c == '\t' || c == '\n' || c == '\r' || c == ' ' && ws.space {
+			break
+		}
+		ws.space = c == ' '
+	}
+	if kept == len(s) {
+		return s
+	}
 	var sb strings.Builder
-	for _, r := range s {
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+	sb.Grow(len(s))
+	sb.WriteString(s[:kept])
+	for i := kept; i < len(s); i++ {
+		switch c := s[i]; c {
+		case ' ', '\t', '\n', '\r':
 			if !ws.space {
 				sb.WriteByte(' ')
 				ws.space = true
 			}
-			continue
+		default:
+			sb.WriteByte(c)
+			ws.space = false
 		}
-		sb.WriteRune(r)
-		ws.space = false
 	}
 	return sb.String()
 }
@@ -1451,6 +1496,33 @@ type scriptRun struct {
 	changed bool
 }
 
+// maxFreeRuns is the capacity past which a paragraph's buffer of runs is
+// dropped rather than kept for the next paragraph. Anti-DoS guard, not
+// spec-mandated: an entry holds the text properties of a run, some 700
+// bytes, and a paragraph of more runs is rare enough to allocate its own.
+const maxFreeRuns = 256
+
+// takeRuns returns an empty buffer for the runs of a paragraph.
+func (b *builder) takeRuns() []scriptRun {
+	n := len(b.freeRuns)
+	if n == 0 {
+		return nil
+	}
+	runs := b.freeRuns[n-1]
+	b.freeRuns = b.freeRuns[:n-1]
+	return runs
+}
+
+// giveRuns keeps the buffer runs, which nothing refers to any more, for
+// the next paragraph.
+func (b *builder) giveRuns(runs []scriptRun) {
+	if cap(runs) == 0 || cap(runs) > maxFreeRuns {
+		return
+	}
+	clear(runs)
+	b.freeRuns = append(b.freeRuns, runs[:0])
+}
+
 // splitScripts cuts the runs of a paragraph, made in runs and laid in
 // kids, at each change of script, rtl when the paragraph runs right to
 // left: each part draws in the text properties of its script (ODF 1.3,
@@ -1529,7 +1601,7 @@ func (b *builder) splitScripts(kids []*layout.Node, runs []scriptRun, rtl bool) 
 // inline appends the inline content of el's children, in the text
 // properties t, to out (ODF 1.3, Part 3, 6).
 func (b *builder) inline(el *odf.Element, t textState, out *[]*layout.Node, ws *wsState, depth int) {
-	if depth > odf.MaxDepth || b.err != nil {
+	if el == nil || depth > odf.MaxDepth || b.err != nil {
 		return
 	}
 	depth++
@@ -1578,7 +1650,7 @@ func (b *builder) inlineElement(c *odf.Element, t textState, out *[]*layout.Node
 		switch c.Name.Local {
 		case "span":
 			st := b.spanText(t, c.A(odf.NSText, "style-name"))
-			b.lastSpan = &st
+			b.lastSpan, b.spanMet = st, true
 			b.inline(c, st, out, ws, depth)
 		case "s":
 			count := 1
@@ -1595,6 +1667,9 @@ func (b *builder) inlineElement(c *odf.Element, t textState, out *[]*layout.Node
 			}
 			ws.space = false
 		case "line-break":
+			if t.hidden || len(b.hiddenMarks) > 0 {
+				return
+			}
 			st := baseValue()
 			applyText(&st, t, true)
 			*out = append(*out, b.node(&layout.Node{Kind: layout.LineBreak, Style: b.share(&st)}))
@@ -1670,6 +1745,8 @@ func (b *builder) inlineElement(c *odf.Element, t textState, out *[]*layout.Node
 		if b.comments != nil && (c.Name.Local == "annotation" || c.Name.Local == "annotation-end") {
 			b.commentMark(c, out)
 		}
+	case odf.NSDr3d:
+		b.scene()
 	case odf.NSTable, odf.NSForm:
 	default:
 		b.inline(c, t, out, ws, depth)
@@ -1746,10 +1823,7 @@ func (b *builder) ruby(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 	base := make([]*layout.Node, 0, 1)
 	b.inline(c.Child(odf.NSText, "ruby-base"), t, &base, ws, depth)
 	rt := c.Child(odf.NSText, "ruby-text")
-	annot := ""
-	if rt != nil {
-		annot = strings.TrimSpace(rt.TextContent())
-	}
+	annot := strings.TrimSpace(rt.TextContent())
 	if annot == "" || len(base) == 0 || t.hidden {
 		*out = append(*out, base...)
 		return
@@ -1760,7 +1834,7 @@ func (b *builder) ruby(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 	if name := rt.A(odf.NSText, "style-name"); name != "" {
 		rs = b.spanText(rs, name)
 	}
-	props := b.styles.Resolve(b.scope, odf.FamilyRuby, c.A(odf.NSText, "style-name"), odf.RubyProps)
+	props := b.resolve(odf.FamilyRuby, c.A(odf.NSText, "style-name"), odf.RubyProps)
 	annotNodes := b.scriptParts(annot, rs)
 	cs := baseValue()
 	applyText(&cs, t, false)
@@ -1975,9 +2049,21 @@ func (b *builder) changeMark(c *odf.Element) {
 	if _, ok := b.changeMarks[id]; !ok {
 		return
 	}
-	b.openChanges = slices.DeleteFunc(b.openChanges, func(s string) bool { return s == id })
 	if c.Name.Local == "change-start" {
+		if b.openedAt == nil {
+			b.openedAt = map[string]int{}
+		}
+		b.openedAt[id] = len(b.openChanges)
 		b.openChanges = append(b.openChanges, id)
+		return
+	}
+	delete(b.openedAt, id)
+	// The changes closed inside the one that ends go with it.
+	for n := len(b.openChanges) - 1; n >= 0; n-- {
+		if at, open := b.openedAt[b.openChanges[n]]; open && at == n {
+			break
+		}
+		b.openChanges = b.openChanges[:n]
 	}
 }
 
@@ -2005,6 +2091,7 @@ func (b *builder) pageField(c *odf.Element, t textState, out *[]*layout.Node, ws
 		b.inline(c, t, out, ws, depth)
 		return
 	}
+	b.hf.read = true
 	step := 0
 	switch c.A(odf.NSText, "select-page") {
 	case "next":
@@ -2051,10 +2138,10 @@ func (b *builder) section(c *odf.Element, ctx blockCtx) []*layout.Node {
 	}
 	st := baseStyle()
 	st.Display = css.Block
-	props := b.styles.Resolve(b.scope, odf.FamilySection, c.A(odf.NSText, "style-name"), odf.SectionProps)
+	props := b.resolve(odf.FamilySection, c.A(odf.NSText, "style-name"), odf.SectionProps)
 	if v := props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 	}
 	for i, s := range []string{"fo:margin-top", "fo:margin-right", "fo:margin-bottom", "fo:margin-left"} {
@@ -2135,7 +2222,7 @@ func (b *builder) columns(st *css.Style, cols *odf.Element, width float64, page 
 		}
 		st.Columns.RuleColor = css.Color{A: 1}
 		if c, ok := odf.ParseColor(sep.A(odf.NSStyle, "color")); ok {
-			st.Columns.RuleColor = cssColor(c)
+			st.Columns.RuleColor = c.CSS()
 		}
 		st.Columns.Separator = columnSeparator(sep, page)
 	}

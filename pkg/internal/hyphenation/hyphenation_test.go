@@ -309,3 +309,17 @@ func TestParse_RefusesDamagedData(t *testing.T) {
 		}
 	}
 }
+
+// TestLanguage_SizeCountsTheWholeAlphabet locks the size a caller charges
+// before it hyphenates to the size after: a language's first word costs what
+// a later one does.
+func TestLanguage_SizeCountsTheWholeAlphabet(t *testing.T) {
+	l := &Language{name: fr.name, data: fr.data}
+	before := l.Size()
+	if !l.load() || len(l.others) == 0 {
+		t.Fatal("the French patterns hold no character past U+00FF")
+	}
+	if after := l.Size(); before != after {
+		t.Errorf("size before the first use = %d, after = %d", before, after)
+	}
+}

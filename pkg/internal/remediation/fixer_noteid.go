@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // matchNoteID matches the PDF/UA-1 Note-identifier violation this fixer repairs:
@@ -50,7 +51,28 @@ func fixNoteID(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Do
 	existingIDs := make(map[string]bool)
 	var needID []ast.PdfIndirectRef
 	visited := make(map[int]bool)
-	if err := collectNotes(ctx, alloc, doc, stDict["K"], visited, 0, existingIDs, &needID); err != nil {
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfIndirectRef], ref ast.PdfIndirectRef) bool {
+		if document.VisitedBefore(ref, visited) {
+			return true
+		}
+		elem := resolveFromAllocOrDoc(ctx, alloc, doc, ref)
+		if elem == nil {
+			return true
+		}
+		if _, hasS := elem["S"]; !hasS {
+			return true // Not a structure element (marked-content or object reference).
+		}
+		if typeName, _ := document.ResolveName(ctx, doc, elem["S"]); typeName == "Note" {
+			if idStr, _ := document.ResolveString(ctx, doc, elem["ID"]); len(idStr) > 0 {
+				existingIDs[string(idStr)] = true
+			} else {
+				needID = append(needID, ref)
+			}
+		}
+		s.Push(indirectStructKids(ctx, doc, elem["K"], visited)...)
+		return true
+	}, indirectStructKids(ctx, doc, stDict["K"], visited)...)
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
@@ -84,49 +106,4 @@ func uniqueNoteID(objNum int, existing map[string]bool) string {
 		id = fmt.Sprintf("litho-note-%d-%d", objNum, i)
 	}
 	return id
-}
-
-// collectNotes walks the structure tree from a node's /K children, recording the
-// /ID of every Note element (for uniqueness) and the references of Note elements
-// that lack one. visited guards against reference cycles; depth is bounded by
-// [maxStructTreeDepth] as an anti-DoS guard.
-func collectNotes(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, kObj ast.PdfObject, visited map[int]bool, depth int, existingIDs map[string]bool, needID *[]ast.PdfIndirectRef) error {
-	if kObj == nil || depth > maxStructTreeDepth {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	arr, err := document.ResolveArray(ctx, doc, kObj)
-	if err != nil {
-		arr = ast.PdfArray{kObj} // /K may be a single child rather than an array.
-	}
-
-	for _, item := range arr {
-		ref, isIndirect := item.(ast.PdfIndirectRef)
-		if !isIndirect || ref.ObjectNum == 0 || visited[ref.ObjectNum] {
-			continue
-		}
-		visited[ref.ObjectNum] = true
-
-		elem := resolveFromAllocOrDoc(ctx, alloc, doc, ref)
-		if elem == nil {
-			continue
-		}
-		if _, hasS := elem["S"]; !hasS {
-			continue // Not a structure element (marked-content or object reference).
-		}
-		if typeName, _ := document.ResolveName(ctx, doc, elem["S"]); typeName == "Note" {
-			if idStr, _ := document.ResolveString(ctx, doc, elem["ID"]); len(idStr) > 0 {
-				existingIDs[string(idStr)] = true
-			} else {
-				*needID = append(*needID, ref)
-			}
-		}
-		if err := collectNotes(ctx, alloc, doc, elem["K"], visited, depth+1, existingIDs, needID); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -45,6 +45,9 @@ type pageEntry struct {
 	geom   *pageGeom
 	left   bool
 	first  bool
+	// blanks counts the blank pages Writer inserts before this page and
+	// before the pages before it.
+	blanks int
 }
 
 // pageFlow is the master pages of the body and the pages laid out on
@@ -66,6 +69,11 @@ type pageFlow struct {
 	// hfWraps collects the drawings of the header and footer parts being
 	// built that the body's text wraps around ([pageFlow.hfExclusions]).
 	hfWraps []hfWrap
+	// hfRead is set once a field of the header and footer parts being built
+	// shows something of the page, and shared holds the margins laid out
+	// that the pages after may show again.
+	hfRead bool
+	shared office.SharedMargins[marginsKey]
 	// chains holds the master pages that follow each master page
 	// ([pageFlow.masterAt]).
 	chains    map[*odf.MasterPage]*masterChain
@@ -75,8 +83,6 @@ type pageFlow struct {
 	byName    map[string]*instance
 	entries   []pageEntry
 	geoms     map[string]*pageGeom
-	// blanks marks the pages before which Writer inserts a blank page.
-	blanks map[int]bool
 	// building counts the geometries being built: a frame of a header
 	// that asks for its page's geometry gets one without the header and
 	// footer, which are what is being measured.
@@ -88,11 +94,10 @@ type pageFlow struct {
 	// tall lays a single page out past [office.MaxPageSide], once the
 	// content was found to pass it.
 	tall bool
-	// grown holds, by 0-based page index, the heights of the header and
-	// footer of the pages whose chapter fields made them taller than
-	// measured, which their page boxes take; seen collects them as the
-	// pages are painted, for the next layout ([pageFlow.relayout]).
-	grown, seen map[int][2]float64
+	// heads holds the heights of the header and footer of the pages whose
+	// chapter fields made them taller than measured, which their page
+	// boxes take.
+	heads office.RunningHeads
 	// mode is the writing mode of the document's flow, its first page's
 	// ([pageWritingMode]).
 	mode css.WritingMode
@@ -184,14 +189,14 @@ type pageGeom struct {
 
 // newPageFlow returns the page flow of the document's master pages.
 func newPageFlow(b *builder, opts office.Options) *pageFlow {
-	return &pageFlow{b: b, opts: opts, byName: map[string]*instance{}, geoms: map[string]*pageGeom{}, blanks: map[int]bool{}}
+	return &pageFlow{b: b, opts: opts, byName: map[string]*instance{}, geoms: map[string]*pageGeom{}}
 }
 
 // reset forgets the pages a layout laid out, for another layout of the
 // same document.
 func (f *pageFlow) reset() {
 	f.entries = nil
-	f.blanks = map[int]bool{}
+	f.heads.Reset()
 	for _, inst := range f.instances {
 		inst.first, inst.seen = 0, false
 	}
@@ -298,11 +303,6 @@ func (f *pageFlow) pageFor(info layout.PageInfo) layout.PageBox {
 		inst.first, inst.seen = info.Index, true
 	}
 	offset := info.Index - inst.first
-	for i := range f.blanks {
-		if i > info.Index {
-			delete(f.blanks, i)
-		}
-	}
 	mp := f.masterAt(inst.master, offset)
 	restart := 0
 	if offset == 0 {
@@ -313,10 +313,12 @@ func (f *pageFlow) pageFor(info layout.PageInfo) layout.PageBox {
 		prev = &f.entries[info.Index-1]
 	}
 	number, left, blank := f.pageSide(prev, f.pageUsage(mp), restart)
+	blanks := 0
+	if prev != nil {
+		blanks = prev.blanks
+	}
 	if blank {
-		f.blanks[info.Index] = true
-	} else {
-		delete(f.blanks, info.Index)
+		blanks++
 	}
 	// A page is the first of its master page when the page before it
 	// shows another: the first page of an instance, or one that
@@ -324,7 +326,7 @@ func (f *pageFlow) pageFor(info layout.PageInfo) layout.PageBox {
 	first := offset == 0 || f.masterAt(inst.master, offset-1) != mp
 	g := f.geom(mp, left, first)
 	box := g.box
-	if h, ok := f.grown[info.Index]; ok {
+	if h, ok := f.heads.Room(info.Index); ok {
 		// A chapter field that resolves to a longer text on this page
 		// grows its header or footer, and the body starts lower or ends
 		// higher.
@@ -344,7 +346,7 @@ func (f *pageFlow) pageFor(info layout.PageInfo) layout.PageBox {
 	for len(f.entries) <= info.Index {
 		f.entries = append(f.entries, pageEntry{})
 	}
-	f.entries[info.Index] = pageEntry{inst: inst, master: mp, number: number, box: box, geom: g, left: left, first: first}
+	f.entries[info.Index] = pageEntry{inst: inst, master: mp, number: number, box: box, geom: g, left: left, first: first, blanks: blanks}
 	f.entries = f.entries[:info.Index+1]
 	return box
 }
@@ -456,7 +458,7 @@ func (f *pageFlow) singleBox(index int) layout.PageBox {
 	return box
 }
 
-// warnWidths reports each master page use whose page is not as wide as
+// warnWidths reports each master page used whose page is not as wide as
 // the first's: a single page has one width, the first's, and lays the
 // content of every use out in it.
 func (f *pageFlow) warnWidths() {
@@ -464,13 +466,13 @@ func (f *pageFlow) warnWidths() {
 		return
 	}
 	w := f.geom(f.instances[0].master, false, true).box.Width
-	for i, inst := range f.instances[1:] {
+	for _, inst := range f.instances[1:] {
 		if g := f.geom(inst.master, false, true); g.box.Width != w {
 			name := "the default master page"
 			if inst.master != nil {
 				name = "master page " + strconv.Quote(inst.master.Name)
 			}
-			f.b.warnEach("single-page-width", strconv.Itoa(i+1), warn.PageSetupUnsupported, warn.Approximated,
+			f.b.warnEach("single-page-width", name, warn.PageSetupUnsupported, warn.Approximated,
 				fmt.Sprintf("%s, %.1f points wide, is laid out at the %.1f points of the first page on the single page", name, g.box.Width, w))
 		}
 	}
@@ -747,19 +749,30 @@ func (f *pageFlow) pageBackground(mp *odf.MasterPage, pp odf.Props, ps paraState
 	switch fill.Get("draw:fill") {
 	case "solid":
 		if col, ok := odf.ParseColor(fill.Get("draw:fill-color")); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
+		f.warnOpaque(fill)
 	case "bitmap":
 		f.b.fillImage(st, fill)
 	case "gradient":
 		st.BackgroundColor = ps.background
+		f.b.warn("page-gradient", warn.ContentUnsupported, warn.Approximated, "the gradient of a page is drawn as a plain colour")
 	case "hatch":
 		f.b.hatchFill(st, fill, 1)
+		f.warnOpaque(fill)
 	}
 	if st.BackgroundColor.A == 0 && st.BackgroundImage == "" {
 		return nil, false
 	}
 	return st, full
+}
+
+// warnOpaque reports a page's colour or hatch whose transparency, in the
+// properties fill, is not drawn.
+func (f *pageFlow) warnOpaque(fill odf.Props) {
+	if alpha, graded := f.b.fillAlpha(fill); alpha < 1 || graded {
+		f.b.warn("page-opacity", warn.ContentUnsupported, warn.Approximated, "a transparent page background is drawn opaque")
+	}
 }
 
 // fillImage sets st's background to the bitmap a draw:fill bitmap names
@@ -775,7 +788,13 @@ func (b *builder) fillImage(st *css.Style, p odf.Props) {
 	}
 	href := el.A(odf.NSXLink, "href")
 	if href == "" {
+		if el.Child(odf.NSOffice, "binary-data") != nil {
+			b.warn("background-binary", warn.ContentUnsupported, warn.Omitted, "an inline background picture is not drawn")
+		}
 		return
+	}
+	if alpha, graded := b.fillAlpha(p); alpha < 1 || graded {
+		b.warnOpaquePicture()
 	}
 	st.BackgroundImage = pictureURL(href)
 	size := func(name string) css.Dimension {
@@ -856,6 +875,9 @@ func (f *pageFlow) hf(el *odf.Element, props odf.Props, x, w float64, top bool) 
 	if el == nil {
 		return nil
 	}
+	if changesLost(el, f.opts.TrackedChanges) {
+		f.b.warn("margin-changes", warn.ContentUnsupported, warn.Approximated, "the tracked changes of a header or footer are not applied")
+	}
 	ps := foldPara(paraState{}, props)
 	g := &hfGeom{el: el, x: x + ps.margin[css.Left], w: max(w-ps.margin[css.Left]-ps.margin[css.Right], minPageArea), footer: !top}
 	if top {
@@ -865,7 +887,7 @@ func (f *pageFlow) hf(el *odf.Element, props odf.Props, x, w float64, top bool) 
 	}
 	g.border, g.pad = foldBox(g.border, g.pad, props)
 	if col, ok := odf.ParseColor(props.Get("fo:background-color")); ok {
-		g.bg = cssColor(col)
+		g.bg = col.CSS()
 	}
 	minH, hasMin := odf.Length(props.Get("fo:min-height"))
 	fixed, hasFixed := odf.Length(props.Get("svg:height"))
@@ -904,7 +926,9 @@ func (f *pageFlow) hf(el *odf.Element, props odf.Props, x, w float64, top bool) 
 const hfMinHeight = 0.5 / 2.54 * 72
 
 // hfNodes builds the content of a header or footer for the page number
-// of pages, after pages following it.
+// of pages, after pages following it. Its lists and its headings are its
+// own: they count from their first on every page, and neither number nor
+// outline the body's.
 func (f *pageFlow) hfNodes(g *hfGeom, number, pages, after int, format string, page int, top, pageW float64) []*layout.Node {
 	b := f.b
 	saved, savedScope := b.hf, b.scope
@@ -915,12 +939,16 @@ func (f *pageFlow) hfNodes(g *hfGeom, number, pages, after int, format string, p
 	}
 	restore := b.comments.apart()
 	savedBack := b.backdrop
+	lists, heads, sources := b.lists, len(b.headings), len(b.sources)
+	b.lists = nil
 	if g.bg.A > 0 {
 		b.backdrop = g.bg
 	}
 	nodes := b.wrapLists(b.blocks(g.el, blockCtx{}), 0)
 	b.backdrop = savedBack
+	b.lists, b.headings, b.sources = lists, b.headings[:heads], b.sources[:sources]
 	restore()
+	f.hfRead = f.hfRead || b.hf.read
 	f.hfFront = append(f.hfFront, b.hf.front...)
 	f.hfWraps = append(f.hfWraps, b.hf.wraps...)
 	b.hf, b.scope = saved, savedScope
@@ -956,8 +984,7 @@ func (f *pageFlow) measure(g *hfGeom, pages int) float64 {
 	})
 	defer res.Release()
 	if err != nil {
-		// A header that does not lay out takes no room.
-		f.b.stop(err)
+		f.b.furnitureNotLaidOut(err)
 		return 0
 	}
 	if r, ok := res.Extents["odt-hf-measure"]; ok {
@@ -966,11 +993,27 @@ func (f *pageFlow) measure(g *hfGeom, pages int) float64 {
 	return 0
 }
 
+// furnitureNotLaidOut settles err, met laying out a header or footer: one that
+// ends the conversion is recorded, any other leaves it out with a warning.
+func (b *builder) furnitureNotLaidOut(err error) {
+	if err != nil && !b.stop(err) {
+		b.warn("not-laid-out", warn.TextNotLaidOut, warn.Omitted, "a header or footer does not lay out and is left out: "+err.Error())
+	}
+}
+
 // wrap returns a root block holding n.
 func wrap(n *layout.Node) *layout.Node {
 	st := baseStyle()
 	st.Display = css.Block
 	return &layout.Node{Kind: layout.Element, Style: st, Children: []*layout.Node{n}}
+}
+
+// marginsKey names what the margins of a page show when no field of its
+// header and footer shows something of the page: the geometries the two
+// parts come from, the size of the page and how tall its footer grew.
+type marginsKey struct {
+	head, foot                 *pageGeom
+	width, height, footerGrown float64
 }
 
 // marginContent is the layout's MarginContent: the header and footer of
@@ -992,16 +1035,12 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 	pageH := e.box.Height
 	// A blank page counts when the page it precedes is printed: the
 	// layout may ask for a page it then leaves out, an empty last one.
-	count := pages
-	after := pages - 1 - info.Index
-	for i := range f.blanks {
-		if i < pages {
-			count++
-			if i > info.Index {
-				after++
-			}
-		}
+	blanks := e.blanks
+	if last := min(pages, len(f.entries)) - 1; last >= 0 {
+		blanks = f.entries[last].blanks
 	}
+	count := pages + blanks
+	after := pages - 1 - info.Index + blanks - e.blanks
 	if f.opts.SinglePage {
 		head, foot, _ = f.singleParts()
 		count, after = 1, 0
@@ -1013,10 +1052,18 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 	if head.header == nil && foot.footer == nil && len(numbers) == 0 {
 		return nil
 	}
+	grown, _ := f.heads.Room(info.Index)
+	parts := [2]*hfGeom{head.header, foot.footer}
+	key := marginsKey{head: head, foot: foot, width: e.box.Width, height: pageH, footerGrown: grown[1]}
+	if m := f.shared.Get(key); m != nil && len(numbers) == 0 {
+		f.noteGrowth(info.Index, m.Heights, parts)
+		f.hfLinks, f.frontPaint = m.PageLinks(), m.Front
+		return m.Content
+	}
+	f.hfRead = false
 	root := baseStyle()
 	root.Display = css.Block
 	rn := &layout.Node{Kind: layout.Element, Style: root, Children: numbers}
-	grown := f.grown[info.Index]
 	for k, part := range []struct {
 		hg     *hfGeom
 		y      float64
@@ -1036,6 +1083,8 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		Page:    layout.PageBox{Width: e.box.Width, Height: pageH},
 		Targets: f.anchors,
 		Image:   f.b.loadPicture, Fallback: text.FallbackLibreOffice, NoLineGap: f.b.noLineGap, CellSlackOut: true, CellLineSpacing: f.b.cellLineSpacing, CellMarginOut: f.b.cellMarginOut, PrinterMetrics: f.b.printerMetrics,
+		// A single page may be taller than the pages a file is cut into.
+		FittedLimit: pageH,
 	}
 	front := f.hfFront
 	f.hfFront = nil
@@ -1050,15 +1099,18 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 	res, err := layout.Part(f.b.ctx, rn, f.b.fonts, opts)
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
-		// A header or footer that does not lay out prints nothing.
-		f.b.stop(err)
+		f.b.furnitureNotLaidOut(err)
 		return nil
 	}
-	if f.b.chapters != nil && !f.opts.SinglePage {
-		f.noteGrowth(info.Index, res, [2]*hfGeom{head.header, foot.footer})
+	m := &office.LaidMargins{Links: res.Pages[0].Links}
+	for k, id := range hfPartIDs {
+		if r, ok := res.Extents[id]; ok {
+			m.Heights[k] = max(r.Height-res.TrailingSlack[id], 0)
+		}
 	}
+	f.noteGrowth(info.Index, m.Heights, parts)
 	f.hfComments = res.Pages[0].Comments
-	f.hfLinks = layout.ArtifactLinks(res.Pages[0])
+	f.hfLinks = m.PageLinks()
 	if len(front) > 0 {
 		// The same parts laid out again with their foreground drawings
 		// alone visible: the boxes keep their places, and the drawings
@@ -1070,12 +1122,17 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		fr, err := layout.Part(f.b.ctx, rn, f.b.fonts, opts)
 		defer fr.Release()
 		if err != nil || len(fr.Pages) == 0 {
-			f.b.stop(err)
+			f.b.furnitureNotLaidOut(err)
 		} else {
-			f.frontPaint = artifacts(fr.Pages[0].Content)
+			m.Front = layout.ArtifactContent(fr.Pages[0].Content)
+			f.frontPaint = m.Front
 		}
 	}
-	return artifacts(res.Pages[0].Content)
+	m.Content = layout.ArtifactContent(res.Pages[0].Content)
+	if !f.hfRead && len(numbers) == 0 && len(f.hfComments) == 0 {
+		f.shared.Keep(key, m)
+	}
+	return m.Content
 }
 
 // partNode returns the box of the header or footer hg whose content is
@@ -1167,8 +1224,7 @@ func (f *pageFlow) hfExclusions(g *pageGeom) *[]layout.PageExclusion {
 	})
 	defer res.Release()
 	if err != nil {
-		// A part that does not lay out wraps nothing.
-		f.b.stop(err)
+		f.b.furnitureNotLaidOut(err)
 		return nil
 	}
 	var out []layout.PageExclusion
@@ -1261,62 +1317,35 @@ var hfPartIDs = [2]string{"odt-hf-head", "odt-hf-foot"}
 // a line.
 const hfSlack = 0.01
 
-// noteGrowth records in seen the heights of the header and footer parts,
-// laid out for the page of 0-based index, that their chapter fields made
-// taller than measured.
-func (f *pageFlow) noteGrowth(index int, res *layout.Result, parts [2]*hfGeom) {
+// noteGrowth records in heads the heights of the header and footer parts,
+// whose content laid out as tall as heights for the page of 0-based index,
+// that their chapter fields made taller than measured.
+//
+// # Corpus evidence
+//
+//   - probe, odt: LibreOffice of gotenberg/gotenberg:9.10.3 grows the
+//     header of a page whose chapter field shows a heading of two lines,
+//     where the saved content holds one, by a line, and the body starts
+//     a line lower on that page alone.
+func (f *pageFlow) noteGrowth(index int, heights [2]float64, parts [2]*hfGeom) {
+	if f.b.chapters == nil || f.opts.SinglePage {
+		return
+	}
 	var h [2]float64
 	grew := false
 	for k, g := range parts {
-		r, ok := res.Extents[hfPartIDs[k]]
-		if g == nil || !ok {
+		if g == nil {
 			continue
 		}
 		_, down := g.edges()
-		h[k] = max(r.Height-res.TrailingSlack[hfPartIDs[k]], 0) + down
+		h[k] = heights[k] + down
 		if h[k] > g.h+hfSlack {
 			grew = true
 		}
 	}
-	if !grew {
-		return
+	if grew {
+		f.heads.Draw(index, h)
 	}
-	if f.seen == nil {
-		f.seen = map[int][2]float64{}
-	}
-	f.seen[index] = h
-}
-
-// relayout reports whether the chapter fields of the pages just painted
-// need page boxes other than those they were laid out on, and takes them
-// for the next layout.
-func (f *pageFlow) relayout() bool {
-	same := len(f.seen) == len(f.grown)
-	for k, v := range f.seen {
-		if f.grown[k] != v {
-			same = false
-		}
-	}
-	f.grown, f.seen = f.seen, nil
-	return !same
-}
-
-// artifacts strips the structure from frags: headers and footers are
-// pagination artifacts (ISO 32000-1, 14.8.2.2.2).
-func artifacts(frags []typeset.Fragment) []typeset.Fragment {
-	for _, fr := range frags {
-		switch v := fr.(type) {
-		case *typeset.Text:
-			v.Parent = nil
-		case *typeset.Image:
-			v.Parent = nil
-		case *typeset.Path:
-			v.Parent = nil
-		case *typeset.Group:
-			artifacts(v.Content)
-		}
-	}
-	return frags
 }
 
 // footnoteArea returns the style of the footnote area of a page layout
@@ -1395,7 +1424,7 @@ func footnoteRule(pp odf.Props) *layout.FootnoteRule {
 		r.Width = min(v, 1)
 	}
 	if col, ok := odf.ParseColor(sep.A(odf.NSStyle, "color")); ok {
-		r.Color = cssColor(col)
+		r.Color = col.CSS()
 	}
 	switch sep.A(odf.NSStyle, "adjustment") {
 	case "center":

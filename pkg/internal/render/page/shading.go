@@ -1,6 +1,7 @@
 package page
 
 import (
+	"errors"
 	"fmt"
 	"image"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/render/raster"
+	"github.com/gotenberg/litho/pkg/internal/render/recent"
 	"github.com/gotenberg/litho/pkg/internal/render/shade"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 	"github.com/gotenberg/litho/pkg/models"
@@ -39,7 +41,7 @@ func (r *renderer) shading(s *scope, op content.Operation) error {
 		return nil
 	}
 	name, ok := op.Operands[0].(ast.PdfName)
-	if !ok {
+	if !ok || r.bounded(r.clipRect()) {
 		return nil
 	}
 	obj := r.resource(s, "Shading", name)
@@ -47,7 +49,7 @@ func (r *renderer) shading(s *scope, op content.Operation) error {
 		r.skip("shading", fmt.Errorf("no /Shading resource %s", name))
 		return nil
 	}
-	sh, err := r.compileShading(obj)
+	sh, err := r.compileShading(obj, nil)
 	if err != nil {
 		if fatal(err) {
 			return err
@@ -60,17 +62,19 @@ func (r *renderer) shading(s *scope, op content.Operation) error {
 		return nil
 	}
 	toDevice := r.toDevice()
-	bounds := r.clipRect()
-	if !r.anyWithin(bounds) {
+	bounds := r.clipReach()
+	var visited int64
+	defer func() { r.work.pixels(visited, costFill) }()
+	if bounds.Empty() || !r.anyWithin(bounds) {
 		return nil
 	}
 	err = r.paint(bounds, r.effectsOf(st, st.FillAlpha), func(v view, op surface.Opacity) error {
-		mask, rect, err := r.clipIn(v, bounds)
+		mask, rect, err := r.clipIn(v, bounds, costClear)
 		if err != nil {
 			return err
 		}
-		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: rect, Opacity: op, Convert: conv}
-		return sh.Paint(r.ctx, t, v.matrix(toDevice))
+		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: rect, Opacity: op, Convert: conv, MaxVisits: r.budget, Visited: &visited}
+		return meshError(sh.Paint(r.ctx, t, v.matrix(toDevice)))
 	})
 	if err != nil {
 		if fatal(err) {
@@ -81,23 +85,84 @@ func (r *renderer) shading(s *scope, op content.Operation) error {
 	return nil
 }
 
-// compileShading compiles a shading object, once per indirect object a
-// render paints.
-func (r *renderer) compileShading(obj ast.PdfObject) (*shade.Shading, error) {
-	ref, isRef := obj.(ast.PdfIndirectRef)
-	if isRef {
-		if sh, ok := r.shadings[ref]; ok {
-			return sh, nil
+// meshError returns err, of a shading's painting, as one that ends the render
+// for a mesh past the pixels it may visit.
+func meshError(err error) error {
+	if errors.Is(err, shade.ErrTooLarge) {
+		return pastRenderPixels(err)
+	}
+	return err
+}
+
+// shadingCacheEntryBytes is what an entry of a [shadingCache] counts besides
+// what its shading holds: the shading itself, its key and its place.
+const shadingCacheEntryBytes = 1 << 10
+
+// shadingKey names a compiled shading: the shading object, or the pattern that
+// states it in its own dictionary.
+type shadingKey struct {
+	ref     ast.PdfIndirectRef
+	pattern bool
+}
+
+// compiledShading is the outcome of compiling a shading.
+type compiledShading struct {
+	shading *shade.Shading
+	err     error
+}
+
+// size returns what c counts in a [shadingCache].
+func (c compiledShading) size() int64 {
+	if c.shading == nil {
+		return shadingCacheEntryBytes
+	}
+	return shadingCacheEntryBytes + c.shading.Size()
+}
+
+// shadingCache keeps the shadings one render used last, and the errors of those
+// that do not compile, limit bytes of them in all or the last one alone.
+type shadingCache struct {
+	recent.Cache[shadingKey, compiledShading]
+	limit int64
+}
+
+func newShadingCache(limit int64) *shadingCache {
+	return &shadingCache{limit: limit}
+}
+
+// put keeps sh, which the cache does not hold, under key in place of those used
+// longest ago.
+func (c *shadingCache) put(key shadingKey, sh compiledShading) {
+	c.Put(key, sh, sh.size(), c.limit)
+}
+
+// compileShading compiles the shading obj, pattern being the shading pattern that
+// names it, nil without one. A shading of an object of its own, or of its
+// pattern's, is compiled again only once others took its place ([shadingCache]).
+// The numbers it is read from count in the work of the render, which one past a
+// limit ends.
+func (r *renderer) compileShading(obj, pattern ast.PdfObject) (*shade.Shading, error) {
+	ref, kept := obj.(ast.PdfIndirectRef)
+	key := shadingKey{ref: ref}
+	if !kept {
+		ref, kept = pattern.(ast.PdfIndirectRef)
+		key = shadingKey{ref: ref, pattern: true}
+	}
+	if kept {
+		if c, ok := r.shadings.Get(key); ok {
+			return c.shading, c.err
 		}
 	}
 	sh, err := shade.New(r.ctx, r.doc, obj, r.components)
 	if err != nil {
-		return nil, fmt.Errorf("compiling shading: %w", err)
+		err = pastDecoding(fmt.Errorf("compiling shading: %w", err))
+	} else {
+		r.work.pixels(sh.Read(), costFill)
 	}
-	if isRef {
-		r.shadings[ref] = sh
+	if kept {
+		r.shadings.put(key, compiledShading{shading: sh, err: err})
 	}
-	return sh, nil
+	return sh, err
 }
 
 // patternFill paints cov with the pattern colour c (ISO 32000-1, 8.7.3.1). A
@@ -130,6 +195,8 @@ func (r *renderer) patternFill(s *scope, cov *raster.Coverage, c graphics.Color,
 		return nil
 	}
 	rect := image.Rect(cov.X, cov.Y, cov.X+cov.Width, cov.Y+cov.Height)
+	var visited int64
+	defer func() { r.work.pixels(visited, costFill) }()
 	err = r.paint(rect, r.effectsOf(r.m.Current(), a), func(v view, op surface.Opacity) error {
 		// The coverage of the shape stands for the clip, over the shape's own
 		// pixels.
@@ -137,16 +204,22 @@ func (r *renderer) patternFill(s *scope, cov *raster.Coverage, c graphics.Color,
 		if area.Empty() {
 			return nil
 		}
-		mask, err := surface.NewMask(area.Dx(), area.Dy(), r.budget)
-		if err != nil {
-			return fmt.Errorf("%w: pattern coverage: %w", ErrTooLarge, err)
+		// Over the whole shape, the coverage itself is the clip: a shading only
+		// reads it.
+		mask := &surface.Mask{Width: cov.Width, Height: cov.Height, A: cov.A}
+		if area != rect {
+			var err error
+			if mask, err = surface.NewMask(area.Dx(), area.Dy(), r.budget); err != nil {
+				return fmt.Errorf("%w: pattern coverage: %w", ErrTooLarge, err)
+			}
+			for y := area.Min.Y; y < area.Max.Y; y++ {
+				from := (y-cov.Y)*cov.Width + area.Min.X - cov.X
+				copy(mask.A[(y-area.Min.Y)*mask.Width:(y-area.Min.Y+1)*mask.Width], cov.A[from:from+area.Dx()])
+			}
 		}
-		for y := area.Min.Y; y < area.Max.Y; y++ {
-			from := (y-cov.Y)*cov.Width + area.Min.X - cov.X
-			copy(mask.A[(y-area.Min.Y)*mask.Width:(y-area.Min.Y+1)*mask.Width], cov.A[from:from+area.Dx()])
-		}
-		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: area.Sub(image.Pt(v.x, v.y)), Opacity: op, Convert: conv}
-		return pat.Fill(r.ctx, t, v.matrix(s.base))
+		r.work.painted(mask.A, 1, costClear)
+		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: area.Sub(image.Pt(v.x, v.y)), Opacity: op, Convert: conv, MaxVisits: r.budget, Visited: &visited}
+		return meshError(pat.Fill(r.ctx, t, v.matrix(s.base)))
 	})
 	if err != nil {
 		if fatal(err) {
@@ -157,15 +230,9 @@ func (r *renderer) patternFill(s *scope, cov *raster.Coverage, c graphics.Color,
 	return nil
 }
 
-// compilePattern compiles a shading pattern, once per indirect object a
-// render paints, and returns nil for a tiling pattern.
+// compilePattern compiles a shading pattern, its shading as [renderer.compileShading]
+// does, and returns nil for a tiling pattern.
 func (r *renderer) compilePattern(obj ast.PdfObject) (*shade.Pattern, error) {
-	ref, isRef := obj.(ast.PdfIndirectRef)
-	if isRef {
-		if pat, ok := r.patterns[ref]; ok {
-			return pat, nil
-		}
-	}
 	resolved, err := document.ResolveObject(r.ctx, r.doc, obj)
 	if err != nil {
 		return nil, fmt.Errorf("resolving pattern: %w", err)
@@ -190,12 +257,17 @@ func (r *renderer) compilePattern(obj ast.PdfObject) (*shade.Pattern, error) {
 	default:
 		return nil, fmt.Errorf("/PatternType %d is neither 1 nor 2", kind)
 	}
-	pat, err := shade.NewPattern(r.ctx, r.doc, obj, r.components)
+	shading, present := dict["Shading"]
+	if !present {
+		return nil, errors.New("a shading pattern has no /Shading")
+	}
+	sh, err := r.compileShading(shading, obj)
 	if err != nil {
 		return nil, fmt.Errorf("compiling pattern: %w", err)
 	}
-	if isRef {
-		r.patterns[ref] = pat
+	pat, err := shade.NewPatternOf(r.ctx, r.doc, dict, sh)
+	if err != nil {
+		return nil, fmt.Errorf("compiling pattern: %w", err)
 	}
 	return pat, nil
 }

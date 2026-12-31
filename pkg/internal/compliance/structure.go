@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // standardStructTypesPDF17 is the vocabulary of the PDF 1.7 standard structure
@@ -170,31 +171,6 @@ func isStandardStructType(name ast.PdfName, profile string) bool {
 	}
 	return true
 }
-
-// MaxStructTreeWalkDepth bounds recursion when walking a logical structure tree.
-// It is an anti-DoS guard, not spec-mandated: real logical trees are shallow
-// (Document > Sect > H/P), so 200 sits far above any genuine document while
-// capping a hostile or deeply nested tree. It is exported so the remediation
-// fixer walks to the same depth as validation: a repair shallower than the
-// check would flag structure elements it could not reach to fix. A visited set
-// independently breaks reference cycles.
-//
-// The mutations bound their structure-tree walks at 64 instead
-// (maxStructTreeDepth in pkg/internal/mutations, which states what the
-// difference does): a tree deeper than that validates here while a page
-// deletion refuses it and a split or merge drops it.
-const MaxStructTreeWalkDepth = 200
-
-// maxStructTreeDepth is the recursion limit for walking the structure tree.
-// It aliases [MaxStructTreeWalkDepth], which states the anti-DoS rationale.
-const maxStructTreeDepth = MaxStructTreeWalkDepth
-
-// maxStructAttrSearchDepth bounds the depth-first searches that look for a
-// single attribute (e.g. /Alt, /ActualText) on a structure-tree branch.
-// Anti-DoS guard, not spec-mandated: deliberately tighter than
-// [maxStructTreeDepth] because such attributes appear near the element
-// being checked, so a deep crafted tree need not be fully descended.
-const maxStructAttrSearchDepth = 30
 
 // checkStructureGroup validates structure tree requirements for PDF/A and
 // PDF/UA profiles. For PDF/A level 'a' it checks MarkInfo and StructTreeRoot.
@@ -360,36 +336,6 @@ func checkStructTreeRoot(ctx context.Context, doc *document.Document, catalog as
 	return st
 }
 
-// legacyChainReachesStandard reports whether following the /RoleMap from the
-// standard type src lands on a standard type, for ISO 19005-2/3 §6.7.3.4 t3.
-// The rule forbids remapping a standard type to a non-standard one, and a
-// mapping is followed to its end (ISO 32000-1:2008, 14.7.3), so /Div -> /Section
-// -> /Sect leaves the element a Sect and conforms, while a chain that closes
-// back on src without meeting a standard type does not. veraPDF 1.30.2 reads
-// it so (TaggedPDFRoleMapHelper.getStandardType, which does not stop at the
-// first hop outside PDF/A-1). A chain longer than maxRoleMapNSDepth counts as
-// reaching one, so the cap can hide a remap but never invent one.
-//
-// # Corpus evidence
-//
-//   - litho/pdf remapchain_ua2: /Div -> /Section -> /Sect, which veraPDF passes at
-//     PDF/A-2a and PDF/A-3a and litho, judging the first hop, reported.
-func legacyChainReachesStandard(mapping map[ast.PdfName]ast.PdfName, src ast.PdfName, profile string) bool {
-	visited := map[ast.PdfName]bool{src: true}
-	cur, ok := mapping[src]
-	for range maxRoleMapNSDepth {
-		if !ok || visited[cur] {
-			return false
-		}
-		if isStandardStructType(cur, profile) {
-			return true
-		}
-		visited[cur] = true
-		cur, ok = mapping[cur]
-	}
-	return true
-}
-
 // checkRoleMap validates the /RoleMap dictionary in the structure tree root.
 // Non-standard tags must map to standard types and standard tags must not be
 // remapped. Circular mappings are [checkCircularRoleMappings]'s.
@@ -428,6 +374,7 @@ func checkRoleMap(ctx context.Context, doc *document.Document, structTreeRoot as
 	// documents veraPDF passes, and on a cycle spanning several entries it
 	// reported one violation per entry where veraPDF reports one per element.
 	used := collectUsedStructTypes(ctx, doc, structTreeRoot)
+	chains := newRoleMapChains(mapping, profile)
 
 	// Sorted source names keep RoleMap violation order deterministic
 	// (CONTRIBUTING "Deterministic output").
@@ -465,7 +412,7 @@ func checkRoleMap(ctx context.Context, doc *document.Document, structTreeRoot as
 				if src == mapping[src] {
 					continue
 				}
-				if targetMustBeNonStandard && legacyChainReachesStandard(mapping, src, profile) {
+				if targetMustBeNonStandard && chains.targetReachesStandard(ctx, src) {
 					continue
 				}
 				*results = append(*results, failf(remapRule, "standard type %s is remapped to %s", src, mapping[src])...)
@@ -490,7 +437,7 @@ func checkRoleMap(ctx context.Context, doc *document.Document, structTreeRoot as
 		if isStandardStructType(src, profile) {
 			continue
 		}
-		if classifyRoleChain(src, mapping, profile) == roleChainUnmapped {
+		if chains.classify(ctx, src) == roleChainUnmapped {
 			*results = append(*results, failf(roleMapNonStandardRule(profile),
 				"non-standard type %s is not mapped to a standard type", src)...)
 		}
@@ -538,13 +485,13 @@ func checkCircularRoleMappings(ctx context.Context, doc *document.Document, stru
 	type verdict struct{ circular, sameNS bool }
 	memo := make(map[string]verdict)
 	chains := newRoleMapChains(roleMap, profile)
-	walkStructureElements(ctx, doc, structTreeRoot, func(elem ast.PdfDict, _ string) {
+	walkStructureElements(ctx, doc, structTreeRoot, func(elem ast.PdfDict, _ *treewalk.Path) {
 		sType, _ := document.ResolveName(ctx, doc, elem["S"])
 		if sType == "" {
 			return
 		}
 		if !ua {
-			if _, ok := chains.standardType(sType); ok {
+			if _, ok := chains.standardType(ctx, sType); ok {
 				return
 			}
 		}
@@ -552,9 +499,9 @@ func checkCircularRoleMappings(ctx context.Context, doc *document.Document, stru
 		key := t.key()
 		v, seen := memo[key]
 		if !seen {
-			v.circular = chains.leadsToCycle(sType)
+			v.circular = chains.leadsToCycle(ctx, sType)
 			if ua2 {
-				nsCircular, sameNS := namespaceRoleLoop(ctx, doc, t)
+				nsCircular, sameNS, _ := namespaceRoleLoop(ctx, doc, t, &chains.steps)
 				v.circular = v.circular || nsCircular
 				v.sameNS = sameNS
 			}
@@ -588,79 +535,55 @@ type roleMapChains struct {
 	// for none.
 	cycle map[ast.PdfName]bool
 	first map[ast.PdfName]ast.PdfName
+	// standard17 holds whether its chain meets a standard type of PDF 1.7
+	// ([roleMapChains.reachesStandardFrom]), and nsOutcomes where the
+	// /RoleMapNS chain of a type ends ([roleMapNSChainOutcome]).
+	standard17 map[ast.PdfName]bool
+	nsOutcomes map[nsTypeKey]nsChainOutcome
+	// steps bounds what following the /RoleMapNS chains costs
+	// ([namespaceRoleLoop]).
+	steps deepSteps
 	// walked counts the names the walks visited.
 	walked int
 }
 
 // newRoleMapChains returns the chains of mapping under profile.
 func newRoleMapChains(mapping map[ast.PdfName]ast.PdfName, profile string) *roleMapChains {
-	return &roleMapChains{mapping: mapping, profile: profile, cycle: map[ast.PdfName]bool{}, first: map[ast.PdfName]ast.PdfName{}}
+	return &roleMapChains{
+		mapping: mapping, profile: profile,
+		cycle: map[ast.PdfName]bool{}, first: map[ast.PdfName]ast.PdfName{},
+		standard17: map[ast.PdfName]bool{}, nsOutcomes: map[nsTypeKey]nsChainOutcome{},
+	}
 }
 
 // leadsToCycle reports whether following the /RoleMap from name, one name at
 // a time, revisits a name. Every hop is taken, standard types included, as
 // veraPDF 1.30.2 reads a circular mapping (TaggedPDFRoleMapHelper
 // .circularMappingExist).
-func (c *roleMapChains) leadsToCycle(name ast.PdfName) bool {
-	var path []ast.PdfName
-	onPath := map[ast.PdfName]bool{}
-	cur, res := name, false
-	for {
-		if v, ok := c.cycle[cur]; ok {
-			res = v
-			break
-		}
-		if onPath[cur] {
-			res = true
-			break
-		}
-		onPath[cur] = true
-		path = append(path, cur)
-		c.walked++
-		next, ok := c.mapping[cur]
-		if !ok {
-			break
-		}
-		cur = next
-	}
-	for _, p := range path {
-		c.cycle[p] = res
-	}
-	return res
+func (c *roleMapChains) leadsToCycle(ctx context.Context, name ast.PdfName) bool {
+	return treewalk.Follow(ctx, c.cycle, name,
+		func(n ast.PdfName) (ast.PdfName, bool) { return n, true },
+		func(n ast.PdfName) (ast.PdfName, bool, bool) {
+			c.walked++
+			next, ok := c.mapping[n]
+			return next, false, !ok
+		}, true)
 }
 
 // firstStandard returns the first standard type the chain from name meets,
 // name itself included, "" when the chain ends or closes on a name before
 // meeting one.
-func (c *roleMapChains) firstStandard(name ast.PdfName) ast.PdfName {
-	var path []ast.PdfName
-	onPath := map[ast.PdfName]bool{}
-	cur, res := name, ast.PdfName("")
-	for {
-		if v, ok := c.first[cur]; ok {
-			res = v
-			break
-		}
-		if isStandardStructType(cur, c.profile) {
-			res = cur
-			break
-		}
-		if onPath[cur] {
-			break
-		}
-		onPath[cur] = true
-		path = append(path, cur)
-		c.walked++
-		next, ok := c.mapping[cur]
-		if !ok {
-			break
-		}
-		cur = next
-	}
-	for _, p := range path {
-		c.first[p] = res
-	}
-	return res
+func (c *roleMapChains) firstStandard(ctx context.Context, name ast.PdfName) ast.PdfName {
+	return treewalk.Follow(ctx, c.first, name,
+		func(n ast.PdfName) (ast.PdfName, bool) { return n, true },
+		func(n ast.PdfName) (ast.PdfName, ast.PdfName, bool) {
+			c.walked++
+			if isStandardStructType(n, c.profile) {
+				return "", n, true
+			}
+			next, ok := c.mapping[n]
+			return next, "", !ok
+		}, "")
 }
 
 // standardType returns the standard type the /RoleMap gives name under a
@@ -672,7 +595,7 @@ func (c *roleMapChains) firstStandard(name ast.PdfName) ast.PdfName {
 // first standard type it meets (ISO 32000-1:2008, 14.7.3), and a chain that
 // ends, or closes on a visited name, before meeting one gives none: a Sect the
 // map sends to Book and Book back to Sect has no standard type.
-func (c *roleMapChains) standardType(name ast.PdfName) (ast.PdfName, bool) {
+func (c *roleMapChains) standardType(ctx context.Context, name ast.PdfName) (ast.PdfName, bool) {
 	cur, ok := c.mapping[name]
 	if (PDFAPart(c.profile) == 1 || !ok || cur == name) && isStandardStructType(name, c.profile) {
 		return name, true
@@ -682,45 +605,53 @@ func (c *roleMapChains) standardType(name ast.PdfName) (ast.PdfName, bool) {
 	}
 	// The chain from the name's target: one that comes back to the name
 	// before meeting another standard type closes on a visited name.
-	if first := c.firstStandard(cur); first != "" && first != name {
+	if first := c.firstStandard(ctx, cur); first != "" && first != name {
 		return first, true
 	}
 	return "", false
+}
+
+// targetReachesStandard reports whether following the /RoleMap from the
+// standard type src lands on a standard type, for ISO 19005-2/3 §6.7.3.4 t3.
+// The rule forbids remapping a standard type to a non-standard one, and a
+// mapping is followed to its end (ISO 32000-1:2008, 14.7.3), so /Div -> /Section
+// -> /Sect leaves the element a Sect and conforms, while a chain that closes
+// back on src without meeting a standard type does not. veraPDF 1.30.2 reads
+// it so (TaggedPDFRoleMapHelper.getStandardType, which does not stop at the
+// first hop outside PDF/A-1).
+//
+// # Corpus evidence
+//
+//   - litho/pdf remapchain_ua2: /Div -> /Section -> /Sect, which veraPDF passes at
+//     PDF/A-2a and PDF/A-3a and litho, judging the first hop, reported.
+func (c *roleMapChains) targetReachesStandard(ctx context.Context, src ast.PdfName) bool {
+	target, ok := c.mapping[src]
+	if !ok {
+		return false
+	}
+	first := c.firstStandard(ctx, target)
+	return first != "" && first != src
 }
 
 // collectUsedStructTypes returns every type a structure element in the tree
 // carries as its /S. It is what scopes the /RoleMap rules to the elements they
 // judge; see [checkRoleMap] for the clauses.
 //
-// The walk is bounded by [maxStructTreeDepth] and by an object-number visited
-// set, so a tree that points back at itself terminates.
+// An object-number visited set ends a tree that points back at itself.
 func collectUsedStructTypes(ctx context.Context, doc *document.Document, structTreeRoot ast.PdfDict) map[ast.PdfName]bool {
 	used := make(map[ast.PdfName]bool)
 	seen := make(map[int]bool)
-
-	var walk func(obj ast.PdfObject, depth int)
-	walk = func(obj ast.PdfObject, depth int) {
-		if ctx.Err() != nil || depth > maxStructTreeDepth {
-			return
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		if document.VisitedBefore(obj, seen) {
+			return true
 		}
-
-		if ref, ok := obj.(ast.PdfIndirectRef); ok {
-			if seen[ref.ObjectNum] {
-				return
-			}
-			seen[ref.ObjectNum] = true
-		}
-
 		if arr, err := document.ResolveArray(ctx, doc, obj); err == nil {
-			for _, item := range arr {
-				walk(item, depth+1)
-			}
-			return
+			s.Push(arr...)
+			return true
 		}
-
 		dict, err := document.ResolveDict(ctx, doc, obj)
 		if err != nil || dict == nil {
-			return
+			return true
 		}
 		if sObj, hasS := dict["S"]; hasS {
 			if name, err := document.ResolveName(ctx, doc, sObj); err == nil {
@@ -728,13 +659,10 @@ func collectUsedStructTypes(ctx context.Context, doc *document.Document, structT
 			}
 		}
 		if kids, hasK := dict["K"]; hasK {
-			walk(kids, depth+1)
+			s.Push(kids)
 		}
-	}
-
-	if kids, ok := structTreeRoot["K"]; ok {
-		walk(kids, 0)
-	}
+		return true
+	}, structTreeRoot["K"])
 	return used
 }
 
@@ -745,36 +673,18 @@ const (
 	roleChainStandard roleChainOutcome = iota // terminates at a standard type
 	roleChainUnmapped                         // terminates at a non-standard type
 	roleChainCircular                         // revisits a type it already passed
-	roleChainDepth                            // longer than [maxStructTreeDepth]
 )
 
-// classifyRoleChain follows the role map chain from src and says where it ends.
-func classifyRoleChain(src ast.PdfName, mapping map[ast.PdfName]ast.PdfName, profile string) roleChainOutcome {
-	visited := map[ast.PdfName]bool{src: true}
-	current := src
-
-	for range maxStructTreeDepth {
-		target, ok := mapping[current]
-		if !ok {
-			// current is not in the mapping; check if it is a standard type.
-			if isStandardStructType(current, profile) {
-				return roleChainStandard
-			}
-			return roleChainUnmapped
-		}
-
-		if isStandardStructType(target, profile) {
-			return roleChainStandard
-		}
-
-		if visited[target] {
-			return roleChainCircular
-		}
-		visited[target] = true
-		current = target
+// classify says where the role map chain of src ends.
+func (c *roleMapChains) classify(ctx context.Context, src ast.PdfName) roleChainOutcome {
+	target, ok := c.mapping[src]
+	switch {
+	case !ok && isStandardStructType(src, c.profile), ok && c.firstStandard(ctx, target) != "":
+		return roleChainStandard
+	case ok && c.leadsToCycle(ctx, src):
+		return roleChainCircular
 	}
-
-	return roleChainDepth
+	return roleChainUnmapped
 }
 
 // walkStructureTree recursively walks the structure tree to validate element
@@ -811,7 +721,7 @@ func walkStructureTree(ctx context.Context, doc *document.Document, structTreeRo
 		seen:           make(map[int]bool),
 	}
 
-	walkChildren(ctx, state, kidsObj, 0, 0)
+	walkElements(ctx, state, kidsObj)
 
 	// Heading rules §7.4.2 t1 (no skipped levels) and §7.4.4 t2/t3 (no mixed
 	// H and H1-H6) are PDF/UA-1 only. PDF/UA-2 has no analogue: ISO 14289-2
@@ -915,6 +825,19 @@ type walkState struct {
 	// direct elements each name their own /K array again, fans out 2^depth (a
 	// denial of service).
 	seen map[int]bool
+
+	// standardRefs and mathMLRefs keep the standard type each type the walk
+	// met leads to ([resolveStandardRef]).
+	standardRefs, mathMLRefs map[roleKey]standardRef
+	// listNumberings, underFormula and holdsRef keep, by the object number of
+	// a structure element, what [listNumbering], [hasFormulaOrMathMLAncestor]
+	// and [structElemContainsRef] answer for it.
+	listNumberings map[int]string
+	underFormula   map[int]bool
+	holdsRef       map[int]bool
+	// steps bounds what the checks that look through nested wrappers cost
+	// ([lookThrough]).
+	steps deepSteps
 }
 
 // buildRoleMapIndex resolves the StructTreeRoot /RoleMap into a plain
@@ -934,60 +857,49 @@ func buildRoleMapIndex(ctx context.Context, doc *document.Document, structTreeRo
 	return out
 }
 
-// walkChildren processes the /K entry of a structure element (may be a single
-// element or an array).
-func walkChildren(ctx context.Context, state *walkState, kObj ast.PdfObject, depth int, lastHeadingLevel int) {
-	if ctx.Err() != nil || depth > maxStructTreeDepth {
-		return
-	}
+// structStep is a step of the containment walk of the structure tree: a /K
+// entry or an entry of the array one holds, or, when leave is set, what to do
+// once the element whose kids came before it is done.
+type structStep struct {
+	obj     ast.PdfObject
+	inArray bool
+	leave   func()
+}
 
-	// /K can be a single dict or an array.
-	arr, err := document.ResolveArray(ctx, state.doc, kObj)
-	if err != nil {
-		// Try as a single element.
-		if ref, ok := kObj.(ast.PdfIndirectRef); ok {
-			if state.seen[ref.ObjectNum] {
-				return
+// walkElements validates the structure elements the /K value kObj holds, a
+// single element or an array, and all those below them, in document order. An
+// element is walked once, and so is a /K array written as an object of its
+// own: its direct elements can each name it again as their /K, and walked anew
+// wherever it is reached it fans out 2^depth. veraPDF walks such an array
+// wherever it is reached; litho walks it once, a deliberate divergence and an
+// anti-DoS guard.
+func walkElements(ctx context.Context, state *walkState, kObj ast.PdfObject) {
+	treewalk.Walk(ctx, func(s *treewalk.Stack[structStep], step structStep) bool {
+		if step.leave != nil {
+			step.leave()
+			return true
+		}
+		if !step.inArray {
+			if arr, err := document.ResolveArray(ctx, state.doc, step.obj); err == nil {
+				if !document.VisitedBefore(step.obj, state.seen) {
+					for _, kid := range arr {
+						s.Push(structStep{obj: kid, inArray: true})
+					}
+				}
+				return true
 			}
-			state.seen[ref.ObjectNum] = true
 		}
-		dict, err := document.ResolveDict(ctx, state.doc, kObj)
-		if err != nil || dict == nil {
-			return
+		if document.VisitedBefore(step.obj, state.seen) {
+			return true
 		}
-		walkElement(ctx, state, dict, depth, lastHeadingLevel)
-		return
-	}
-	// A /K array written as an object of its own is walked once, as an
-	// element is: its direct elements can each name it again as their /K, and
-	// walked anew wherever it is reached it fans out 2^depth up to
-	// [maxStructTreeDepth]. veraPDF walks such an array wherever it is
-	// reached; litho walks it once, a deliberate divergence and an anti-DoS
-	// guard, as [walkActionChain] does for /Next.
-	if document.VisitedBefore(kObj, state.seen) {
-		return
-	}
-
-	for _, item := range arr {
-		if ctx.Err() != nil {
-			return
+		// Only process structure elements (skip marked content refs, object
+		// refs): [isStructElemDict] keeps an element whose /S is missing.
+		elem, err := document.ResolveDict(ctx, state.doc, step.obj)
+		if err == nil && elem != nil && (!step.inArray || isStructElemDict(ctx, state.doc, elem)) {
+			walkElement(ctx, state, s, elem)
 		}
-		if ref, ok := item.(ast.PdfIndirectRef); ok {
-			if state.seen[ref.ObjectNum] {
-				continue
-			}
-			state.seen[ref.ObjectNum] = true
-		}
-		dict, err := document.ResolveDict(ctx, state.doc, item)
-		if err != nil || dict == nil {
-			continue
-		}
-		// Only process structure elements (skip marked content refs, object refs):
-		// [isStructElemDict] keeps an element whose /S is missing.
-		if isStructElemDict(ctx, state.doc, dict) {
-			walkElement(ctx, state, dict, depth, lastHeadingLevel)
-		}
-	}
+		return true
+	}, structStep{obj: kObj})
 }
 
 // validateCaptionKidPositions checks ISO 14289-2 §8.2.5.27 t1: a Caption shall
@@ -1004,7 +916,10 @@ func walkChildren(ctx context.Context, state *walkState, kObj ast.PdfObject, dep
 //   - govdocs/pdf thread_100_100184.pdf: its role map maps Caption to P, so its
 //     mid-Sect Caption elements are paragraphs.
 func validateCaptionKidPositions(ctx context.Context, state *walkState, elem ast.PdfDict) {
-	kidKeys, _ := iso32005Kids(ctx, state, elem)
+	kidKeys, _, whole := iso32005KidsWithin(ctx, state, elem, &state.steps)
+	if !whole {
+		return
+	}
 	for i := 1; i < len(kidKeys)-1; i++ {
 		if kidKeys[i] == "Caption" {
 			state.results.addf(Rule_14289_2_8_2_5_27_t01,
@@ -1014,7 +929,7 @@ func validateCaptionKidPositions(ctx context.Context, state *walkState, elem ast
 	}
 }
 
-// walkElement validates a single structure element and recurses into children.
+// walkElement validates a single structure element and pushes its children.
 //
 // # Corpus evidence
 //
@@ -1028,15 +943,11 @@ func validateCaptionKidPositions(ctx context.Context, state *walkState, elem ast
 //   - govdocs/pdf thread_400_400934.pdf: writes its notes as /Footnote, mapped to
 //     /Note, without /ID, and veraPDF reports ISO 14289-1, 7.9 t1 while
 //     litho, reading /S, did not.
-func walkElement(ctx context.Context, state *walkState, elem ast.PdfDict, depth int, lastHeadingLevel int) {
-	if ctx.Err() != nil {
-		return
-	}
-
+func walkElement(ctx context.Context, state *walkState, s *treewalk.Stack[structStep], elem ast.PdfDict) {
 	typeName, err := document.ResolveName(ctx, state.doc, elem["S"])
 	if err != nil || typeName == "" {
 		if isStructElemDict(ctx, state.doc, elem) {
-			walkTypelessElement(ctx, state, elem, depth, lastHeadingLevel)
+			walkTypelessElement(ctx, state, s, elem)
 		}
 		return
 	}
@@ -1153,7 +1064,10 @@ func walkElement(ctx context.Context, state *walkState, elem ast.PdfDict, depth 
 	// role map, as veraPDF's SETOCI does, and accepts a /Ref anywhere below it,
 	// as its containsRef does. Measured against veraPDF.
 	if state.profile == "PDF/UA-2" && iso32005Key(ctx, state, elem, typeName) == "TOCI" {
-		if !structElemContainsRef(ctx, state.doc, elem, 0, make(map[int]bool)) {
+		if state.holdsRef == nil {
+			state.holdsRef = make(map[int]bool)
+		}
+		if !structElemContainsRef(ctx, state.doc, elem, state.holdsRef) && ctx.Err() == nil {
 			state.results.addf(Rule_14289_2_8_2_5_8_t01, "TOCI element has no /Ref entry")
 		}
 	}
@@ -1240,12 +1154,13 @@ func walkElement(ctx context.Context, state *walkState, elem ast.PdfDict, depth 
 		}
 	}
 
-	// Recurse into children. The Table 5 effective parent follows the
+	// The children come next. The Table 5 effective parent follows the
 	// element type, except through a pass-through wrapper, which is
 	// transparent: its kids keep the current effective parent.
-	if kObj, ok := elem["K"]; ok {
-		prevISOParent, prevUA1Parent := state.iso32005Parent, state.ua1Parent
-		prevUA1ParentSeq := state.ua1ParentSeq
+	kObj, hasKids := elem["K"]
+	prevISOParent, prevUA1Parent := state.iso32005Parent, state.ua1Parent
+	prevUA1ParentSeq := state.ua1ParentSeq
+	if hasKids {
 		state.seq++
 		selfSeq := state.seq
 		selfKey := iso32005Key(ctx, state, elem, typeName)
@@ -1259,30 +1174,39 @@ func walkElement(ctx context.Context, state *walkState, elem ast.PdfDict, depth 
 			state.ua1Parent = ua1ParentRef{key: selfKey}
 			state.ua1ParentSeq = selfSeq
 		}
-		walkChildren(ctx, state, kObj, depth+1, lastHeadingLevel)
+		s.Push(structStep{obj: kObj})
+	}
+	if !hasKids && !isTable {
+		return
+	}
+	s.Push(structStep{leave: func() {
 		state.iso32005Parent, state.ua1Parent = prevISOParent, prevUA1Parent
 		state.ua1ParentSeq = prevUA1ParentSeq
-	}
+		if isTable {
+			leaveTable(ctx, state, elem)
+			state.tableIrregular = prevTableIrregular
+		}
+	}})
+}
 
-	if isTable {
-		// Section counts (§7.2 t11-t14, t39) are PDF/UA-1 only. PDF/UA-2
-		// constrains tables through the regularity rules §8.2.5.26, not through
-		// THead/TFoot/Caption counts.
-		if state.profile == "PDF/UA-1" {
-			validateTableSectionCounts(ctx, state, elem)
-		}
-		// PDF/UA-2 §8.2.5.26 t5/t6 and PDF/UA-1 §7.5 t2: every TD in a
-		// table with header cells must have determinable headers (Scope
-		// coverage or /Headers IDs). The PDF/UA-1 rule expresses the same
-		// per-TD requirement under a single rule id: each data cell must
-		// connect to a header by scope or by explicit /Headers reference.
-		// Header determination is only well-defined on a regular grid where
-		// every row shares the same column count; an irregular table reports
-		// the regularity violation alone, so skip the header check here too.
-		if (state.profile == "PDF/UA-2" || state.profile == "PDF/UA-1") && !state.tableIrregular {
-			validateTableHeaderDetermination(ctx, state, elem)
-		}
-		state.tableIrregular = prevTableIrregular
+// leaveTable validates a table once its elements have been walked.
+func leaveTable(ctx context.Context, state *walkState, elem ast.PdfDict) {
+	// Section counts (§7.2 t11-t14, t39) are PDF/UA-1 only. PDF/UA-2
+	// constrains tables through the regularity rules §8.2.5.26, not through
+	// THead/TFoot/Caption counts.
+	if state.profile == "PDF/UA-1" {
+		validateTableSectionCounts(ctx, state, elem)
+	}
+	// PDF/UA-2 §8.2.5.26 t5/t6 and PDF/UA-1 §7.5 t2: every TD in a
+	// table with header cells must have determinable headers (Scope
+	// coverage or /Headers IDs). The PDF/UA-1 rule expresses the same
+	// per-TD requirement under a single rule id: each data cell must
+	// connect to a header by scope or by explicit /Headers reference.
+	// Header determination is only well-defined on a regular grid where
+	// every row shares the same column count; an irregular table reports
+	// the regularity violation alone, so skip the header check here too.
+	if (state.profile == "PDF/UA-2" || state.profile == "PDF/UA-1") && !state.tableIrregular {
+		validateTableHeaderDetermination(ctx, state, elem)
 	}
 }
 
@@ -1352,7 +1276,7 @@ func listParentReported(state *walkState, test int) bool {
 // type (TaggedPDFHelper.isStructElem), so its kids are judged against a parent of
 // no type: a TR under it stands outside any table (ISO 14289-1, 7.2 t4), and two
 // H kids are two H in one node (7.4.4 t1). Measured against veraPDF.
-func walkTypelessElement(ctx context.Context, state *walkState, elem ast.PdfDict, depth int, lastHeadingLevel int) {
+func walkTypelessElement(ctx context.Context, state *walkState, s *treewalk.Stack[structStep], elem ast.PdfDict) {
 	kObj, ok := elem["K"]
 	if !ok {
 		return
@@ -1362,8 +1286,9 @@ func walkTypelessElement(ctx context.Context, state *walkState, elem ast.PdfDict
 	}
 	prevISOParent, prevUA1Parent := state.iso32005Parent, state.ua1Parent
 	state.iso32005Parent, state.ua1Parent = "", ua1ParentRef{}
-	walkChildren(ctx, state, kObj, depth+1, lastHeadingLevel)
-	state.iso32005Parent, state.ua1Parent = prevISOParent, prevUA1Parent
+	s.Push(structStep{obj: kObj}, structStep{leave: func() {
+		state.iso32005Parent, state.ua1Parent = prevISOParent, prevUA1Parent
+	}})
 }
 
 // ua1ParentRef is the parent the PDF/UA-1 containment rules see for the
@@ -1444,7 +1369,10 @@ func validateUA1CaptionKidPositions(ctx context.Context, state *walkState, elem 
 // forbids H altogether. Measured against veraPDF 1.30.4 on mapped, wrapped and
 // root variants.
 func validateOneHeadingKid(ctx context.Context, state *walkState, elem ast.PdfDict) {
-	kidKeys, _ := iso32005Kids(ctx, state, elem)
+	kidKeys, _, whole := iso32005KidsWithin(ctx, state, elem, &state.steps)
+	if !whole {
+		return
+	}
 	n := 0
 	for _, k := range kidKeys {
 		if k == "H" {
@@ -1609,7 +1537,7 @@ func checkHeadingHierarchy(state *walkState) {
 // validateListNumbering checks PDF/UA-2 §8.2.5.25 t1: if an LI of the L has a
 // Lbl child, the L element must have a ListNumbering attribute other than None.
 func validateListNumbering(ctx context.Context, state *walkState, lElem ast.PdfDict) {
-	if !listContainsLabels(ctx, state, lElem, 0) {
+	if !listContainsLabels(ctx, state, lElem) {
 		return
 	}
 
@@ -1632,21 +1560,40 @@ func validateListNumbering(ctx context.Context, state *walkState, lElem ast.PdfD
 //   - pdfjs bug1937438_mml_from_latex.pdf: states ListNumbering only through
 //     a class its role-mapped lists name.
 func listNumbering(ctx context.Context, state *walkState, elem ast.PdfDict) string {
-	cur := elem
-	for range maxStructTreeDepth {
-		if v := ownedAttributeName(ctx, state.doc, cur["A"], "List", "ListNumbering"); v != "" {
-			return v
-		}
-		if v := classAttributeName(ctx, state, cur["C"], "List", "ListNumbering"); v != "" {
-			return v
-		}
-		parent, err := document.ResolveDict(ctx, state.doc, cur["P"])
-		if err != nil || parent == nil {
-			break
-		}
-		cur = parent
+	if state.listNumberings == nil {
+		state.listNumberings = make(map[int]string)
 	}
-	return "None"
+	return climbParents(ctx, state.doc, state.listNumberings, elem, func(cur ast.PdfDict) (string, bool) {
+		v := ownedAttributeName(ctx, state.doc, cur["A"], "List", "ListNumbering")
+		if v == "" {
+			v = classAttributeName(ctx, state, cur["C"], "List", "ListNumbering")
+		}
+		return v, v != ""
+	}, "None")
+}
+
+// climbParents returns what judge answers for the first structure element it
+// answers for, from elem, an element or a reference to one, up the /P chain
+// (ISO 32000-1, Table 323), or none when the chain ends first, at the structure
+// tree root, on a /P that is no dictionary or on an element already passed.
+// known keeps the answer of each element passed ([treewalk.Follow]).
+func climbParents[V any](ctx context.Context, doc *document.Document, known map[int]V, elem ast.PdfObject, judge func(elem ast.PdfDict) (V, bool), none V) V {
+	return treewalk.Follow(ctx, known, elem,
+		func(obj ast.PdfObject) (int, bool) {
+			ref, ok := obj.(ast.PdfIndirectRef)
+			return ref.ObjectNum, ok
+		},
+		func(obj ast.PdfObject) (ast.PdfObject, V, bool) {
+			cur, err := document.ResolveDict(ctx, doc, obj)
+			if err != nil || cur == nil {
+				return nil, none, true
+			}
+			if v, ok := judge(cur); ok {
+				return nil, v, true
+			}
+			parent, ok := cur["P"]
+			return parent, none, !ok
+		}, none)
 }
 
 // ownedAttributeName returns the name value of key in the first attribute
@@ -1769,45 +1716,57 @@ func feNoteType(ctx context.Context, state *walkState, elem ast.PdfDict) string 
 // structure-element kid, so a /Ref on a child identifies a TOCI's target as well
 // as one on the TOCI itself. A kid whose /Type names something other than
 // StructElem (an MCR or OBJR) is no structure element, as isStructElem reads it.
-// Recursion is bounded by [maxStructTreeWalkDepth]; visited guards cycles and
-// fan-out, holding each element and each /K array written as an object of its
-// own that the search has read.
-func structElemContainsRef(ctx context.Context, doc *document.Document, elem ast.PdfDict, depth int, visited map[int]bool) bool {
-	if _, ok := elem["Ref"]; ok {
-		return true
+// known keeps the answer of each element read, so the TOCI elements nested in
+// one another are read once.
+func structElemContainsRef(ctx context.Context, doc *document.Document, elem ast.PdfDict, known map[int]bool) bool {
+	// refSearch is an element or a /K entry of the one above it.
+	type refSearch struct {
+		obj     ast.PdfObject
+		inArray bool
+		above   *refSearch
 	}
-	if depth >= maxStructTreeWalkDepth || ctx.Err() != nil {
-		return false
-	}
-	kObj, ok := elem["K"]
-	if !ok {
-		return false
-	}
-	kids, err := document.ResolveArray(ctx, doc, kObj)
-	if err != nil {
-		kids = ast.PdfArray{kObj}
-	} else if document.VisitedBefore(kObj, visited) {
-		return false
-	}
-	for _, kid := range kids {
-		if ref, isRef := kid.(ast.PdfIndirectRef); isRef {
-			if visited[ref.ObjectNum] {
-				continue
+	arrays := make(map[int]bool)
+	found := false
+	treewalk.Walk(ctx, func(s *treewalk.Stack[*refSearch], at *refSearch) bool {
+		if !at.inArray {
+			if kids, err := document.ResolveArray(ctx, doc, at.obj); err == nil {
+				if !document.VisitedBefore(at.obj, arrays) {
+					for _, kid := range kids {
+						s.Push(&refSearch{obj: kid, inArray: true, above: at.above})
+					}
+				}
+				return true
 			}
-			visited[ref.ObjectNum] = true
 		}
-		d, derr := document.ResolveDict(ctx, doc, kid)
-		if derr != nil || d == nil {
-			continue
+		ref, isRef := at.obj.(ast.PdfIndirectRef)
+		if holds, read := known[ref.ObjectNum]; isRef && read {
+			found = holds
+		} else {
+			d, err := document.ResolveDict(ctx, doc, at.obj)
+			if err != nil || d == nil {
+				return true
+			}
+			if t, _ := document.ResolveName(ctx, doc, d["Type"]); at.above != nil && t != "" && t != "StructElem" {
+				return true
+			}
+			_, found = d["Ref"]
+			if isRef {
+				known[ref.ObjectNum] = found
+			}
+			if kids, ok := d["K"]; ok && !found {
+				s.Push(&refSearch{obj: kids, above: at})
+			}
 		}
-		if t, _ := document.ResolveName(ctx, doc, d["Type"]); t != "" && t != "StructElem" {
-			continue
+		// An element read holds none unless one below it does: the ones
+		// above the element that ends the search do.
+		for up := at.above; found && up != nil; up = up.above {
+			if ref, ok := up.obj.(ast.PdfIndirectRef); ok {
+				known[ref.ObjectNum] = true
+			}
 		}
-		if structElemContainsRef(ctx, doc, d, depth+1, visited) {
-			return true
-		}
-	}
-	return false
+		return !found
+	}, &refSearch{obj: elem})
+	return found
 }
 
 // structClassMap resolves the StructTreeRoot /ClassMap, or nil when the tree
@@ -1824,54 +1783,20 @@ func structClassMap(ctx context.Context, doc *document.Document, structTreeRoot 
 // its own kids. Both levels are read by standard type, as [iso32005Kids] reads
 // them: the /RoleMap applies first (ISO 32000-2:2020, 14.8.6), and a Div, Part,
 // or NonStruct kid contributes its own kids in its place. veraPDF decides
-// containsLabels the same way (GFSEL.getcontainsLabels). Each wrapper and /K
-// array is read once, as [iso32005KidsAt] reads them.
+// containsLabels the same way (GFSEL.getcontainsLabels).
 //
 // # Corpus evidence
 //
 //   - govdocs/pdf thread_300_300035.pdf: labels its items with LI_Label, which
 //     its role map maps to Lbl.
-func listContainsLabels(ctx context.Context, state *walkState, elem ast.PdfDict, depth int) bool {
-	return listContainsLabelsAt(ctx, state, elem, depth, make(map[int]bool))
-}
-
-// listContainsLabelsAt is [listContainsLabels] carrying the wrappers and /K
-// arrays it has read.
-func listContainsLabelsAt(ctx context.Context, state *walkState, elem ast.PdfDict, depth int, expanded map[int]bool) bool {
-	if ctx.Err() != nil {
-		return false
-	}
-	kObj, ok := elem["K"]
-	if !ok {
-		return false
-	}
-	items, err := document.ResolveArray(ctx, state.doc, kObj)
-	if err != nil {
-		items = ast.PdfArray{kObj}
-	} else if document.VisitedBefore(kObj, expanded) {
-		return false
-	}
-	for _, item := range items {
-		d, derr := document.ResolveDict(ctx, state.doc, item)
-		if derr != nil || d == nil {
-			continue
+func listContainsLabels(ctx context.Context, state *walkState, elem ast.PdfDict) bool {
+	return slices.ContainsFunc(tableKids(ctx, state, elem), func(kid tableKid) bool {
+		if kid.key != "LI" {
+			return false
 		}
-		s, serr := document.ResolveName(ctx, state.doc, d["S"])
-		if serr != nil || s == "" {
-			continue
-		}
-		switch key := iso32005Key(ctx, state, d, s); {
-		case key == "LI":
-			if kidKeys, _ := iso32005Kids(ctx, state, d); slices.Contains(kidKeys, "Lbl") {
-				return true
-			}
-		case iso32005PassThroughTypes[key] && depth < maxISO32005PassThroughDepth && !document.VisitedBefore(item, expanded):
-			if listContainsLabelsAt(ctx, state, d, depth+1, expanded) {
-				return true
-			}
-		}
-	}
-	return false
+		kidKeys, _ := iso32005Kids(ctx, state, kid.elem)
+		return slices.Contains(kidKeys, "Lbl")
+	})
 }
 
 // structParentPresenceRule selects the structure-element /P presence rule by UA
@@ -1902,7 +1827,7 @@ func checkActualTextPUA(ctx context.Context, doc *document.Document, catalog ast
 	}
 
 	// Check structure element ActualText and Alt.
-	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path string) {
+	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path *treewalk.Path) {
 		for _, key := range []ast.PdfName{"ActualText", "Alt"} {
 			if keyRule(key).Specification == "" {
 				continue
@@ -2051,14 +1976,8 @@ func hexByte(c byte) byte {
 // map applies first, as for any type, and the chain stops at the first standard
 // type, a MathML one included.
 func standsForMathML(ctx context.Context, state *walkState, elem ast.PdfDict, typeName ast.PdfName) bool {
-	std, ok := resolveStandardRef(ctx, state, iso32005RefOf(ctx, state, elem, typeName), anyStandardRef)
+	std, ok := resolveStandardRef(ctx, state, iso32005RefOf(ctx, state, elem, typeName), true)
 	return ok && std.uri == mathMLNamespaceURI
-}
-
-// anyStandardRef reports whether ref names a standard type of any standard
-// structure namespace, the MathML one included (ISO 32000-2:2020, 14.8.6).
-func anyStandardRef(ref iso32005Ref) bool {
-	return isStandardStructTypeInNS(ref.name, ref.uri)
 }
 
 // hasFormulaOrMathMLAncestor reports whether a structure element above elem,
@@ -2066,36 +1985,22 @@ func anyStandardRef(ref iso32005Ref) bool {
 // how the PDF/UA-2 validation profile tests ISO 14289-2, 8.2.5.29 t1. A /P
 // that loops back or does not resolve ends the climb.
 func hasFormulaOrMathMLAncestor(ctx context.Context, state *walkState, elem ast.PdfDict) bool {
-	cur, ok := elem["P"]
+	parent, ok := elem["P"]
 	if !ok {
 		return false
 	}
-	visited := make(map[int]bool)
-	for range maxStructTreeWalkDepth {
-		if ctx.Err() != nil {
-			return false
-		}
-		if ref, isRef := cur.(ast.PdfIndirectRef); isRef {
-			if visited[ref.ObjectNum] {
-				return false
-			}
-			visited[ref.ObjectNum] = true
-		}
-		d, err := document.ResolveDict(ctx, state.doc, cur)
-		if err != nil || d == nil {
-			return false
-		}
-		if s, serr := document.ResolveName(ctx, state.doc, d["S"]); serr == nil && s != "" {
-			std, sok := resolveStandardRef(ctx, state, iso32005RefOf(ctx, state, d, s), anyStandardRef)
-			if sok && (std.name == "Formula" || std.uri == mathMLNamespaceURI) {
-				return true
-			}
-		}
-		if cur, ok = d["P"]; !ok {
-			return false
-		}
+	if state.underFormula == nil {
+		state.underFormula = make(map[int]bool)
 	}
-	return false
+	return climbParents(ctx, state.doc, state.underFormula, parent, func(d ast.PdfDict) (found, ok bool) {
+		s, err := document.ResolveName(ctx, state.doc, d["S"])
+		if err != nil || s == "" {
+			return false, false
+		}
+		std, ok := resolveStandardRef(ctx, state, iso32005RefOf(ctx, state, d, s), true)
+		ok = ok && (std.name == "Formula" || std.uri == mathMLNamespaceURI)
+		return ok, ok
+	}, false)
 }
 
 // checkUnmappedStructTypes walks the structure tree and flags every element
@@ -2121,7 +2026,8 @@ func checkUnmappedStructTypes(ctx context.Context, doc *document.Document, struc
 		}
 		return nameEntryValue(elem, "S")
 	}
-	walkStructureElements(ctx, doc, structTreeRoot, func(elem ast.PdfDict, _ string) {
+	chains := newRoleMapChains(roleMap, profile)
+	walkStructureElements(ctx, doc, structTreeRoot, func(elem ast.PdfDict, _ *treewalk.Path) {
 		typeName, _ := document.ResolveName(ctx, doc, elem["S"])
 		if typeName == "" {
 			// An element whose /S is missing, null or no name has no structure
@@ -2135,7 +2041,7 @@ func checkUnmappedStructTypes(ctx context.Context, doc *document.Document, struc
 		}
 		// A circular chain is the circular rule's business, and it is scoped to
 		// the map entry, so an element on one answers there instead.
-		if classifyRoleChain(typeName, roleMap, profile) != roleChainUnmapped {
+		if chains.classify(ctx, typeName) != roleChainUnmapped {
 			return
 		}
 		*results = append(*results, locatedAt(withValues(failf(rule,
@@ -2157,7 +2063,10 @@ func checkUnmappedStructTypes(ctx context.Context, doc *document.Document, struc
 // single Document.
 func checkSingleDocumentRoot(ctx context.Context, doc *document.Document, structTreeRoot ast.PdfDict, results *[]Violation) {
 	r := newNSRoleResolver(ctx, doc, structTreeRoot)
-	kids := r.significantChildren(ctx, doc, structTreeRoot, 0)
+	kids := r.significantChildren(ctx, doc, structTreeRoot)
+	if ctx.Err() != nil {
+		return
+	}
 
 	// A child that resolves to no standard type contributes no type to the t1
 	// comparison, so a root holding only such children reads as empty.
@@ -2241,7 +2150,7 @@ func checkPDFALangValid(ctx context.Context, doc *document.Document, catalog ast
 	// none, and its marked content below is judged all the same: the clause
 	// names every property list, whatever the tree.
 	if treeRoot, err := document.ResolveDict(ctx, doc, catalog["StructTreeRoot"]); err == nil && treeRoot != nil {
-		walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path string) {
+		walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path *treewalk.Path) {
 			langObj, ok := elem["Lang"]
 			if !ok {
 				return
@@ -2252,13 +2161,7 @@ func checkPDFALangValid(ctx context.Context, doc *document.Document, catalog ast
 			}
 			if pdfaLangTagInvalid(langStr, part) {
 				trimmed := strings.TrimSpace(document.DecodePdfString(langStr))
-				results.add(Violation{
-					Rule:    rule,
-					Context: fmt.Sprintf("lang=%s, %s", trimmed, path),
-					values:  []any{langValue(langStr)},
-					where:   path,
-					located: langStated(langStr, trimmed),
-				})
+				results.addAtPath(rule, []any{langValue(langStr)}, path, langStated(langStr, trimmed), "lang=%s, %s", trimmed, path)
 			}
 		})
 	}

@@ -38,8 +38,8 @@ const (
 	overlapBytes = 100 << 20
 	// overlapCount is how many pictures share one stored entry.
 	overlapCount = 64
-	// entryFlood passes the entries a package may have: 10,000 for litho,
-	// 65,535 before ZIP64.
+	// entryFlood is a count of entries no document has, past the
+	// 65,535 of an archive without ZIP64.
 	entryFlood = 70_000
 	// pageFlood passes the 10,000 pages a conversion may have, with as
 	// many slides or sheets naming one part: as many parts would pass the

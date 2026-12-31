@@ -27,6 +27,10 @@ const (
 	markerEOC = 0xFFD9
 )
 
+// sotBytes is the size of a SOT marker segment, its marker included (T.800,
+// A.4.2).
+const sotBytes = 12
+
 // maxTiles is the number of tiles a codestream can address: Isot runs from 0
 // to 65 534 (T.800, Table A.5).
 const maxTiles = 65535
@@ -151,6 +155,9 @@ type codestream struct {
 	// tiles holds one entry per tile index, nil for a tile no tile-part
 	// carries.
 	tiles []*tile
+	// cut reports that the data stops before the end of its last tile-part, or
+	// before the EOC marker after it.
+	cut bool
 }
 
 // tile is one tile's coded data: the header of its first tile-part, POC and
@@ -667,6 +674,13 @@ func parsePOC(body []byte, components int) ([]progressionChange, error) {
 // parseTileParts reads the tile-parts from off up to the EOC marker (T.800,
 // A.4) and gathers each tile's header, data and packet headers.
 //
+// Data that stops before the EOC marker keeps the tile-parts that arrived, the
+// last one with the bytes it has: an image that lacks packets or tiles then
+// renders with [ErrPartial]. Data that stops before any coded data is refused.
+// T.800 requires the marker (A.4.4) and the bytes each tile-part declares
+// (A.4.2): this relaxes both for a file cut short, as OpenJPEG does outside
+// its strict mode.
+//
 // The loop is bounded by len(b): each tile-part is at least the 14 bytes of
 // its SOT and SOD markers.
 func (cs *codestream) parseTileParts(b []byte, off int, ppm []ppmSegment) error {
@@ -680,6 +694,9 @@ func (cs *codestream) parseTileParts(b []byte, off int, ppm []ppmSegment) error 
 		}
 	}
 	for {
+		if len(b)-off < 2 {
+			return cs.endCut()
+		}
 		m, err := marker(b, off)
 		if err != nil {
 			return err
@@ -690,9 +707,15 @@ func (cs *codestream) parseTileParts(b []byte, off int, ppm []ppmSegment) error 
 		if m != markerSOT {
 			return fmt.Errorf("%w: marker 0x%04X at offset %d where SOT or EOC was expected", ErrMalformed, m, off)
 		}
+		if len(b)-off < sotBytes {
+			return cs.endCut()
+		}
 		next, err := cs.parseTilePart(b, off, &ppmData, ppm != nil)
 		if err != nil {
 			return err
+		}
+		if cs.cut {
+			return cs.endCut()
 		}
 		off = next
 	}
@@ -702,8 +725,19 @@ func (cs *codestream) parseTileParts(b []byte, off int, ppm []ppmSegment) error 
 	return nil
 }
 
+// endCut ends a codestream whose data stops early. It fails when no tile has
+// coded data.
+func (cs *codestream) endCut() error {
+	cs.cut = true
+	if !slices.ContainsFunc(cs.tiles, func(t *tile) bool { return t != nil && len(t.data) > 0 }) {
+		return fmt.Errorf("%w: codestream ends before its coded data", ErrMalformed)
+	}
+	return nil
+}
+
 // parseTilePart reads the tile-part whose SOT marker is at off and returns
-// the offset after it.
+// the offset after it. A tile-part that runs past the data sets cs.cut: it
+// keeps the data it has, and is left out when its header is not whole.
 func (cs *codestream) parseTilePart(b []byte, off int, ppmData *[]byte, havePPM bool) (int, error) {
 	sot, pos, err := segmentBody(b, off)
 	if err != nil {
@@ -719,27 +753,33 @@ func (cs *codestream) parseTilePart(b []byte, off int, ppmData *[]byte, havePPM 
 	}
 	// T.800, A.4.2: Psot counts from the SOT marker to the end of the
 	// tile-part's data; 0 means the data runs to the EOC marker.
-	if length != 0 && (length < 14 || length > len(b)-off) {
-		return 0, fmt.Errorf("%w: tile-part at offset %d declares %d bytes, %d remain", ErrMalformed, off, length, len(b)-off)
-	}
-	end := off + length
-	if length == 0 {
+	var end int
+	switch {
+	case length == 0:
 		end = len(b) - 2
 		if end < pos || binary.BigEndian.Uint16(b[end:]) != markerEOC {
-			return 0, fmt.Errorf("%w: last tile-part has no EOC marker after it", ErrMalformed)
+			end, cs.cut = len(b), true
 		}
+	case length < sotBytes+2:
+		return 0, fmt.Errorf("%w: tile-part at offset %d declares %d bytes", ErrMalformed, off, length)
+	case length > len(b)-off:
+		end, cs.cut = len(b), true
+	default:
+		end = off + length
 	}
 	t := cs.tiles[index]
 	first := t == nil
 	if first {
 		t = &tile{index: index}
-		cs.tiles[index] = t
 	}
 	t.parts++
 	var ppt []ppmSegment
 	for {
 		m, err := marker(b[:end], pos)
 		if err != nil {
+			if cs.cut {
+				return end, nil
+			}
 			return 0, fmt.Errorf("tile %d header: %w", index, err)
 		}
 		if m == markerSOD {
@@ -752,6 +792,9 @@ func (cs *codestream) parseTilePart(b []byte, off int, ppmData *[]byte, havePPM 
 		}
 		body, next, err := segmentBody(b[:end], pos)
 		if err != nil {
+			if cs.cut {
+				return end, nil
+			}
 			return 0, fmt.Errorf("tile %d header: %w", index, err)
 		}
 		switch m {
@@ -786,6 +829,7 @@ func (cs *codestream) parseTilePart(b []byte, off int, ppmData *[]byte, havePPM 
 		}
 		pos = next
 	}
+	cs.tiles[index] = t
 	if len(ppt) > 0 {
 		slices.SortStableFunc(ppt, func(a, b ppmSegment) int { return cmp.Compare(a.z, b.z) })
 		for _, s := range ppt {

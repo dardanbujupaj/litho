@@ -2,6 +2,7 @@ package docx
 
 import (
 	"encoding/xml"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,14 +14,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 )
-
-// maxIndexPasses bounds the layouts a document with an updated table of
-// contents takes: 3. Anti-DoS guard, not spec-mandated: the first layout
-// places the headings, the second sets the entries' page numbers, whose
-// widths may move a line, and a third settles a table that moved its own
-// headings to other pages; one that keeps moving them is left as the
-// last layout drew it.
-const maxIndexPasses = 3
 
 // tocs is what the update of the tables of contents of a DOCX body holds
 // (office.Options.UpdateIndexes): what their instructions ask of the
@@ -94,7 +87,7 @@ type tocSource struct {
 	p *ooxml.Element
 	// styleLevel is the outline level the paragraph's style sets and
 	// ownLevel the one its own properties set (17.3.1.20), 1 to 9, 0 for
-	// none; style its style's name, lower-cased.
+	// none.
 	styleLevel, ownLevel int
 	// style and id are its style's name and id as [styleKey] writes
 	// them.
@@ -127,8 +120,8 @@ type tocSwitches struct {
 	hasOutline, own bool
 	// styles maps the lower-cased style names of \t to their levels.
 	styles map[string]int
-	// seq is the identifier of \c or \a, captions set by either; label
-	// is unset by \a, which leaves the caption's label and number out.
+	// seq is the identifier of \c or \a, captions set by either; bare is
+	// set by \a, which leaves the caption's label and number out.
 	seq            string
 	captions, bare bool
 	// tc is set by \f or \l, tcType \f's identifier, tcLevels \l's range.
@@ -333,14 +326,12 @@ type readField struct {
 func (d *document) scanTOCs(body *ooxml.Element) {
 	t := &tocs{styles: map[string]bool{}, seqs: map[string]bool{}, marks: map[string]bool{}, closed: map[*ooxml.Element]bool{}}
 	var stack []*readField
-	steps := 0
 	var visit func(e, para *ooxml.Element, depth int)
 	visit = func(e, para *ooxml.Element, depth int) {
-		if depth > ooxml.MaxDepth || steps > ooxml.MaxElements {
+		if depth > maxNesting {
 			return
 		}
 		for _, k := range e.Kids() {
-			steps++
 			switch {
 			case k.Is(w, "p"):
 				visit(k, k, depth+1)
@@ -406,18 +397,6 @@ func (t *tocs) note(instr string) bool {
 // table: the body, outside tables, text boxes and notes.
 func (d *document) tocHere(s *story) bool {
 	return d.toc != nil && !d.toc.filling && d.inBody && s.part == d.main && d.nested == 0 && s.fields == nil && s.note == ""
-}
-
-// idByName returns the id of the paragraph style named name, case
-// ignored, the lowest id when several are, "" for none.
-func (s *styleSheet) idByName(name string) string {
-	best := ""
-	for id, st := range s.byID {
-		if st.typ == "paragraph" && strings.EqualFold(st.name, name) && (best == "" || id < best) {
-			best = id
-		}
-	}
-	return best
 }
 
 // tocBlock reads the body paragraph p when it belongs to a TOC field's
@@ -897,15 +876,15 @@ func label(n *layout.Node) string {
 //     size and underline do not pass to the entry.
 func (d *document) sourceRuns(src tocSource, sw tocSwitches) []*ooxml.Element {
 	var out []*ooxml.Element
-	// instr counts the fields whose codes are being read.
+	// fields holds, for each field open, whether its codes are being read,
+	// and coding counts those whose are.
 	var fields []bool
-	inCode := func() bool {
-		for _, code := range fields {
-			if code {
-				return true
-			}
+	coding := 0
+	endCodes := func() {
+		if fields[len(fields)-1] {
+			fields[len(fields)-1] = false
+			coding--
 		}
-		return false
 	}
 	add := func(rpr *ooxml.Element, kid *ooxml.Element) {
 		r := wEl("r", nil)
@@ -932,16 +911,18 @@ func (d *document) sourceRuns(src tocSource, sw tocSwitches) []*ooxml.Element {
 						switch attrOr(c, "fldCharType") {
 						case "begin":
 							fields = append(fields, true)
+							coding++
 						case "separate":
 							if len(fields) > 0 {
-								fields[len(fields)-1] = false
+								endCodes()
 							}
 						case "end":
 							if len(fields) > 0 {
+								endCodes()
 								fields = fields[:len(fields)-1]
 							}
 						}
-					case inCode():
+					case coding > 0:
 					case c.Is(w, "t"):
 						t := wEl("t", []xml.Attr{{Name: xml.Name{Space: xmlNS, Local: "space"}, Value: "preserve"}})
 						t.Text = c.Text
@@ -1052,6 +1033,7 @@ func (d *document) fillTOCs(secs []*section) {
 	inBody, refs := d.inBody, d.refs
 	// The entries are no running heads.
 	d.inBody, d.refs = true, nil
+	entries := make(map[*layout.Node][]blockNode, len(t.fields))
 	for _, f := range t.fields {
 		if d.err != nil {
 			break
@@ -1090,8 +1072,9 @@ func (d *document) fillTOCs(secs []*section) {
 			f.built = append(f.built, e)
 		}
 		*f.s = st
-		splice(secs, f.ph, blocks)
+		entries[f.ph] = blocks
 	}
+	splice(secs, entries)
 	d.linePitch, d.page, d.columned, d.noteSect, d.noteSects = saved.linePitch, saved.page, saved.columned, saved.noteSect, saved.noteSects
 	d.charGrid = saved.charGrid
 	d.inBody, d.refs = inBody, refs
@@ -1112,15 +1095,28 @@ func countElements(e *ooxml.Element) int64 {
 	return n
 }
 
-// splice replaces the block ph among the blocks of secs by blocks.
-func splice(secs []*section, ph *layout.Node, blocks []blockNode) {
+// splice replaces, among the blocks of secs, each block that is a key of
+// entries by the blocks entries holds for it.
+func splice(secs []*section, entries map[*layout.Node][]blockNode) {
 	for _, s := range secs {
-		for i, b := range s.blocks {
-			if b.node == ph {
-				s.blocks = append(s.blocks[:i], append(blocks, s.blocks[i+1:]...)...)
-				return
+		more, found := 0, false
+		for _, b := range s.blocks {
+			if es, ok := entries[b.node]; ok {
+				more, found = more+len(es), true
 			}
 		}
+		if !found {
+			continue
+		}
+		out := make([]blockNode, 0, len(s.blocks)+more)
+		for _, b := range s.blocks {
+			if es, ok := entries[b.node]; ok {
+				out = append(out, es...)
+			} else {
+				out = append(out, b)
+			}
+		}
+		s.blocks = out
 	}
 }
 
@@ -1207,7 +1203,7 @@ func (d *document) entryParagraph(f *tocField, it tocItem) (*ooxml.Element, bool
 		style = "table of figures"
 	}
 	ppr := wEl("pPr", nil)
-	id := d.styles.idByName(style)
+	id := d.styles.paragraphStyleNamed(style)
 	sp := d.styles.paraStyle(id)
 	var right, left bool
 	for _, t := range sp.tabs {
@@ -1266,29 +1262,28 @@ func (d *document) entryParagraph(f *tocField, it tocItem) (*ooxml.Element, bool
 	return p, showsPage
 }
 
-// updateTOCPages writes each entry's page number from the layout res:
-// the number the page its source landed on shows, in the page number
-// format of its section (17.16.5.45 PAGEREF), and reports whether any
-// changed.
-func (d *document) updateTOCPages(pg *pages, res *layout.Result) bool {
-	if d.toc == nil {
-		return false
-	}
-	changed := false
-	for _, f := range d.toc.fields {
-		for _, e := range f.built {
-			if e.page == nil {
-				continue
-			}
-			v := ""
-			if dest, ok := res.Anchors[e.target.ID]; ok && dest.Page >= 1 && dest.Page <= len(res.Pages) {
-				s, number := pg.numbering(dest.Page, len(res.Pages))
-				v = fieldNumber(number, pageFormat(s.pageFormat), nil)
-			}
-			if e.page.Text != v {
-				e.page.Text, changed = v, true
+// tocPages yields the text node of each entry's page number with the number
+// the layout res gives it: the one the page its source landed on shows, in the
+// page number format of its section (17.16.5.45 PAGEREF).
+func (d *document) tocPages(pg *pages, res *layout.Result) iter.Seq2[*layout.Node, string] {
+	return func(yield func(*layout.Node, string) bool) {
+		if d.toc == nil {
+			return
+		}
+		for _, f := range d.toc.fields {
+			for _, e := range f.built {
+				if e.page == nil {
+					continue
+				}
+				v := ""
+				if dest, ok := res.Anchors[e.target.ID]; ok && dest.Page >= 1 && dest.Page <= len(res.Pages) {
+					s, number := pg.numbering(dest.Page, len(res.Pages))
+					v = fieldNumber(number, pageFormat(s.pageFormat), nil)
+				}
+				if !yield(e.page, v) {
+					return
+				}
 			}
 		}
 	}
-	return changed
 }

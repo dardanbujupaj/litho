@@ -2,7 +2,9 @@ package ods
 
 import (
 	"context"
+	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -68,6 +70,11 @@ type reader struct {
 	// pdfErr is why the embedded PDF file decodePicture last met does not
 	// draw, which picture records with the picture.
 	pdfErr error
+	// adjusted remembers the pictures their graphic styles redrew.
+	adjusted odf.Adjusted
+	// late takes the error of a drawing's text that does not lay out as
+	// the pages are drawn.
+	late *lateText
 	// drawings and sparks count the drawings and the sparklines placed.
 	drawings, sparks int
 	// names maps a named range's name, in lower case, to the cell it
@@ -173,7 +180,7 @@ func (r *reader) tick() bool {
 
 // document reads the office:spreadsheet body (ODF 1.3, Part 3, 9.1).
 func (r *reader) document(body *odf.Element) *sheet.Document {
-	r.doc = &sheet.Document{Meta: r.metadata(), Default: r.defaultStyle()}
+	r.doc = &sheet.Document{Meta: r.pkg.Metadata(), Default: r.defaultStyle()}
 	if r.doc.Meta.Lang == "" {
 		// A spreadsheet whose metadata names no language states the
 		// language of its text in its default cell style, which every
@@ -207,7 +214,7 @@ func (r *reader) document(body *odf.Element) *sheet.Document {
 				r.pkg.DropContent(c)
 			}
 		case c.Is(odf.NSTable, "named-expressions"):
-			r.namedRanges(c)
+			r.namedRanges(c, -1)
 		case c.Is(odf.NSTable, "data-pilot-tables"):
 			r.warn("data-pilot", warn.ContentUnsupported, warn.Approximated, "pivot tables are shown as the cells the file stores")
 			pilots = c
@@ -252,19 +259,25 @@ func (r *reader) document(body *odf.Element) *sheet.Document {
 // past 20 decimals changes no number Calc shows.
 const maxGeneralDecimals = 20
 
-// namedRanges reads the table:named-range elements of a
-// table:named-expressions (ODF 1.3, Part 3, 9.4.12) as link targets: the
-// first cell of each range. Named expressions and the names in formulas
-// are not evaluated.
-func (r *reader) namedRanges(el *odf.Element) {
-	if len(el.Children) > 0 {
-		r.warn("named-expressions", warn.ContentUnsupported, warn.Approximated, "named ranges and expressions are not evaluated in formulas")
-	}
+// namedRanges reads the names of a table:named-expressions (ODF 1.3, Part 3,
+// 9.4.12), those of the table at index table, or of the book for a negative
+// one: each for the formulas ([sheet.Document.Names]), as Calc evaluates
+// them, and the first cell of each range as a link target.
+func (r *reader) namedRanges(el *odf.Element, table int) {
 	for _, c := range el.Children {
+		if !c.Is(odf.NSTable, "named-range") && !c.Is(odf.NSTable, "named-expression") {
+			continue
+		}
+		name := c.A(odf.NSTable, "name")
+		if f, ok := namedFormula(c); ok && name != "" {
+			r.doc.Names = append(r.doc.Names, sheet.DefinedName{Name: name, Sheet: table, Formula: f})
+		} else {
+			r.warn("named-expressions", warn.ContentUnsupported, warn.Approximated, "named ranges and expressions relative to another cell than A1, or that do not read, are not evaluated in formulas")
+		}
 		if !c.Is(odf.NSTable, "named-range") {
 			continue
 		}
-		name := strings.ToLower(c.A(odf.NSTable, "name"))
+		name = strings.ToLower(name)
 		addr, _, _ := strings.Cut(c.A(odf.NSTable, "cell-range-address"), ":")
 		addr = strings.ReplaceAll(addr, "$", "")
 		if name == "" || addr == "" {
@@ -279,6 +292,50 @@ func (r *reader) namedRanges(el *odf.Element) {
 	}
 }
 
+// namedFormula returns the formula the named range or expression c stands
+// for (ODF 1.3, Part 3, 9.4.13 and 9.4.14), false for none and for one whose
+// relative references are written from another cell than A1
+// (table:base-cell-address): [sheet.DefinedName] writes them from A1.
+func namedFormula(c *odf.Element) (string, bool) {
+	f := strings.TrimPrefix(strings.TrimSpace(c.A(odf.NSTable, "expression")), "of:")
+	if c.Is(odf.NSTable, "named-range") {
+		addr := strings.TrimSpace(c.A(odf.NSTable, "cell-range-address"))
+		if addr == "" {
+			return "", false
+		}
+		f = "[" + addr + "]"
+	}
+	if f == "" {
+		return "", false
+	}
+	if at, ok := cellRef(c.A(odf.NSTable, "base-cell-address")); !ok || at.row == 0 && at.col == 0 && !at.whole {
+		return f, true
+	}
+	return f, !relativeReference(f)
+}
+
+// relativeReference reports whether a reference of the OpenFormula formula f
+// has a relative part: a row or a column without its "$" (ODF 1.3, Part 4,
+// 5.8).
+func relativeReference(f string) bool {
+	for {
+		_, rest, ok := strings.Cut(f, "[")
+		if !ok {
+			return false
+		}
+		body, after, ok := strings.Cut(rest, "]")
+		if !ok {
+			return true
+		}
+		for part := range strings.SplitSeq(body, ":") {
+			if at := part[strings.LastIndexByte(part, '.')+1:]; strings.Count(at, "$") != 2 {
+				return true
+			}
+		}
+		f = after
+	}
+}
+
 // linkNames points the cells' links to a named range ("#Name") at the
 // range's first cell, a link that names a sheet keeping it; a link no
 // name matches stays as it is.
@@ -289,12 +346,22 @@ func (r *reader) namedRanges(el *odf.Element) {
 //     "#Kameras_Ende", ranges of one cell on the first sheet, which
 //     LibreOffice exports as links to page 1.
 func (r *reader) linkNames() {
+	// sheets says of each target whether it names a sheet of the book.
+	sheets := map[string]bool{}
 	for _, sh := range r.doc.Sheets {
 		for i := range sh.Rows {
 			for j := range sh.Rows[i].Cells {
 				c := &sh.Rows[i].Cells[j]
 				target, ok := strings.CutPrefix(c.Href, "#")
-				if !ok || r.sheetNamed(target) {
+				if !ok {
+					continue
+				}
+				named, seen := sheets[target]
+				if !seen {
+					named = r.sheetNamed(target)
+					sheets[target] = named
+				}
+				if named {
 					continue
 				}
 				if addr, ok := r.names[strings.ToLower(target)]; ok {
@@ -346,45 +413,6 @@ func hidePrintless(sheets []*sheet.Sheet, noPrint []bool) {
 	}
 }
 
-// metadata reads meta.xml's office:meta (ODF 1.3, Part 3, 4): the title,
-// who created the document, else who edited it last, the subject, else the
-// description, the keywords, the generator and the language; never a date.
-//
-// # Corpus evidence
-//
-//   - libreoffice/ods: LibreOffice exports the meta:initial-creator of
-//     named-ranges-global.ods, matrix.ods and tdf129940.ods as the PDF's
-//     author, not the dc:creator that edited each last.
-func (r *reader) metadata() typeset.Metadata {
-	var m typeset.Metadata
-	meta := odf.Section(r.pkg.Meta, "meta")
-	if meta == nil {
-		return m
-	}
-	get := func(space, local string) string {
-		return strings.Join(strings.Fields(meta.Child(space, local).TextContent()), " ")
-	}
-	m.Title = get(odf.NSDC, "title")
-	m.Author = get(odf.NSMeta, "initial-creator")
-	if m.Author == "" {
-		m.Author = get(odf.NSDC, "creator")
-	}
-	m.Subject = get(odf.NSDC, "subject")
-	if m.Subject == "" {
-		m.Subject = get(odf.NSDC, "description")
-	}
-	var kw []string
-	for _, k := range meta.All(odf.NSMeta, "keyword") {
-		if s := strings.TrimSpace(k.TextContent()); s != "" {
-			kw = append(kw, s)
-		}
-	}
-	m.Keywords = strings.Join(kw, ", ")
-	m.Creator = get(odf.NSMeta, "generator")
-	m.Lang = get(odf.NSDC, "language")
-	return m
-}
-
 // tableState is what one table:table's reading tracks.
 type tableState struct {
 	sh *sheet.Sheet
@@ -412,10 +440,15 @@ type tableState struct {
 	// rowStyle is the default cell style of the row being read, nil for
 	// none.
 	rowStyle *sheet.Style
-	// matrixEnd is, for each column, the row after the last that the ranges
-	// of the array formulas read reach in it: their cells hold the array's
-	// result.
-	matrixEnd []int
+	// cells is the buffer [reader.rowCells] reads each row into.
+	cells []sheet.Cell
+	// matrixEnd keeps the ranges of the array formulas read, whose cells
+	// hold the array's result, as a tree over the columns of a sheet: node
+	// n covers the columns of nodes 2n and 2n+1, column c being node
+	// maxColumns+c, and holds the row after the last that a range filed
+	// under it reaches. A range writes the few nodes that cover its
+	// columns, however wide it is.
+	matrixEnd map[int]int
 	// forms is the table's office:forms (ODF 1.3, Part 3, 13.2), nil for
 	// none, and formIDs its index by id, made at the first control.
 	forms   *odf.Element
@@ -642,7 +675,7 @@ func (r *reader) table(el *odf.Element) *sheet.Sheet {
 	for _, c := range el.Children {
 		switch {
 		case c.Is(odf.NSTable, "named-expressions"):
-			r.namedRanges(c)
+			r.namedRanges(c, len(r.doc.Sheets))
 		case c.Is(nsCalcExt, "conditional-formats"):
 			r.conditionalFormats(sh, c)
 			calcext = true
@@ -665,7 +698,12 @@ func (r *reader) table(el *odf.Element) *sheet.Sheet {
 // repeat returns the repetition count of the attribute local of el
 // (ODF 1.3, Part 3, 19.677 and 19.678): at least 1, at most limit.
 func repeat(el *odf.Element, local string, limit int) int {
-	n, err := intconv.Atoi(el.A(odf.NSTable, local))
+	v := el.A(odf.NSTable, local)
+	if v == "" {
+		// Most cells state none, and a parse would allocate its error.
+		return 1
+	}
+	n, err := intconv.Atoi(v)
 	if err != nil || n < 1 {
 		return 1
 	}
@@ -776,8 +814,12 @@ func (r *reader) rowsOf(ts *tableState, el *odf.Element, hidden, header bool, de
 	if depth > odf.MaxDepth {
 		return
 	}
-	for _, c := range el.Children {
-		if !r.tick() || ts.row >= maxRows {
+	for i, c := range el.Children {
+		if !r.tick() {
+			return
+		}
+		if ts.row >= maxRows {
+			r.pastSheet(ts, el.Children[i:])
 			return
 		}
 		switch {
@@ -789,6 +831,18 @@ func (r *reader) rowsOf(ts *tableState, el *odf.Element, hidden, header bool, de
 			r.rowsOf(ts, c, hidden, true, depth+1)
 		case c.Is(odf.NSTable, "table-row-group"):
 			r.rowsOf(ts, c, hidden || c.A(odf.NSTable, "display") == "false", header, depth+1)
+		}
+	}
+}
+
+// pastSheet warns of the text the rows or cells els show past the last row or
+// the last column of a sheet, which hold no place in it; most hold none, a
+// file filling its sheets to their ends with repeated empty ones.
+func (r *reader) pastSheet(ts *tableState, els []*odf.Element) {
+	for _, el := range els {
+		if strings.TrimSpace(el.TextContent()) != "" {
+			r.warn("past-sheet", warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the cells of sheet %q past row %d or column XFD, the last of a sheet, are left out", warn.Shown(ts.sh.Name), maxRows))
+			return
 		}
 	}
 }
@@ -909,10 +963,7 @@ func (r *reader) row(ts *tableState, el *odf.Element, hidden, header bool) {
 		}
 		row := tmpl
 		row.Index = idx
-		row.Cells = cells
-		if i > 0 {
-			row.Cells = append([]sheet.Cell(nil), cells...)
-		}
+		row.Cells = slices.Clone(cells)
 		ts.sh.Rows = append(ts.sh.Rows, row)
 		r.addMerges(ts, idx, merges)
 	}
@@ -1157,17 +1208,31 @@ func (r *reader) flushPending(ts *tableState, next int) {
 
 // inMatrix reports a cell inside the range of an array formula read.
 func (ts *tableState) inMatrix(r, c int) bool {
-	return c < len(ts.matrixEnd) && r < ts.matrixEnd[c]
+	for n := maxColumns + c; n > 0; n /= 2 {
+		if r < ts.matrixEnd[n] {
+			return true
+		}
+	}
+	return false
 }
 
 // addMatrix keeps the range of an array formula of the cell at column col of
 // the row being read, columns wide and rows high.
 func (ts *tableState) addMatrix(col, columns, rows int) {
-	if n := col + columns - len(ts.matrixEnd); n > 0 {
-		ts.matrixEnd = append(ts.matrixEnd, make([]int, n)...)
+	if ts.matrixEnd == nil {
+		ts.matrixEnd = map[int]int{}
 	}
-	for i := col; i < col+columns; i++ {
-		ts.matrixEnd[i] = max(ts.matrixEnd[i], ts.row+rows)
+	end := ts.row + rows
+	reach := func(n int) { ts.matrixEnd[n] = max(ts.matrixEnd[n], end) }
+	for lo, hi := maxColumns+col, maxColumns+col+columns; lo < hi; lo, hi = lo/2, hi/2 {
+		if lo%2 == 1 {
+			reach(lo)
+			lo++
+		}
+		if hi%2 == 1 {
+			hi--
+			reach(hi)
+		}
 	}
 }
 
@@ -1207,14 +1272,18 @@ type frameAt struct {
 // rowCells reads the cells of a row element (ODF 1.3, Part 3, 9.1.4 and
 // 9.1.5): those with a value, a visible style or a frame, the merges they
 // start (row offsets in LastRow, relative to the row), and the frames
-// anchored in them.
+// anchored in them. The cells are valid until the next call.
 func (r *reader) rowCells(ts *tableState, el *odf.Element) ([]sheet.Cell, []sheet.Range, []frameAt) {
-	var cells []sheet.Cell
+	cells := ts.cells[:0]
 	var merges []sheet.Range
 	var frames []frameAt
 	col := 0
-	for _, c := range el.Children {
-		if !r.tick() || col >= maxColumns {
+	for i, c := range el.Children {
+		if !r.tick() {
+			break
+		}
+		if col >= maxColumns {
+			r.pastSheet(ts, el.Children[i:])
 			break
 		}
 		covered := c.Is(odf.NSTable, "covered-table-cell")
@@ -1275,5 +1344,6 @@ func (r *reader) rowCells(ts *tableState, el *odf.Element) ([]sheet.Cell, []shee
 		}
 		col += n
 	}
+	ts.cells = cells
 	return cells, merges, frames
 }

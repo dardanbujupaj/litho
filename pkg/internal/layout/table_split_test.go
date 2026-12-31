@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
 // The tests of this file cover rows split across pages (CSS Fragmentation
@@ -264,7 +265,7 @@ func TestTableSplit_DeepTablesReadOnce(t *testing.T) {
 		c.Children = append([]*Node{n}, c.Children...)
 		n = table(nil, tr(nil, c))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testlimit.Duration(20*time.Second))
 	defer cancel()
 	res, err := Layout(ctx, doc(deep(n, font(2))), ahem(t), Options{Page: page(4, 40)})
 	if err != nil {

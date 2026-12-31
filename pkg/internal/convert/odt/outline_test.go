@@ -49,3 +49,13 @@ func TestConvert_HeadingTitleLeavesOutNoteCitations(t *testing.T) {
 		t.Errorf("table = %q, want %q", got, "Contents|Title.1")
 	}
 }
+
+// A heading's drop cap floats and is its first letters: the outline keeps
+// them.
+func TestConvert_HeadingTitleKeepsItsDropCap(t *testing.T) {
+	auto := `<style:style style:name="D" style:family="paragraph"><style:paragraph-properties><style:drop-cap style:lines="3"/></style:paragraph-properties></style:style>`
+	res := convertDoc(t, doc{contentAuto: auto, body: `<text:h text:outline-level="1" text:style-name="D">Chapter one</text:h>`}.pack(t), office.Options{})
+	if len(res.Outline) != 1 || res.Outline[0].Title != "Chapter one" {
+		t.Errorf("outline = %+v, want the title %q", res.Outline, "Chapter one")
+	}
+}

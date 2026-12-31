@@ -80,7 +80,7 @@ func stagedResources(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 			return d
 		}
 	}
-	return page.Resources
+	return page.MergedResources(ctx, doc)
 }
 
 // stagedValue returns the object alloc has queued at the number obj refers

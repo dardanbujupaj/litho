@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/net/html"
+
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -40,9 +42,27 @@ const (
 	anchorEnd
 )
 
-// style is the computed style of an element: the properties of SVG 1.1,
-// Appendix N the renderer draws with.
+// style is the computed style of an element.
 type style struct {
+	// values are immutable once the style is computed: elements share them
+	// ([Page.shared]).
+	*values
+	// transforms are the transform properties, nil for none, not
+	// inherited.
+	transforms *transforms
+	// node is the element styled, geometry its declarations where they and
+	// not its attributes give its geometry properties, and vars its custom
+	// properties where they are not those it takes in the document: under a
+	// use element.
+	node     *html.Node
+	geometry []css.SVGDeclaration
+	vars     *css.SVGVars
+}
+
+// values are the computed values of an element: the properties of SVG 1.1,
+// Appendix N the renderer draws with, but for those few elements have in
+// common, their transforms and their geometry.
+type values struct {
 	fill          paint
 	fillOpacity   float64
 	fillRule      typeset.FillRule
@@ -119,12 +139,16 @@ type style struct {
 	// nonScalingStroke records vector-effect: non-scaling-stroke (SVG 2,
 	// 13.6), not inherited.
 	nonScalingStroke bool
+
+	// units is what the units of CSS resolve against in the document, nil
+	// for the defaults.
+	units *css.Units
 }
 
 // initialStyle returns the initial values (SVG 1.1, Appendix N), with
 // color and the font properties from the embedding context.
 func initialStyle(ctx Context) *style {
-	st := &style{
+	st := &style{values: &values{
 		fill:          paint{kind: paintColor, color: typeset.Black},
 		fillOpacity:   1,
 		stroke:        paint{kind: paintNone},
@@ -144,7 +168,7 @@ func initialStyle(ctx Context) *style {
 		lang:          ctx.Lang,
 		fontSize:      16,
 		weight:        400,
-	}
+	}}
 	if ctx.Color != (typeset.Color{}) {
 		st.color = ctx.Color
 	}
@@ -154,14 +178,51 @@ func initialStyle(ctx Context) *style {
 	if ctx.Weight > 0 {
 		st.weight = ctx.Weight
 	}
-	st.italic = ctx.Italic
+	st.italic, st.visible = ctx.Italic, !ctx.Hidden
 	return st
+}
+
+// embed gives st, the style of an element around an svg element of an HTML
+// document, what the svg element inherits from its own style.
+func (st *values) embed(ctx Context) {
+	c := initialStyle(ctx)
+	st.color, st.families, st.fontSize, st.weight = c.color, c.families, c.fontSize, c.weight
+	st.italic, st.visible, st.lang = c.italic, c.visible, c.lang
+}
+
+// lc returns the length context of an element styled st in a viewport of vw
+// by vh user units.
+func (st *style) lc(vw, vh float64) lengthCtx {
+	return lengthCtx{fontSize: st.fontSize, vw: vw, vh: vh, units: st.units}
+}
+
+// settle computes the lengths st inherits by, but for their percentages: they
+// are absolute, of the font size of the element that declares them (CSS
+// Values 4, 6.1.1).
+func (st *style) settle() {
+	lc := st.lc(0, 0)
+	relative := func(l length) bool {
+		return l.u == unitEm || l.u == unitEx || l.u == unitRem || l.u == unitCSS && !l.percent()
+	}
+	settled := func(l length) length {
+		if relative(l) {
+			return length{v: l.resolve(lc, axisX), u: unitPx}
+		}
+		return l
+	}
+	st.strokeWidth, st.dashOffset = settled(st.strokeWidth), settled(st.dashOffset)
+	if slices.ContainsFunc(st.dashArray, relative) {
+		st.dashArray = slices.Clone(st.dashArray)
+		for i, l := range st.dashArray {
+			st.dashArray[i] = settled(l)
+		}
+	}
 }
 
 // inherit returns the style an element starts from: its parent's
 // inherited properties, the initial values of the others (SVG 1.1,
 // Appendix N lists which inherit).
-func (p *style) inherit() *style {
+func (p *values) inherit() *values {
 	st := *p
 	st.opacity = 1
 	st.displayed = true
@@ -178,16 +239,26 @@ func (p *style) inherit() *style {
 }
 
 // apply sets the property of d on st, parent being the parent's computed
-// style for inherit. An invalid value leaves st as it was (CSS Syntax 3,
-// 9), and a property the renderer does not know is ignored. It reports
-// whether the property was known and valid.
-func (st *style) apply(d declaration, parent *style) bool {
-	v := d.value
-	if strings.EqualFold(v, "inherit") {
-		st.copyFrom(d.prop, parent)
+// style, nil for none. An invalid value leaves st as it was (CSS Syntax 3,
+// 9), which it reports, and a property the renderer does not know is
+// ignored.
+func (st *style) apply(d css.SVGDeclaration, parent *style) bool {
+	v := d.Value
+	if css.WideKeyword(v) {
+		if parent == nil {
+			parent = initialStyle(Context{})
+		}
+		switch {
+		case strings.EqualFold(v, "inherit"):
+		case strings.EqualFold(v, "initial"):
+			parent = initialStyle(Context{})
+		default:
+			parent = &style{values: parent.inherit()}
+		}
+		st.copyFrom(d.Property, parent)
 		return true
 	}
-	switch d.prop {
+	switch d.Property {
 	case "fill":
 		p, ok := parsePaint(v)
 		if ok {
@@ -205,7 +276,7 @@ func (st *style) apply(d declaration, parent *style) bool {
 		if !ok {
 			return false
 		}
-		switch d.prop {
+		switch d.Property {
 		case "fill-opacity":
 			st.fillOpacity = a
 		case "stroke-opacity":
@@ -226,14 +297,14 @@ func (st *style) apply(d declaration, parent *style) bool {
 		default:
 			return false
 		}
-		if d.prop == "fill-rule" {
+		if d.Property == "fill-rule" {
 			st.fillRule = r
 		} else {
 			st.clipRule = r
 		}
 		return true
 	case "stroke-width":
-		l, ok := parseLength(v)
+		l, ok := parseStrokeLength(v)
 		if !ok || l.v < 0 {
 			return false
 		}
@@ -253,7 +324,7 @@ func (st *style) apply(d declaration, parent *style) bool {
 		}
 		return ok
 	case "stroke-miterlimit":
-		m, ok := parseNumber(v)
+		m, ok := parseCSSNumber(v)
 		if !ok || m < 1 {
 			return false
 		}
@@ -264,8 +335,8 @@ func (st *style) apply(d declaration, parent *style) bool {
 			st.dashArray = nil
 			return true
 		}
-		l, ok := parseLengthList(v)
-		if !ok || len(l) == 0 {
+		l, ok := parseDashes(v)
+		if !ok {
 			return false
 		}
 		for _, x := range l {
@@ -276,7 +347,7 @@ func (st *style) apply(d declaration, parent *style) bool {
 		st.dashArray = l
 		return true
 	case "stroke-dashoffset":
-		l, ok := parseLength(v)
+		l, ok := parseStrokeLength(v)
 		if ok {
 			st.dashOffset = l
 		}
@@ -300,7 +371,7 @@ func (st *style) apply(d declaration, parent *style) bool {
 			return false
 		}
 		if !current {
-			st.color = typesetColor(c)
+			st.color = typeset.Color(c)
 		} else if parent != nil {
 			st.color = parent.color
 		}
@@ -310,7 +381,7 @@ func (st *style) apply(d declaration, parent *style) bool {
 		if !ok {
 			return false
 		}
-		st.background = typesetColor(c)
+		st.background = typeset.Color(c)
 		if current {
 			st.background = st.color
 		}
@@ -451,7 +522,7 @@ func (st *style) apply(d declaration, parent *style) bool {
 			id, _ = parseURLRef(t)
 			bad = namesOutside(urlTarget(t))
 		}
-		switch d.prop {
+		switch d.Property {
 		case "marker-start":
 			st.markerStart, st.markerBad[0] = id, bad
 		case "marker-mid":
@@ -481,7 +552,7 @@ func (st *style) apply(d declaration, parent *style) bool {
 		st.families = f
 		return true
 	case "font-size":
-		sz, ok := parseFontSize(v, parent)
+		sz, ok := parseFontSize(v, parent, st.units)
 		if ok {
 			st.fontSize = sz
 		}
@@ -508,16 +579,41 @@ func (st *style) apply(d declaration, parent *style) bool {
 			st.anchor = a
 		}
 		return ok
+	case "transform", "transform-origin", "transform-box", "translate", "rotate", "scale":
+		return st.applyTransform(d)
 	}
-	return false
+	if d.Geometry {
+		_, ok := geometryValue(d)
+		return ok
+	}
+	return true
 }
 
-// copyFrom sets the property prop of st to parent's value, for inherit.
-func (st *style) copyFrom(prop string, parent *style) {
-	if parent == nil {
-		return
+// parseStrokeLength parses a length of a stroke property, which takes a
+// number of user units too, a math function included.
+func parseStrokeLength(v string) (length, bool) {
+	if l, ok := parseCSSLength(v); ok {
+		return l, true
 	}
+	n, ok := parseCSSNumber(v)
+	return length{v: n}, ok
+}
+
+// copyFrom sets the property prop of st to the value parent has.
+func (st *style) copyFrom(prop string, parent *style) {
 	switch prop {
+	case "all":
+		c := *parent.values
+		c.lang, c.units = st.lang, st.units
+		*st.values, st.transforms = c, parent.transforms
+	case "display":
+		st.displayed = parent.displayed
+	case "background-color":
+		st.background = parent.background
+	case "filter":
+		st.filter, st.filterBad = parent.filter, parent.filterBad
+	case "transform", "transform-origin", "transform-box", "translate", "rotate", "scale":
+		st.transforms = st.transforms.with(prop, parent.transforms)
 	case "fill":
 		st.fill = parent.fill
 	case "stroke":
@@ -596,22 +692,6 @@ func (st *style) copyFrom(prop string, parent *style) {
 	}
 }
 
-// presentationAttrs are the presentation attributes (SVG 1.1, 6.4) the
-// renderer reads, which map to the property of the same name. mask-type is
-// one (CSS Masking 1, 7.1); mix-blend-mode and isolation are not (CSS
-// Compositing 1, 3.2 and 3.3): they apply from a style alone.
-var presentationAttrs = map[string]bool{
-	"fill": true, "fill-opacity": true, "fill-rule": true, "stroke": true, "stroke-width": true,
-	"stroke-opacity": true, "stroke-linecap": true, "stroke-linejoin": true, "stroke-miterlimit": true,
-	"stroke-dasharray": true, "stroke-dashoffset": true, "opacity": true, "visibility": true,
-	"display": true, "color": true, "clip-path": true, "clip-rule": true, "stop-color": true,
-	"stop-opacity": true, "mask": true, "filter": true, "marker-start": true, "marker-mid": true,
-	"marker-end": true, "overflow": true, "font-family": true, "font-size": true,
-	"font-weight": true, "font-style": true, "text-anchor": true, "mask-type": true,
-	"flood-color": true, "flood-opacity": true, "color-interpolation-filters": true,
-	"paint-order": true, "vector-effect": true, "shape-rendering": true,
-}
-
 // blendModes are the <blend-mode> keywords (CSS Compositing 1, 5.3), in
 // the blend modes of ISO 32000-1, 11.3.5 that bear their names.
 var blendModes = map[string]typeset.BlendMode{
@@ -660,11 +740,6 @@ func parsePaintOrder(v string) (strokeFirst bool, markersAt int8, ok bool) {
 	return stroke < fill, int8(slices.Index(f, "markers")), true //nolint:gosec // an index of a list of three
 }
 
-// typesetColor converts a CSS colour.
-func typesetColor(c css.Color) typeset.Color {
-	return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
-}
-
 // parsePaint parses a <paint> (SVG 2, 13.2): none, currentColor, a
 // colour, or a url() reference with an optional fallback. SVG 1.1's ICC
 // colour makes the value invalid, as SVG 2 and browsers have it.
@@ -702,7 +777,7 @@ func parsePaint(v string) (paint, bool) {
 	if current {
 		return paint{kind: paintCurrent}, true
 	}
-	return paint{kind: paintColor, color: typesetColor(c)}, true
+	return paint{kind: paintColor, color: typeset.Color(c)}, true
 }
 
 // parseURLRef parses url(#id), quoted or not, into the id. Only a
@@ -742,7 +817,8 @@ func parseAlpha(v string) (float64, bool) {
 	pct := strings.HasSuffix(v, "%")
 	n, ok := parseNumber(strings.TrimSuffix(v, "%"))
 	if !ok {
-		return 0, false
+		n, ok = parseCSSNumber(v)
+		return min(max(n, 0), 1), ok
 	}
 	if pct {
 		n /= 100
@@ -777,7 +853,7 @@ var absoluteSizes = map[string]float64{
 // parseFontSize parses a font-size (CSS Fonts 4, 2.5): an absolute or
 // relative keyword, a length, or a percentage of the parent's size, in
 // user units.
-func parseFontSize(v string, parent *style) (float64, bool) {
+func parseFontSize(v string, parent *style, units *css.Units) (float64, bool) {
 	ref := 16.0
 	if parent != nil {
 		ref = parent.fontSize
@@ -792,14 +868,12 @@ func parseFontSize(v string, parent *style) (float64, bool) {
 	case "smaller":
 		return ref / 1.2, true
 	}
-	l, ok := parseLength(lv)
+	l, ok := parseCSSLength(lv)
 	if !ok || l.v < 0 {
 		return 0, false
 	}
-	if l.u == unitPercent {
-		return clampCoord(l.v / 100 * ref), true
-	}
-	return l.resolve(lengthCtx{fontSize: ref}, axisX), true
+	// A percentage is of the parent's size.
+	return max(l.resolve(lengthCtx{fontSize: ref, vw: ref, units: units}, axisX), 0), true
 }
 
 // parseWeight parses a font-weight (CSS Fonts 4, 2.2).

@@ -19,12 +19,6 @@ const wordScaleSize = 72
 // a run of text by: see [wordScale].
 const wordScalePower = 0.69
 
-// maxFontSize caps the font size the effects of a run of Word's text are
-// scaled by, in points. Anti-DoS guard, not spec-mandated: Word sets no
-// font size past 1638 points, and a larger value scales the effects past
-// [MaxRadius] anyway.
-const maxFontSize = 1638
-
 // wordScale returns the factor Word scales the lengths of a run's w14
 // glow and outer shadow by (MS-DOCX 2.6.1.4, 2.6.1.27) at font size size,
 // (size/72)^0.69: the glow's radius, the shadow's distance and its blur
@@ -78,7 +72,7 @@ func wordScale(size float64) float64 {
 	if !numeric.PositiveFinite(size) {
 		return 1
 	}
-	return detmath.Pow(min(size, maxFontSize)/wordScaleSize, wordScalePower)
+	return detmath.Pow(size/wordScaleSize, wordScalePower)
 }
 
 // wordReflectionDist is what a w14 reflection's distance times the font
@@ -185,7 +179,7 @@ func WordRunReach(fx *css.OfficeEffects, size, descent float64) (above, below fl
 		below = max(below, glow+b+dy)
 	}
 	if rf := fx.Reflection; rf != nil && (rf.StartAlpha > 0 || rf.EndAlpha > 0) {
-		end := wordReflectionShift(rf, size) + float64(unit(rf.EndPos)*float64(wordRunBox*size)) + float64(k*radius(rf.Blur))
+		end := wordReflectionShift(rf, size) + float64(numeric.Unit(rf.EndPos)*float64(wordRunBox*size)) + float64(k*radius(rf.Blur))
 		below = max(below, end-max(descent, 0))
 	}
 	return max(above, 0), max(below, 0)
@@ -204,11 +198,13 @@ func wordReflectionShift(rf *css.OfficeReflection, size float64) float64 {
 // per, the part of it along rf's direction that points down.
 func reflectionShift(rf *css.OfficeReflection, size, per float64) float64 {
 	s, _ := sincosDeg(rf.Dir)
-	return max(float64(s*float64(radius(rf.Dist)*min(size, maxFontSize)))/per, 0)
+	return max(float64(s*float64(radius(rf.Dist)*size))/per, 0)
 }
 
-// wordEffects returns the effects of a run of Word's text of the given
-// font size, their lengths scaled as Word draws them ([wordScale]).
+// wordEffects returns the glow, outer shadow and reflection of a run of
+// Word's text of the given font size, the glow's radius, the shadow's
+// distance and blur and the reflection's blur scaled as Word draws them
+// ([wordScale]).
 func wordEffects(fx *css.OfficeEffects, size float64) (glow *css.OfficeGlow, shadow *css.OfficeShadow, refl *css.OfficeReflection) {
 	k := wordScale(size)
 	if g := fx.Glow; g != nil {
@@ -337,10 +333,10 @@ func wordReflection(ctx context.Context, src *Source, rf *css.OfficeReflection, 
 	// down; the rest of the distance along the direction moves it as it
 	// moves a shape's.
 	sin, cos := sincosDeg(rf.Dir)
-	dist := float64(radius(rf.Dist)*min(src.Size, maxFontSize)) / wordReflectionDist
+	dist := float64(radius(rf.Dist)*src.Size) / wordReflectionDist
 	dx, dy := float64(dist*cos), float64(dist*sin)-shift
-	m := mul(translate(dx, dy), skewScale(b, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY))
-	fade := mapRect(b, m)
+	m := skewScale(b, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY).Then(typeset.Translate(dx, dy))
+	fade := m.Bounds(b)
 	area := fade
 	if src.Content != nil {
 		// The glow and the shadow reach past the glyphs: the copy shows
@@ -348,10 +344,10 @@ func wordReflection(ctx context.Context, src *Source, rf *css.OfficeReflection, 
 		whole := b
 		for _, f := range src.Content {
 			if img, ok := f.(*typeset.Image); ok {
-				whole = union(whole, img.Rect)
+				whole = whole.Union(img.Rect)
 			}
 		}
-		area = mapRect(whole, m)
+		area = m.Bounds(whole)
 		if top := fade.Y; area.Y < top {
 			area.Height -= top - area.Y
 			area.Y = top
@@ -359,7 +355,7 @@ func wordReflection(ctx context.Context, src *Source, rf *css.OfficeReflection, 
 	}
 	if rf.FadeDir == 90 {
 		// Word draws nothing past the end of a downward fade.
-		if end := fade.Y + float64(unit(rf.EndPos)*fade.Height); area.Y+area.Height > end {
+		if end := fade.Y + float64(numeric.Unit(rf.EndPos)*fade.Height); area.Y+area.Height > end {
 			area.Height = max(end-area.Y, 0)
 		}
 	}
@@ -380,10 +376,10 @@ func contentShadow(ctx context.Context, content []typeset.Fragment, bounds types
 	area := bounds
 	for _, f := range content {
 		if img, ok := f.(*typeset.Image); ok {
-			area = union(area, img.Rect)
+			area = area.Union(img.Rect)
 		}
 	}
-	res, grid, notes := planArea(mapRect(area, m), sigma, 3*sigma, pixels)
+	res, grid, notes := planArea(m.Bounds(area), sigma, 3*sigma, pixels)
 	if res.W == 0 {
 		return nil, notes, nil
 	}
@@ -411,11 +407,4 @@ func pathOps(paths []effect.Path) []typeset.PathOp {
 		ops = append(ops, p.Ops...)
 	}
 	return ops
-}
-
-// union returns the smallest rectangle holding a and b.
-func union(a, b typeset.Rect) typeset.Rect {
-	x0, y0 := min(a.X, b.X), min(a.Y, b.Y)
-	x1, y1 := max(a.X+a.Width, b.X+b.Width), max(a.Y+a.Height, b.Y+b.Height)
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }

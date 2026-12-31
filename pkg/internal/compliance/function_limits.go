@@ -9,16 +9,8 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
-
-// maxFunctionNesting caps how deep [functionReach] follows the /Functions of
-// type 3 (stitching) functions. Anti-DoS guard, not spec-mandated: ISO
-// 32000-1, 7.10.4 lets a stitching function combine any functions, stitching
-// ones included, so a crafted file can nest them without end through direct
-// dictionaries, which carry no object number the visited set could stop. Real
-// producers stitch one level of type 2 functions; 16 levels leave a wide
-// margin.
-const maxFunctionNesting = 16
 
 // checkFunctionLimits judges the numbers of the PostScript calculator (type 4)
 // functions a document uses against the implementation limits: ISO 19005-1,
@@ -179,7 +171,7 @@ type functionReach struct {
 func (r *functionReach) walk(ctx context.Context, vctx *validationCtx) {
 	walkColorLinks(ctx, r.doc, vctx.pages, vctx.part, func(n colorNode) {
 		if (n.kind == "Separation" || n.kind == "DeviceN") && len(n.arr) >= 4 {
-			r.function(ctx, n.arr[3], 0)
+			r.function(ctx, n.arr[3])
 		}
 	})
 
@@ -219,7 +211,7 @@ func (r *functionReach) extGStates(ctx context.Context, resources ast.PdfDict, d
 		for _, key := range []ast.PdfName{"TR", "TR2"} {
 			r.transfer(ctx, gs[key])
 		}
-		r.halftone(ctx, gs["HT"], 0)
+		r.halftone(ctx, gs["HT"])
 	}
 }
 
@@ -233,10 +225,10 @@ func (r *functionReach) transfer(ctx context.Context, obj ast.PdfObject) {
 	}
 	switch v := resolved.(type) {
 	case ast.PdfStream:
-		r.function(ctx, obj, 0)
+		r.function(ctx, obj)
 	case ast.PdfArray:
 		for _, elem := range v {
-			r.function(ctx, elem, 0)
+			r.function(ctx, elem)
 		}
 	}
 }
@@ -245,81 +237,70 @@ func (r *functionReach) transfer(ctx context.Context, obj ast.PdfObject) {
 // every component of a type 5 halftone in turn: each entry whose value is a
 // dictionary or a stream (GFPDHalftone.getHalftones, veraPDF-validation 1.30;
 // see [halftoneJudge]).
-func (r *functionReach) halftone(ctx context.Context, obj ast.PdfObject, nesting int) {
-	if nesting > maxHalftoneNesting || ctx.Err() != nil || r.seen(obj) {
-		return
-	}
-	resolved, err := document.ResolveObject(ctx, r.doc, obj)
-	if err != nil {
-		return
-	}
-	var dict ast.PdfDict
-	switch v := resolved.(type) {
-	case ast.PdfDict:
-		dict = v
-	case ast.PdfStream:
-		dict = v.Dict
-	default:
-		return
-	}
-	r.function(ctx, dict["TransferFunction"], 0)
-	if htType, err := document.ResolveInt(ctx, r.doc, dict["HalftoneType"]); err != nil || htType != 5 {
-		return
-	}
-	for _, key := range sortedNames(dict) {
-		switch sub, _ := document.ResolveObject(ctx, r.doc, dict[key]); sub.(type) { // Best-effort: an unreadable entry is no component.
-		case ast.PdfDict, ast.PdfStream:
-			r.halftone(ctx, dict[key], nesting+1)
+func (r *functionReach) halftone(ctx context.Context, obj ast.PdfObject) {
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		if document.VisitedBefore(obj, r.visited) {
+			return true
 		}
-	}
+		resolved, err := document.ResolveObject(ctx, r.doc, obj)
+		if err != nil {
+			return true
+		}
+		var dict ast.PdfDict
+		switch v := resolved.(type) {
+		case ast.PdfDict:
+			dict = v
+		case ast.PdfStream:
+			dict = v.Dict
+		default:
+			return true
+		}
+		r.function(ctx, dict["TransferFunction"])
+		if htType, err := document.ResolveInt(ctx, r.doc, dict["HalftoneType"]); err != nil || htType != 5 {
+			return true
+		}
+		for _, key := range sortedNames(dict) {
+			switch sub, _ := document.ResolveObject(ctx, r.doc, dict[key]); sub.(type) { // Best-effort: an unreadable entry is no component.
+			case ast.PdfDict, ast.PdfStream:
+				s.Push(dict[key])
+			}
+		}
+		return true
+	}, obj)
 }
 
 // function follows the function obj holds: a type 4 function is reached, and
 // a type 3 one leads to each of its /Functions (PDType3Function.getFunctions).
-func (r *functionReach) function(ctx context.Context, obj ast.PdfObject, nesting int) {
-	if obj == nil || nesting > maxFunctionNesting || ctx.Err() != nil || r.seen(obj) {
-		return
-	}
-	resolved, err := document.ResolveObject(ctx, r.doc, obj)
-	if err != nil {
-		return
-	}
-	var dict ast.PdfDict
-	switch v := resolved.(type) {
-	case ast.PdfStream:
-		dict = v.Dict
-		if ref, ok := obj.(ast.PdfIndirectRef); ok && isType4Function(ctx, r.doc, dict) {
-			r.reached[ref.ObjectNum] = true
-			return
+func (r *functionReach) function(ctx context.Context, obj ast.PdfObject) {
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		if obj == nil || document.VisitedBefore(obj, r.visited) {
+			return true
 		}
-	case ast.PdfDict:
-		dict = v
-	default:
-		return
-	}
-	if functionType, err := document.ResolveInt(ctx, r.doc, dict["FunctionType"]); err != nil || functionType != 3 {
-		return
-	}
-	functions, err := document.ResolveArray(ctx, r.doc, dict["Functions"])
-	if err != nil {
-		return
-	}
-	for _, sub := range functions {
-		r.function(ctx, sub, nesting+1)
-	}
-}
-
-// seen reports whether obj is an indirect object already followed, and marks
-// it followed otherwise. A direct object carries no identity and is followed
-// wherever it is reached.
-func (r *functionReach) seen(obj ast.PdfObject) bool {
-	ref, ok := obj.(ast.PdfIndirectRef)
-	if !ok {
-		return false
-	}
-	if r.visited[ref.ObjectNum] {
+		resolved, err := document.ResolveObject(ctx, r.doc, obj)
+		if err != nil {
+			return true
+		}
+		var dict ast.PdfDict
+		switch v := resolved.(type) {
+		case ast.PdfStream:
+			dict = v.Dict
+			if ref, ok := obj.(ast.PdfIndirectRef); ok && isType4Function(ctx, r.doc, dict) {
+				r.reached[ref.ObjectNum] = true
+				return true
+			}
+		case ast.PdfDict:
+			dict = v
+		default:
+			return true
+		}
+		if functionType, err := document.ResolveInt(ctx, r.doc, dict["FunctionType"]); err != nil || functionType != 3 {
+			return true
+		}
+		// A /Functions array written as an object of its own is read once: its
+		// direct functions can each name it again.
+		if functions, err := document.ResolveArray(ctx, r.doc, dict["Functions"]); err == nil && !document.VisitedBefore(dict["Functions"], r.visited) {
+			s.Push(functions...)
+		}
 		return true
-	}
-	r.visited[ref.ObjectNum] = true
-	return false
+	}, obj)
 }

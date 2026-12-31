@@ -115,10 +115,9 @@ func (p *painter) outerShadow(b *box, r typeset.Rect, radii [4][2]float64, x, y,
 		}
 	}
 	reach := float64(1.5 * blur)
-	bounds := union(r, typeset.Rect{X: shape.X - reach, Y: shape.Y - reach, Width: shape.Width + 2*reach, Height: shape.Height + 2*reach})
-	bounds = typeset.Rect{X: bounds.X - 1, Y: bounds.Y - 1, Width: bounds.Width + 2, Height: bounds.Height + 2}
+	bounds := r.Union(shape.Grow(reach)).Grow(1)
 	// The shadow never shows under the box (CSS Backgrounds 3, 7.1).
-	clip := &typeset.Path{Ops: append(rectOps(bounds), roundedRect(r, radii)...), Fill: &typeset.Fill{Rule: typeset.EvenOdd}}
+	clip := &typeset.Path{Ops: append(typeset.RectOps(bounds), roundedRect(r, radii)...), Fill: &typeset.Fill{Rule: typeset.EvenOdd}}
 	if frag == nil && sharp {
 		if clip.Ops = besideHole(bounds, r, shape); clip.Ops == nil {
 			return
@@ -197,7 +196,7 @@ func besideHole(bounds, hole, shape typeset.Rect) []typeset.PathOp {
 // as it is; another is right only under a clip to r: where the corners of
 // the two may cross, or hole reaches past r beside a side that shows.
 func lessHole(r typeset.Rect, radii [4][2]float64, hole typeset.Rect, hradii [4][2]float64) (ops []typeset.PathOp, whole bool) {
-	in, ok := intersect(r, hole)
+	in, ok := r.Intersect(hole)
 	if !ok {
 		return roundedRect(r, radii), true
 	}
@@ -339,7 +338,7 @@ func (p *painter) blurred(paths, cut []effect.Path, area typeset.Rect, blur floa
 	// Three deviations reach past the boxes' half width; a point more
 	// keeps the image's edge clear of the falloff.
 	reach := float64(3*sigma) + 1
-	bounds := typeset.Rect{X: area.X - reach, Y: area.Y - reach, Width: area.Width + 2*reach, Height: area.Height + 2*reach}
+	bounds := area.Grow(reach)
 	res, ok := effect.Plan(sigma, bounds.Width, bounds.Height)
 	if !ok {
 		return nil

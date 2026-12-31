@@ -153,32 +153,13 @@ func offsetOps(m *css.MotionPath, r, f typeset.Rect, radii [4][2]float64) ([]typ
 			return []typeset.PathOp{{Kind: typeset.MoveTo, P: [3]typeset.Point{c}}}, true
 		}
 		x0, y0, x1, y1 := opsBounds(p.Ops)
-		return ellipseOps((x0+x1)/2, (y0+y1)/2, (x1-x0)/2, (y1-y0)/2), true
+		return typeset.EllipseOps((x0+x1)/2, (y0+y1)/2, (x1-x0)/2, (y1-y0)/2), true
 	}
 	p, ok := shapePath(s, f)
 	if !ok {
 		return nil, true
 	}
 	return p.Ops, true
-}
-
-// ellipseOps returns the ellipse of centre (cx, cy) and radii rx and ry
-// from its rightmost point, through its bottom, as SVG 2, 10.5 lays out
-// an ellipse's path, in four cubic curves.
-func ellipseOps(cx, cy, rx, ry float64) []typeset.PathOp {
-	kx, ky := float64(kappa*rx), float64(kappa*ry)
-	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
-	curve := func(c1, c2, to typeset.Point) typeset.PathOp {
-		return typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{c1, c2, to}}
-	}
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{pt(cx+rx, cy)}},
-		curve(pt(cx+rx, cy+ky), pt(cx+kx, cy+ry), pt(cx, cy+ry)),
-		curve(pt(cx-kx, cy+ry), pt(cx-rx, cy+ky), pt(cx-rx, cy)),
-		curve(pt(cx-rx, cy-ky), pt(cx-kx, cy-ry), pt(cx, cy-ry)),
-		curve(pt(cx+kx, cy-ry), pt(cx+rx, cy-ky), pt(cx+rx, cy)),
-		{Kind: typeset.ClosePath},
-	}
 }
 
 // walkPath calls seg for each straight piece of ops in order, a cubic
@@ -203,7 +184,7 @@ func walkPath(ops []typeset.PathOp, seg func(a, b typeset.Point, tan func(f floa
 		case typeset.CurveTo:
 			prev := cur
 			for i := 1; i <= motionChords; i++ {
-				q := bezier(cur, op.P[0], op.P[1], op.P[2], float64(i)/motionChords)
+				q := typeset.CubicAt(cur, op.P[0], op.P[1], op.P[2], float64(i)/motionChords)
 				p0, i0, fallback := cur, float64(i-1), chord(prev, q)
 				tan := func(f float64) float64 {
 					t := (i0 + f) / motionChords
@@ -225,16 +206,6 @@ func walkPath(ops []typeset.PathOp, seg func(a, b typeset.Point, tan func(f floa
 			}
 			cur = start
 		}
-	}
-}
-
-// bezier returns the point at t of the cubic Bézier curve p0 to p3.
-func bezier(p0, p1, p2, p3 typeset.Point, t float64) typeset.Point {
-	u := 1 - t
-	a, b, c, d := float64(u*u)*u, float64(3*u*u)*t, float64(3*u*t)*t, float64(t*t)*t
-	return typeset.Point{
-		X: float64(a*p0.X) + float64(b*p1.X) + float64(c*p2.X) + float64(d*p3.X),
-		Y: float64(a*p0.Y) + float64(b*p1.Y) + float64(c*p2.Y) + float64(d*p3.Y),
 	}
 }
 

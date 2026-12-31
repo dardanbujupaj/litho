@@ -3,13 +3,14 @@ package pptx
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
-	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -34,19 +35,16 @@ func (r *reader) slide(n int, part string) (*slides.Slide, error) {
 		return nil, err
 	}
 	sl := newLayer(part, root, lay)
-	// A slide with masterClrMapping takes its layout's mapping, the
-	// layout's override when it has one, as Impress applies it.
-	sl.sc = scope{theme: lay.sc.theme, cmap: overrideColorMap(root, lay.sc.cmap)}
+	sl.inheritColors()
 	s := &slides.Slide{Hidden: !boolAttr(root, "show", true)}
 	s.Background = r.background(sl)
-	m := lay.masterOf()
 	if sl.showMasterSp {
 		if lay.showMasterSp {
-			if err := r.shapeList(&s.Shapes, &shapeCtx{layer: m, sc: sl.sc, ns: nsP, part: m.part, master: true, bg: &s.Background}, m.tree); err != nil {
+			if err := r.shapesUnder(s, sl, lay.masterOf()); err != nil {
 				return nil, err
 			}
 		}
-		if err := r.shapeList(&s.Shapes, &shapeCtx{layer: lay, sc: sl.sc, ns: nsP, part: lay.part, master: true, bg: &s.Background}, lay.tree); err != nil {
+		if err := r.shapesUnder(s, sl, lay); err != nil {
 			return nil, err
 		}
 	}
@@ -64,12 +62,42 @@ func (r *reader) slide(n int, part string) (*slides.Slide, error) {
 	if r.annotate {
 		s.Comments = r.slideComments(part, root)
 	}
-	notes, has, err := r.notes(part)
-	if err != nil {
+	if err := r.notes(s, part); err != nil {
 		return nil, err
 	}
-	s.Notes, s.HasNotes = notes, has
 	return s, nil
+}
+
+// underKey names the shapes of the master or layout sheet in the color
+// mapping of the layer colors.
+type underKey struct{ sheet, colors *layer }
+
+// shapesUnder adds to s the shapes of sheet, the master or the layout of the
+// slide sl, which print under its own. The slides that take them in the same
+// colors share them, read once, unless one of them takes something of the
+// slide itself: its background ([shapeCtx] bg) or its place in the show
+// ([reader.jump]). No reader writes to them afterwards. Each slide is charged
+// a reference to each, shared or not.
+func (r *reader) shapesUnder(s *slides.Slide, sl, sheet *layer) error {
+	key := underKey{sheet: sheet, colors: sl.colors}
+	shapes, ok := r.under[key]
+	if !ok {
+		r.ofSlide = false
+		c := &shapeCtx{layer: sheet, sc: sl.sc, ns: nsP, part: sheet.part, master: true, bg: &s.Background}
+		if err := r.shapeList(&shapes, c, sheet.tree); err != nil {
+			return err
+		}
+		if !r.ofSlide {
+			r.under[key] = shapes
+		}
+	}
+	// The references grow as the slides times the sheet's shapes, more than
+	// the source holds.
+	if !r.model.Take(len(shapes), int64(unsafe.Sizeof((*slides.Shape)(nil))), "shapes") {
+		return r.mem.Err()
+	}
+	s.Shapes = append(s.Shapes, shapes...)
+	return nil
 }
 
 // slideWarnings reports what the slide holds that a printout leaves out:
@@ -81,9 +109,7 @@ func (r *reader) slideWarnings(part string, root *ooxml.Element) {
 	if root.Child(nsP, "timing") != nil {
 		r.warn(warn.ContentUnsupported, warn.Approximated, "slide animations do not print: shapes show in their final place")
 	}
-	// A relationships part that does not parse relates nothing: the slide
-	// has no comments to warn of.
-	rels, _ := r.pkg.Relationships(r.ctx, part)
+	rels, _ := r.pkg.Relationships(r.ctx, part) // the package reports a part that does not parse
 	for _, rel := range rels {
 		if !r.annotate && (rel.Type == relComments || strings.HasSuffix(rel.Type, "/relationships/comments")) {
 			r.warn(warn.ContentUnsupported, warn.Omitted, "slide comments do not print")
@@ -108,13 +134,8 @@ func (r *reader) slideWindow(bg *layout.Picture, box typeset.Rect) *layout.Pictu
 	return &layout.Picture{Width: box.Width, Height: box.Height, NoRatio: true, Vector: func(ctx context.Context, area typeset.Rect) []typeset.Fragment {
 		sx, sy := area.Width/box.Width, area.Height/box.Height
 		full := typeset.Rect{X: area.X - float64(box.X*sx), Y: area.Y - float64(box.Y*sy), Width: w * sx, Height: h * sy}
-		var content []typeset.Fragment
-		if bg.Vector != nil {
-			content = bg.Vector(ctx, full)
-		} else {
-			content = []typeset.Fragment{&typeset.Image{Rect: full, Source: bg.Source}}
-		}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: shape.RectOps(area)}, Content: content}}
+		content := bg.Paint(ctx, full)
+		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(area)}, Content: content}}
 	}}
 }
 
@@ -155,31 +176,36 @@ func (r *reader) background(sl *layer) slides.Fill {
 	return slides.Fill{}
 }
 
-// notes reads the notes of the slide part: the text of its notes slide's
-// body placeholder (19.3.1.26 notes), nil for none, and whether the slide
-// has a notes slide at all, empty or not.
-func (r *reader) notes(slidePart string) ([]slides.Paragraph, bool, error) {
+// notes reads into s the notes of the slide part (19.3.1.26 notes): the text
+// of its notes slide's first body placeholder, whether the slide has a notes
+// slide at all, empty or not, and, when notes pages print, the notes slide's
+// other shapes but its date, footer, header and slide number placeholders,
+// which it reads apart, with the notes master's shapes, as the page's
+// furniture.
+func (r *reader) notes(s *slides.Slide, slidePart string) error {
 	part := r.related(slidePart, relNotesSlide)
 	if part == "" {
-		return nil, false, nil
+		return nil
 	}
 	root, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
 		if isMalformed(err) {
 			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the notes %s do not parse and are left out: %v", warn.Shown(part), err))
-			return nil, false, nil
+			return nil
 		}
-		return nil, false, err
+		return err
 	}
 	if !root.Is(nsP, "notes") {
-		return nil, false, nil
+		r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the notes %s are not a notes slide and are left out", warn.Shown(part)))
+		return nil
 	}
 	var nm *layer
 	if mpart := r.related(part, relNotesMaster); mpart != "" {
 		if nm, err = r.master(mpart); err != nil {
 			if !isMalformed(err) {
-				return nil, false, err
+				return err
 			}
+			r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("the notes master %s does not parse and is left out: %v", warn.Shown(mpart), err))
 			nm = nil
 		}
 	}
@@ -195,21 +221,34 @@ func (r *reader) notes(slidePart string) ([]slides.Paragraph, bool, error) {
 	if nm != nil && !r.notesRead {
 		r.notesRead = true
 		if err := r.notesLayout(nl, nm, part); err != nil {
-			return nil, true, err
+			return err
 		}
 	}
+	s.HasNotes = true
+	c := &shapeCtx{layer: nl, sc: sc, ns: nsP, part: part, slide: true}
+	var text *ooxml.Element
 	for _, k := range nl.phs {
-		if p, _ := phOf(k); p.typ != "body" {
-			continue
+		if p, _ := phOf(k); p.typ == "body" {
+			if body := r.textBody(c, inherited(nl, k), p0(k), nil); body != nil {
+				s.Notes = body.Paragraphs
+			}
+			text = k
+			break
 		}
-		c := &shapeCtx{layer: nl, sc: sc, ns: nsP, part: part}
-		body := r.textBody(c, inherited(nl, k), p0(k), nil)
-		if body == nil {
-			return nil, true, nil
-		}
-		return body.Paragraphs, true, nil
 	}
-	return nil, true, nil
+	if !r.notesPages {
+		return nil
+	}
+	if nm != nil {
+		s.NotesFurniture = append(slices.Clip(r.notesShapes[:r.notesDecorations]), r.notesFooters(nl, part)...)
+	}
+	var others ooxml.Element
+	for _, k := range nl.tree.Kids() {
+		if p, ok := phOf(k); k != text && (!ok || p.typ != "sldImg" && !footerKind(p)) {
+			others.Children = append(others.Children, k)
+		}
+	}
+	return r.shapeList(&s.NotesShapes, c, &others)
 }
 
 // notesLayout reads the notes page layout from the first notes slide nl
@@ -244,15 +283,24 @@ func (r *reader) notesLayout(nl, nm *layer, part string) error {
 	if err := r.shapeList(&r.notesShapes, &shapeCtx{layer: nm, sc: nl.sc, ns: nsP, part: nm.part}, nm.tree); err != nil {
 		return err
 	}
+	r.notesDecorations = len(r.notesShapes)
+	r.notesShapes = append(r.notesShapes, r.notesFooters(nl, part)...)
+	return nil
+}
+
+// notesFooters reads the date, footer, header and slide number placeholders of
+// the notes slide nl of part, which take the places of its notes master's.
+func (r *reader) notesFooters(nl *layer, part string) []*slides.Shape {
+	var out []*slides.Shape
 	c := &shapeCtx{layer: nl, sc: nl.sc, ns: nsP, part: part, slide: true}
 	for _, k := range nl.phs {
 		if p, _ := phOf(k); footerKind(p) {
 			if s := r.autoShape(c, k); s != nil {
-				r.notesShapes = append(r.notesShapes, s)
+				out = append(out, s)
 			}
 		}
 	}
-	return nil
+	return out
 }
 
 // p0 returns the placeholder of el, the zero placeholder for none.

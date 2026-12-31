@@ -3,6 +3,7 @@ package graphics
 import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -152,16 +153,17 @@ func ExtractFilledBoxes(ops []content.Operation) [][4]float64 {
 // ctmTracker follows the current transformation matrix through q, Q and cm
 // (ISO 32000-1, 8.4.4).
 type ctmTracker struct {
-	m     [6]float64
-	stack [][6]float64
+	m     geom.Matrix
+	stack []geom.Matrix
 }
 
 func newCTMTracker() *ctmTracker {
-	return &ctmTracker{m: [6]float64{1, 0, 0, 1, 0, 0}}
+	return &ctmTracker{m: geom.Identity}
 }
 
 func (t *ctmTracker) transform(x, y float64) (float64, float64) {
-	return float64(x*t.m[0]) + float64(y*t.m[2]) + t.m[4], float64(x*t.m[1]) + float64(y*t.m[3]) + t.m[5]
+	p := t.m.Apply(geom.Point{X: x, Y: y})
+	return p.X, p.Y
 }
 
 // apply updates the matrix for a q, Q or cm operator and ignores any other.
@@ -176,18 +178,7 @@ func (t *ctmTracker) apply(op content.Operation) {
 		}
 	case "cm":
 		if len(op.Operands) == 6 {
-			a, b := document.Float(op.Operands[0]), document.Float(op.Operands[1])
-			c, d := document.Float(op.Operands[2]), document.Float(op.Operands[3])
-			e, f := document.Float(op.Operands[4]), document.Float(op.Operands[5])
-			old := t.m
-			t.m = [6]float64{
-				float64(a*old[0]) + float64(b*old[2]),
-				float64(a*old[1]) + float64(b*old[3]),
-				float64(c*old[0]) + float64(d*old[2]),
-				float64(c*old[1]) + float64(d*old[3]),
-				float64(e*old[0]) + float64(f*old[2]) + old[4],
-				float64(e*old[1]) + float64(f*old[3]) + old[5],
-			}
+			t.m = matrixOf(op.Operands).Mul(t.m)
 		}
 	}
 }

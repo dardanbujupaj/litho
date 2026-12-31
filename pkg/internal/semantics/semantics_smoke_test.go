@@ -110,17 +110,3 @@ func TestExtractPronunciationLexicons_Empty(t *testing.T) {
 		t.Errorf("ExtractPronunciationLexicons: got %d, want 0", len(lex))
 	}
 }
-
-func TestThreads_Empty(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	doc := newSemanticsDoc(t, pdfWithInfo())
-
-	threads, err := ResolveThreads(ctx, doc)
-	if err != nil {
-		t.Errorf("ResolveThreads: %v", err)
-	}
-	if len(threads) != 0 {
-		t.Errorf("ResolveThreads: got %d, want 0", len(threads))
-	}
-}

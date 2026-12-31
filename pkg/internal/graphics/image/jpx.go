@@ -9,7 +9,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/filter"
 	"github.com/gotenberg/litho/pkg/internal/filter/jpx"
+	"github.com/gotenberg/litho/pkg/internal/graphics/cie"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -82,7 +84,7 @@ func jpxColorSpace(ctx context.Context, doc *document.Document, stream ast.PdfSt
 	}
 	img, err := jpx.Describe(data, limits.ScaleImageCap(doc.Limits(), jpx.DefaultMaxSamples))
 	if err != nil {
-		return jpxColour{}, fmt.Errorf("reading the header: %w", err)
+		return jpxColour{}, fmt.Errorf("reading the header: %w", filter.JPXError(err))
 	}
 	channels, err := img.Channels()
 	if err != nil {
@@ -105,7 +107,7 @@ func jpxColorSpace(ctx context.Context, doc *document.Document, stream ast.PdfSt
 	for _, c := range img.Colours {
 		switch {
 		case c.ICC != nil:
-			if t := embeddedTransform(doc, c.ICC, n, intent); t != nil {
+			if t := embeddedTransform(ctx, doc, c.ICC, n, intent); t != nil {
 				return jpxColour{space: space, transform: t}, nil
 			}
 		case c.Enumerated == jpx.ColourSRGB && n == 3,
@@ -207,11 +209,6 @@ func yccToRGB(data []byte, neutral [2]float64) {
 	}
 }
 
-// d50White is the XYZ of CIE illuminant D50, the white of ICC profile
-// connection space, of ROMM RGB (ISO 22028-2) and of the default CIELab
-// specification (ISO/IEC 15444-2, M.11.7.4.1).
-var d50White = [3]float64{0.9642, 1.0, 0.8249}
-
 // jpxCIELab returns the conversion of enumerated CIELab samples to sRGB, or
 // false when the specification cannot be read: an illuminant other than D50
 // or D65, a signed channel, or a depth the arithmetic cannot hold.
@@ -231,9 +228,9 @@ func jpxCIELab(img *jpx.Image, colour []jpx.Channel, params jpx.LabParams) (func
 	var white [3]float64
 	switch params.Illuminant {
 	case jpx.IlluminantD50:
-		white = d50White
+		white = cie.D50
 	case jpx.IlluminantD65:
-		white = d65White
+		white = cie.D65
 	default:
 		return nil, false
 	}
@@ -254,20 +251,12 @@ func jpxCIELab(img *jpx.Image, colour []jpx.Channel, params jpx.LabParams) (func
 			lut[c][b] = params.Range[c] * (float64(b)/255 - params.Offset[c]/top)
 		}
 	}
-	m := mul3(xyzToLinearS, adaptToD65(white))
-	f := func(t float64) float64 {
-		if t > 6.0/29.0 {
-			return t * t * t
-		}
-		return 3 * (6.0 / 29.0) * (6.0 / 29.0) * (t - 4.0/29.0)
-	}
+	m := cie.Mul(xyzToLinearS, adaptToD65(white))
 	return func(data []byte) {
 		for i := 0; i+2 < len(data); i += 3 {
 			l, a, b := lut[0][data[i]], lut[1][data[i+1]], lut[2][data[i+2]]
-			fy := (l + 16) / 116
-			xyz := [3]float64{white[0] * f(fy+a/500), white[1] * f(fy), white[2] * f(fy-b/200)}
-			rgb := apply3(m, xyz)
-			data[i], data[i+1], data[i+2] = encodeSRGB(rgb[0]), encodeSRGB(rgb[1]), encodeSRGB(rgb[2])
+			rgb := cie.Apply(m, cie.LabToXYZ(l, a, b, white))
+			data[i], data[i+1], data[i+2] = cie.EncodeSRGB(rgb[0]), cie.EncodeSRGB(rgb[1]), cie.EncodeSRGB(rgb[2])
 		}
 	}, true
 }
@@ -296,11 +285,11 @@ func jpxROMM() func([]byte) {
 			lin[b] = detmath.Pow(e, 1.8)
 		}
 	}
-	m := mul3(xyzToLinearS, mul3(adaptToD65(d50White), rommToXYZ))
+	m := cie.Mul(xyzToLinearS, cie.Mul(adaptToD65(cie.D50), rommToXYZ))
 	return func(data []byte) {
 		for i := 0; i+2 < len(data); i += 3 {
-			rgb := apply3(m, [3]float64{lin[data[i]], lin[data[i+1]], lin[data[i+2]]})
-			data[i], data[i+1], data[i+2] = encodeSRGB(rgb[0]), encodeSRGB(rgb[1]), encodeSRGB(rgb[2])
+			rgb := cie.Apply(m, [3]float64{lin[data[i]], lin[data[i+1]], lin[data[i+2]]})
+			data[i], data[i+1], data[i+2] = cie.EncodeSRGB(rgb[0]), cie.EncodeSRGB(rgb[1]), cie.EncodeSRGB(rgb[2])
 		}
 	}
 }

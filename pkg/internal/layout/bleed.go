@@ -26,7 +26,7 @@ func trim(pg *typeset.Page, pb PageBox, from int) {
 	}
 	if from < len(pg.Content) {
 		inner := append([]typeset.Fragment(nil), pg.Content[from:]...)
-		pg.Content = append(pg.Content[:from], &typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, E: b, F: b}, Opacity: 1, Content: inner})
+		pg.Content = append(pg.Content[:from], &typeset.Group{Transform: typeset.Translate(b, b), Opacity: 1, Content: inner})
 	}
 	pg.TrimBox = &typeset.Rect{X: b, Y: b, Width: pb.Width, Height: pb.Height}
 	pg.BleedBox = &typeset.Rect{Width: pg.Width, Height: pg.Height}
@@ -95,7 +95,7 @@ func (e *engine) paintMarks(pg *typeset.Page, pb PageBox) {
 		}
 	}
 	for _, r := range rects {
-		pg.Content = append(pg.Content, &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: typeset.Black}})
+		pg.Content = append(pg.Content, &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: typeset.Black}})
 	}
 	pg.Content = append(pg.Content, circles...)
 }
@@ -113,7 +113,7 @@ func snapOut(r typeset.Rect) typeset.Rect {
 // circleOps returns the path of the circle of radius r centred on (cx,
 // cy), four cubic Béziers.
 func circleOps(cx, cy, r float64) []typeset.PathOp {
-	k := float64(kappa * r)
+	k := float64(typeset.Kappa * r)
 	pt := func(x, y float64) typeset.Point { return typeset.Point{X: cx + x, Y: cy + y} }
 	curve := func(a, b, c typeset.Point) typeset.PathOp {
 		return typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{a, b, c}}

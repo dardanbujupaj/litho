@@ -154,10 +154,11 @@ func sectionWritingMode(v string) css.WritingMode {
 
 // sectionModes gives the sections of tree, one child of its root a
 // section of secs in order, the writing modes of their text directions
-// ([sectionWritingMode]), and reports whether they differ: each section is
-// then laid out in its own, on its own pages ([layout.Options.PageModes]),
-// the root taking the first section's. Sections of one writing mode, and
-// a single page, lay the document out in the first section's.
+// ([sectionWritingMode]), and reports whether each section is laid out in
+// its own, on its own pages ([layout.Options.PageModes]), as sections of
+// different modes are, the root taking the first section's. Sections of
+// one writing mode, and a single page, lay the document out in the first
+// section's.
 //
 // # Corpus evidence
 //
@@ -205,8 +206,13 @@ func (s *section) readPage(e *ooxml.Element) {
 		}
 	}
 	if m := e.Child(w, "pgMar"); m != nil {
-		for side, name := range map[css.Side]string{css.Top: "top", css.Right: "right", css.Bottom: "bottom", css.Left: "left"} {
+		for side, name := range sideNames {
 			if v, ok := ooxml.Twips(attrOr(m, name)); ok {
+				if css.Side(side) == css.Left || css.Side(side) == css.Right {
+					// Unsigned, where a negative top or bottom margin is
+					// an exact distance.
+					v = max(0, v)
+				}
 				s.margin[side] = v
 			}
 		}
@@ -222,8 +228,8 @@ func (s *section) readPage(e *ooxml.Element) {
 	}
 }
 
-// pageOf returns a section holding the page size and margins of the
-// sectPr e alone, as [document.parseSection] reads them: what the
+// pageOf returns a section holding the page size, margins and columns of
+// the sectPr e alone, as [document.parseSection] reads them: what the
 // drawings of the section use before the section is read whole.
 func (d *document) pageOf(e *ooxml.Element) *section {
 	pw, ph := d.opts.DefaultPage(defaultPageWidth, defaultPageHeight)
@@ -235,6 +241,7 @@ func (d *document) pageOf(e *ooxml.Element) *section {
 	if e != nil {
 		s.readPage(e)
 		s.readColumns(e.Child(w, "cols"))
+		s.placeGutter(d.settings.gutterAtTop, e.Child(w, "rtlGutter"))
 	}
 	s.applyMargins(d.opts.Margins)
 	s.applyOptions(d.opts)
@@ -346,9 +353,7 @@ func (d *document) parseSection(e *ooxml.Element, prev *section) *section {
 	if t := e.Child(w, "titlePg"); t != nil {
 		s.titlePage = ooxml.Toggle(t)
 	}
-	if s.gutter > 0 {
-		s.placeGutter(d.settings.gutterAtTop, e.Child(w, "rtlGutter") != nil && ooxml.Toggle(e.Child(w, "rtlGutter")))
-	}
+	s.placeGutter(d.settings.gutterAtTop, e.Child(w, "rtlGutter"))
 	// The page borders measured from the text follow its margins.
 	s.applyMargins(d.opts.Margins)
 	if v := e.Child(w, "vAlign"); v != nil {
@@ -413,8 +418,8 @@ func namesDefault(e *ooxml.Element, local string) bool {
 // placeGutter moves the section's gutter into the margin it widens: the
 // top margin when the document puts the gutter at the top (ECMA-376 Part
 // 1, 17.15.1.49 gutterAtTop), the right one for a right-to-left gutter
-// (17.6.16 rtlGutter), else the gutter stays beside the left margin, on
-// the inside edge of a page with mirrored margins.
+// (17.6.16 rtlGutter, the element rtl), else the gutter stays beside the
+// left margin, on the inside edge of a page with mirrored margins.
 //
 // # Corpus evidence
 //
@@ -423,15 +428,17 @@ func namesDefault(e *ooxml.Element, local string) bool {
 //     full width between the side margins.
 //   - litho/docx sections-margins-gutter: Word prints the even pages of
 //     mirrored margins with the inside margin and the gutter on the right.
-func (s *section) placeGutter(atTop, rtl bool) {
+func (s *section) placeGutter(atTop bool, rtl *ooxml.Element) {
 	switch {
+	case s.gutter <= 0:
+		return
 	case atTop:
 		if s.margin[css.Top] < 0 {
 			s.margin[css.Top] -= s.gutter
 		} else {
 			s.margin[css.Top] += s.gutter
 		}
-	case rtl:
+	case rtl != nil && ooxml.Toggle(rtl):
 		s.margin[css.Right] += s.gutter
 	default:
 		return
@@ -478,10 +485,10 @@ func (s *section) applyMargins(m office.PageMargins) {
 }
 
 // checkRoom returns the error of margins the caller gives that leave the
-// text of section s, the number-th, less than [minPageArea]
-// ([office.NoRoomError]), the header and footer of its pages included once
-// they are measured, and that of a paper the caller gives too low for it;
-// nil for a page and margins that are all the file's.
+// text of section s less than [minPageArea] ([office.NoRoomError]), the header
+// and footer of its pages included once they are measured, and that of a paper
+// the caller gives too low for it; nil for a page and margins that are all the
+// file's.
 func (s *section) checkRoom(opts office.Options) error {
 	where := fmt.Sprintf("section %d", s.index+1)
 	if opts.PageHeight > 0 && !opts.SinglePage && s.height < minPageArea {
@@ -596,7 +603,7 @@ func (d *document) pageFrame(b *ooxml.Element, s *section) *layout.PageFrame {
 	st := css.Initial()
 	drawn, art, shadow := false, false, false
 	var space [4]float64
-	for side, name := range map[css.Side]string{css.Top: "top", css.Right: "right", css.Bottom: "bottom", css.Left: "left"} {
+	for side, name := range sideNames {
 		e := b.Child(w, name)
 		if e == nil {
 			switch name {
@@ -621,7 +628,7 @@ func (d *document) pageFrame(b *ooxml.Element, s *section) *layout.PageFrame {
 		strokeBorders(st)
 		space[side] = bs.space
 		drawn = true
-		if side == css.Right || side == css.Bottom {
+		if name == "right" || name == "bottom" {
 			v, ok := e.Attr("shadow")
 			shadow = shadow || ok && ooxml.OnOff(v, true)
 		}
@@ -846,15 +853,16 @@ func (d *document) body(root *ooxml.Element) []*section {
 		prev = s
 	}
 	d.inBody = true
-	if body != nil && d.opts.DerivedAltText {
-		d.markCaptions(mergeDeleted(body.Kids()))
-	}
 	if body != nil {
+		kids := mergeDeleted(body.Kids())
+		if d.opts.DerivedAltText {
+			d.markCaptions(kids)
+		}
 		// Each paragraph lays its lines on the document grid of the
 		// section it belongs to, whose sectPr closes the section after it.
 		var grids []float64
 		var sects []*ooxml.Element
-		for _, e := range mergeDeleted(body.Kids()) {
+		for _, e := range kids {
 			if sp := e.Child(w, "pPr").Child(w, "sectPr"); sp != nil && e.Is(w, "p") {
 				grids = append(grids, linePitch(sp))
 				sects = append(sects, sp)
@@ -877,7 +885,6 @@ func (d *document) body(root *ooxml.Element) []*section {
 			}
 		}
 		next()
-		kids := mergeDeleted(body.Kids())
 		for _, e := range kids {
 			if d.ctx.Err() != nil {
 				break

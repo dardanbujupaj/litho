@@ -4,10 +4,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"math"
 	"strings"
 	"unicode/utf16"
 
 	"github.com/gotenberg/litho/pkg/internal/dib"
+	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -126,6 +128,12 @@ const emfPlusSignature = 0x2B464D45
 // carrying the same picture ([MS-EMFPLUS] 2.3.3.3).
 const emfPlusHeader = 0x4001
 
+// objectHint bounds the object table preallocated from a header's handle
+// count. Anti-DoS guard, not spec-mandated: a header states up to 65,535
+// handles whatever its records fill. The table grows past it, up to
+// [maxObjects], so no picture loses an object to it.
+const objectHint = 1024
+
 // emfHeader is what a picture's EMF header states ([MS-EMF] 2.3.4.2).
 type emfHeader struct {
 	bounds, frame box
@@ -170,7 +178,7 @@ func readEMFHeader(data []byte) (emfHeader, error) {
 // of the program alone, or one that does not read.
 func emfTitle(hdr []byte, n, off uint32) string {
 	r := &rec{b: hdr}
-	raw := r.span(off, min(n, uint32(len(hdr)))*2) //nolint:gosec // a header record is far below 4 GiB
+	raw := r.span(off, min(n, uint32(len(hdr)))*2) //nolint:gosec // hdr is as long as a 32-bit size field states
 	units := make([]uint16, len(raw)/2)
 	for i := range units {
 		units[i] = binary.LittleEndian.Uint16(raw[2*i:])
@@ -204,8 +212,9 @@ func (p *player) playEMF(data []byte) (frame box, w, h float64, err error) {
 	w = frame.w() / p.pxPerMM.X * 72 / 25.4
 	h = frame.h() / p.pxPerMM.Y * 72 / 25.4
 	p.title = hd.title
+	p.reach = reachOf(frame)
 	p.device, p.mm = hd.device, hd.mm
-	p.objs = make([]object, 0, min(hd.handles, 1024))
+	p.objs = make([]object, 0, min(hd.handles, objectHint))
 
 	off, n := 0, 0
 	plus, plusOnly, dual := false, true, true
@@ -217,7 +226,7 @@ func (p *player) playEMF(data []byte) (frame box, w, h float64, err error) {
 		typ := binary.LittleEndian.Uint32(data[off:])
 		size := binary.LittleEndian.Uint32(data[off+4:])
 		if size < 8 || size%4 != 0 || uint64(size) > uint64(len(data)-off) {
-			p.malformed(fmt.Sprintf("EMF record %d of", typ))
+			p.malformed(fmt.Sprintf("EMF record %d of %d bytes", typ, size))
 			break
 		}
 		r := &rec{b: data[off : off+int(size)]} // fits int: at most len(data)-off, checked above
@@ -441,7 +450,7 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 			return
 		}
 		m := p.matrix()
-		a := apply(m, q)
+		a := m.Apply(q)
 		p.paint(&typeset.Path{Ops: rectOps(box{a.X, a.Y, a.X + 1, a.Y + 1}), Fill: &typeset.Fill{Color: p.color(c)}})
 	case emrSetMapMode:
 		if v := r.u32(8); v >= mmText && v <= mmAnisotropic {
@@ -480,7 +489,7 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 			return
 		}
 		m := p.matrix()
-		a, c := apply(m, pt{X: b.x0, Y: b.y0}), apply(m, pt{X: b.x1, Y: b.y1})
+		a, c := m.Apply(pt{X: b.x0, Y: b.y0}), m.Apply(pt{X: b.x1, Y: b.y1})
 		p.intersectClip([]box{{a.X, a.Y, c.X, c.Y}}, typ == emrExcludeClipRect)
 	case emrExtSelectClipRgn:
 		n, mode := r.u32(8), r.u32(12)
@@ -505,9 +514,9 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		case 1:
 			d.world = typeset.Identity
 		case 2:
-			d.world = then(m, d.world)
+			d.world = m.Then(d.world)
 		case 3:
-			d.world = then(d.world, m)
+			d.world = d.world.Then(m)
 		case 4:
 			d.world = m
 		}
@@ -517,7 +526,7 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		p.deleteObject(r.u32(8))
 	case emrCreatePen:
 		i := r.u32(8)
-		pn := &pen{style: r.u32(12), width: float64(r.i32(16)), color: p.color(r.u32(24))}
+		pn := &pen{style: r.u32(12), width: math.Abs(float64(r.i32(16))), color: p.color(r.u32(24))}
 		if !r.bad {
 			p.put(i, object{pen: pn})
 		}
@@ -666,21 +675,10 @@ func (p *player) stop(err error) bool {
 	return false
 }
 
-// palette reads the colours of a LogPalette whose count of entries is at
-// off ([MS-EMF] 2.2.17, [MS-WMF] 2.2.1.3): red, green, blue and a flag
-// each.
-func palette(r *rec, off int) []typeset.Color {
-	n := int(r.u16(off))
-	b := r.bytes(off+2, 4*n)
-	if b == nil {
-		return nil
-	}
-	out := make([]typeset.Color, n)
-	for i := range out {
-		out[i] = colorRef(binary.LittleEndian.Uint32(b[4*i:]))
-	}
-	return out
-}
+// palette returns the entries of a LogPalette whose count of entries is at
+// off ([MS-EMF] 2.2.17, [MS-WMF] 2.2.1.3): four bytes each, red, green, blue
+// and a flag, where the record holds them.
+func palette(r *rec, off int) []byte { return r.bytes(off+2, 4*int(r.u16(off))) }
 
 // logFontW reads a LogFontW at off ([MS-EMF] 2.2.13).
 func logFontW(r *rec, off int) *font {
@@ -703,12 +701,17 @@ func logFontW(r *rec, off int) *font {
 		name = append(name, c)
 	}
 	f.face = string(utf16Run(name, nil).runes)
+	// A font record cut short keeps the fields it holds, the rest zero.
 	r.bad = false
 	if f.weight < 0 || f.weight > 1000 {
 		f.weight = 400
 	}
 	return f
 }
+
+// maxDashEntries is the most lengths the style array of a pen holds: GDI's
+// ExtCreatePen makes no pen of more.
+const maxDashEntries = 16
 
 // extCreatePen reads an EMR_EXTCREATEPEN record ([MS-EMF] 2.3.7.9).
 func (p *player) extCreatePen(r *rec) {
@@ -728,11 +731,16 @@ func (p *player) extCreatePen(r *rec) {
 	default:
 		p.approximated("a pen of a bitmap pattern is drawn in one colour")
 	}
-	if style&psStyleMask == psUserStyle && nEntries > 0 && uint64(nEntries)*4 <= uint64(len(r.b)) {
-		for k := range int(nEntries) { // fits int: at most len(r.b)/4, checked above
+	switch {
+	case style&psStyleMask != psUserStyle:
+	case nEntries > maxDashEntries:
+		p.approximated(fmt.Sprintf("a pen of more than %d dashes and gaps is drawn solid", maxDashEntries))
+	default:
+		for k := range int(nEntries) { // fits int: at most maxDashEntries
 			pn.dash = append(pn.dash, float64(r.u32(52+4*k)))
 		}
 		if r.bad {
+			// A dash array cut short leaves the pen solid.
 			r.bad = false
 			pn.dash = nil
 		}
@@ -789,7 +797,10 @@ func (p *player) fillRegion(typ uint32, r *rec) {
 	saved := p.dc.brush
 	p.dc.brush = b
 	var ops []typeset.PathOp
-	for _, rc := range rects {
+	for i, rc := range rects {
+		if p.canceled(i) {
+			break
+		}
 		ops = append(ops, p.boxPath(rc)...)
 	}
 	if typ == emrFrameRgn {
@@ -798,9 +809,11 @@ func (p *player) fillRegion(typ uint32, r *rec) {
 			p.paint(&typeset.Path{Ops: ops, Stroke: &typeset.Stroke{Color: b.color, Width: 1}})
 		}
 	} else if f := p.fill(); f != nil {
-		f.Rule = typeset.NonZero
+		// The fill is shared with the shapes drawn before it.
+		region := *f
+		region.Rule = typeset.NonZero
 		p.checkROP2()
-		p.paint(&typeset.Path{Ops: ops, Fill: f})
+		p.paint(&typeset.Path{Ops: ops, Fill: &region})
 	}
 	p.dc.brush = saved
 }
@@ -841,7 +854,7 @@ func (p *player) emfBitmap(typ uint32, r *rec) {
 			scx, scy = r.i32(100), r.i32(104)
 		}
 		dst = box{float64(x), float64(y), float64(x) + float64(cx), float64(y) + float64(cy)}
-		src = image.Rect(int(sx), int(sy), int(sx)+int(scx), int(sy)+int(scy))
+		src = image.Rect(int(sx), int(sy), intconv.Clamp(int64(sx)+int64(scx)), intconv.Clamp(int64(sy)+int64(scy)))
 		switch typ {
 		case emrAlphaBlend:
 			// The BLENDFUNCTION sits where the raster operation does: its
@@ -864,14 +877,14 @@ func (p *player) emfBitmap(typ uint32, r *rec) {
 		usage, rop = r.u32(64), r.u32(68)
 		cx, cy := r.i32(72), r.i32(76)
 		dst = box{float64(x), float64(y), float64(x) + float64(cx), float64(y) + float64(cy)}
-		src = image.Rect(int(sx), int(sy), int(sx)+int(scx), int(sy)+int(scy))
+		src = image.Rect(int(sx), int(sy), intconv.Clamp(int64(sx)+int64(scx)), intconv.Clamp(int64(sy)+int64(scy)))
 	case emrSetDIBitsToDevice:
 		x, y := r.i32(24), r.i32(28)
 		sx, sy, scx, scy := r.i32(32), r.i32(36), r.i32(40), r.i32(44)
 		bmi, bits = r.span(r.u32(48), r.u32(52)), r.span(r.u32(56), r.u32(60))
 		usage, rop = r.u32(64), ropSrcCopy
 		dst = box{float64(x), float64(y), float64(x) + float64(scx), float64(y) + float64(scy)}
-		src = image.Rect(int(sx), int(sy), int(sx)+int(scx), int(sy)+int(scy))
+		src = image.Rect(int(sx), int(sy), intconv.Clamp(int64(sx)+int64(scx)), intconv.Clamp(int64(sy)+int64(scy)))
 	}
 	if r.bad || opacity == 0 {
 		return
@@ -936,7 +949,7 @@ func (p *player) blit(a blitArgs) {
 		sr = &src
 		if a.bottomUp {
 			if d, err := dib.Parse(bmi, bits, usage); err == nil && !d.TopDown {
-				s := image.Rect(src.Min.X, d.Height-src.Max.Y, src.Max.X, d.Height-src.Min.Y)
+				s := image.Rect(src.Min.X, intconv.Clamp(int64(d.Height)-int64(src.Max.Y)), src.Max.X, intconv.Clamp(int64(d.Height)-int64(src.Min.Y)))
 				sr = &s
 			}
 		}
@@ -954,12 +967,12 @@ func (p *player) blit(a blitArgs) {
 	// A negative extent mirrors the bitmap ([MS-EMF] 2.3.1.6): the image's
 	// unit square maps to dst corner to corner.
 	g := typeset.Matrix{A: n.w(), D: n.h(), E: n.x0, F: n.y0}
-	g = then(g, m)
+	g = g.Then(m)
 	if !finiteMatrix(g) {
 		return
 	}
 	for _, q := range [4]pt{{}, {X: 1}, {Y: 1}, {X: 1, Y: 1}} {
-		p.extend(apply(g, q))
+		p.extend(g.Apply(q))
 	}
 	var frag typeset.Fragment
 	if g.B == 0 && g.C == 0 && g.A > 0 && g.D > 0 {
@@ -1027,7 +1040,13 @@ func (p *player) extTextOut(r *rec, wide bool) {
 		if opts&etoPDY != 0 {
 			step = 8
 		}
-		if b := r.span(offDx, n*step); b != nil {
+		// An array longer than the record is not read, and its size is not
+		// formed in 32 bits, where it can wrap.
+		var b []byte
+		if uint64(n)*uint64(step) <= uint64(len(r.b)) {
+			b = r.span(offDx, n*step)
+		}
+		if b != nil {
 			dx = make([]float64, n)
 			for i := range dx {
 				if step == 8 && binary.LittleEndian.Uint32(b[uint32(i)*step+4:]) != 0 { //nolint:gosec // i < n, the array holds n*step bytes
@@ -1036,6 +1055,7 @@ func (p *player) extTextOut(r *rec, wide bool) {
 				dx[i] = float64(int32(binary.LittleEndian.Uint32(b[uint32(i)*step:]))) //nolint:gosec // a signed spacing; i < n, the array holds n*step bytes
 			}
 		} else {
+			// Without its spacing array the text takes the shaped advances.
 			r.bad = false
 		}
 	}
@@ -1160,6 +1180,9 @@ func (p *player) gradientFill(r *rec) {
 		p.approximated("a triangle of a gradient is drawn in one colour")
 	}
 	for i := range int(nt) { // fits int: at most len(r.b)/12, checked above
+		if p.canceled(i) {
+			return
+		}
 		if mode == 2 {
 			o := base + 12*i
 			a, b, c := r.u32(o), r.u32(o+4), r.u32(o+8)
@@ -1188,9 +1211,9 @@ func (p *player) gradientFill(r *rec) {
 		if ops == nil {
 			return
 		}
-		from, to := apply(m, va.at), apply(m, pt{X: vb.at.X, Y: va.at.Y})
+		from, to := m.Apply(va.at), m.Apply(pt{X: vb.at.X, Y: va.at.Y})
 		if mode == 1 {
-			to = apply(m, pt{X: va.at.X, Y: vb.at.Y})
+			to = m.Apply(pt{X: va.at.X, Y: vb.at.Y})
 		}
 		if from == to {
 			p.paint(&typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: va.c}})

@@ -1,10 +1,12 @@
 package heuristics
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -21,21 +23,19 @@ const lineTolerance = 1.5
 // Spatial clustering (fallback): when no drawn grid exists, group text
 // by Y-coordinate into rows and infer column boundaries from consistent
 // X-gaps across multiple rows.
-func DetectTables(elements []models.TextElement, lines []models.Line) ([]models.Table, error) {
+//
+// A table of more than maxCells cells ([limits.MaxTableCells]) fails with
+// [limits.ErrPageContentTooLarge].
+func DetectTables(elements []models.TextElement, lines []models.Line, maxCells int64) ([]models.Table, error) {
 	visible := filterVisible(elements)
 	if len(visible) < 4 {
 		return nil, nil
 	}
 
-	if tables := detectFromLines(visible, lines); len(tables) > 0 {
-		return tables, nil
+	if tables, err := detectFromLines(visible, lines, maxCells); err != nil || len(tables) > 0 {
+		return tables, err
 	}
-
-	if tables := detectFromClustering(visible); len(tables) > 0 {
-		return tables, nil
-	}
-
-	return nil, nil
+	return detectFromClustering(visible, maxCells)
 }
 
 // filterVisible removes hidden, invisible, and whitespace-only elements.
@@ -49,9 +49,9 @@ func filterVisible(elements []models.TextElement) []models.TextElement {
 	return out
 }
 
-func detectFromLines(elements []models.TextElement, lines []models.Line) []models.Table {
+func detectFromLines(elements []models.TextElement, lines []models.Line, maxCells int64) ([]models.Table, error) {
 	if len(lines) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var hLines, vLines []models.Line
@@ -78,7 +78,7 @@ func detectFromLines(elements []models.TextElement, lines []models.Line) []model
 	}
 
 	if len(hLines) < 2 || len(vLines) < 2 {
-		return nil
+		return nil, nil
 	}
 
 	// Cluster gridlines by coordinate.
@@ -86,7 +86,7 @@ func detectFromLines(elements []models.TextElement, lines []models.Line) []model
 	vXs := clusterFloats(lineXs(vLines), lineTolerance*2)
 
 	if len(hYs) < 2 || len(vXs) < 2 {
-		return nil
+		return nil, nil
 	}
 
 	// Sort Y descending (PDF Y grows upward → visual top-to-bottom).
@@ -95,18 +95,21 @@ func detectFromLines(elements []models.TextElement, lines []models.Line) []model
 
 	numRows := len(hYs) - 1
 	numCols := len(vXs) - 1
-	grid := makeGrid(numRows, numCols)
+	grid, err := newTableGrid(numRows, numCols, maxCells)
+	if err != nil {
+		return nil, err
+	}
 
 	for _, el := range elements {
 		r := findRowDesc(el.Y, hYs)
 		c := findColAsc(el.X, vXs)
 		if r >= 0 && c >= 0 {
-			appendCell(grid, r, c, el.Text)
+			grid.add(r, c, el.Text)
 		}
 	}
 
 	bbox := [4]float64{vXs[0], hYs[len(hYs)-1], vXs[len(vXs)-1], hYs[0]}
-	return []models.Table{{Rows: grid, BBox: bbox}}
+	return []models.Table{{Rows: grid.rows(), BBox: bbox}}, nil
 }
 
 func lineYs(lines []models.Line) []float64 {
@@ -125,30 +128,27 @@ func lineXs(lines []models.Line) []float64 {
 	return xs
 }
 
-// findRowDesc finds the row index in a descending-sorted Y slice.
-// Row r spans hYs[r+1] (bottom) to hYs[r] (top).
+// findRowDesc finds the first row that holds y in a descending-sorted Y slice,
+// or -1. Row r spans hYs[r+1] (bottom) to hYs[r] (top).
 func findRowDesc(y float64, hYs []float64) int {
-	for r := 0; r < len(hYs)-1; r++ {
-		top := hYs[r]
-		bot := hYs[r+1]
-		if y <= top+lineTolerance && y >= bot-lineTolerance {
-			return r
-		}
+	r := sort.Search(len(hYs)-1, func(r int) bool { return y >= hYs[r+1]-lineTolerance })
+	if r < len(hYs)-1 && y <= hYs[r]+lineTolerance {
+		return r
 	}
 	return -1
 }
 
-// findColAsc finds the column index in an ascending-sorted X slice.
+// findColAsc finds the first column that holds x in an ascending-sorted X
+// slice, or -1. Column c spans vXs[c] to vXs[c+1].
 func findColAsc(x float64, vXs []float64) int {
-	for c := 0; c < len(vXs)-1; c++ {
-		if x >= vXs[c]-lineTolerance && x < vXs[c+1]+lineTolerance {
-			return c
-		}
+	c := sort.Search(len(vXs)-1, func(c int) bool { return x < vXs[c+1]+lineTolerance })
+	if c < len(vXs)-1 && x >= vXs[c]-lineTolerance {
+		return c
 	}
 	return -1
 }
 
-func detectFromClustering(elements []models.TextElement) []models.Table {
+func detectFromClustering(elements []models.TextElement, maxCells int64) ([]models.Table, error) {
 	medFS := medianFontSize(elements)
 	if medFS < 1 {
 		medFS = 12
@@ -164,16 +164,19 @@ func detectFromClustering(elements []models.TextElement) []models.Table {
 		}
 	}
 	if len(multi) < 2 {
-		return nil
+		return nil, nil
 	}
 
 	boundaries := findColumnBoundaries(multi, medFS*2.0)
 	if len(boundaries) < 1 {
-		return nil
+		return nil, nil
 	}
 
 	numCols := len(boundaries) + 1
-	grid := makeGrid(len(multi), numCols)
+	grid, err := newTableGrid(len(multi), numCols, maxCells)
+	if err != nil {
+		return nil, err
+	}
 
 	var minX, minY, maxX, maxY float64
 	minX, minY = math.MaxFloat64, math.MaxFloat64
@@ -182,7 +185,7 @@ func detectFromClustering(elements []models.TextElement) []models.Table {
 	for r, row := range multi {
 		for _, el := range row {
 			col := columnFor(el.X, boundaries)
-			appendCell(grid, r, col, el.Text)
+			grid.add(r, col, el.Text)
 
 			if el.X < minX {
 				minX = el.X
@@ -200,9 +203,9 @@ func detectFromClustering(elements []models.TextElement) []models.Table {
 	}
 
 	return []models.Table{{
-		Rows: grid,
+		Rows: grid.rows(),
 		BBox: [4]float64{minX, minY, maxX, maxY},
-	}}
+	}}, nil
 }
 
 // clusterByY groups elements into rows by Y proximity (top-to-bottom).
@@ -214,22 +217,14 @@ func clusterByY(elements []models.TextElement, tolerance float64) [][]models.Tex
 	})
 
 	var rows [][]models.TextElement
-	row := make([]models.TextElement, 0, len(sorted))
-	rowY := sorted[0].Y
-
-	for _, el := range sorted {
-		if math.Abs(el.Y-rowY) > tolerance {
-			if len(row) > 0 {
-				rows = append(rows, row)
-			}
-			row = nil
-			rowY = el.Y
+	first := 0 // of the row being read
+	for i := range sorted {
+		if math.Abs(sorted[i].Y-sorted[first].Y) > tolerance {
+			rows = append(rows, sorted[first:i:i])
+			first = i
 		}
-		row = append(row, el)
 	}
-	if len(row) > 0 {
-		rows = append(rows, row)
-	}
+	rows = append(rows, sorted[first:])
 
 	// Sort each row left-to-right.
 	for _, r := range rows {
@@ -256,60 +251,101 @@ func findColumnBoundaries(rows [][]models.TextElement, gapThreshold float64) []f
 		return nil
 	}
 
-	clusters := clusterFloats(allGaps, gapThreshold*0.5)
+	reach := gapThreshold * 0.5
+	clusters := clusterFloats(allGaps, reach)
+	sort.Float64s(clusters)
+
+	// counts holds, for each cluster, the rows with a gap within reach of it,
+	// and last the row counted last, from 1.
+	counts := make([]int, len(clusters))
+	last := make([]int, len(clusters))
+	for r, row := range rows {
+		for i := 0; i < len(row)-1; i++ {
+			if row[i+1].X-row[i].X <= gapThreshold {
+				continue
+			}
+			mid := float64((row[i].X + row[i+1].X) / 2)
+			count := func(k int) bool {
+				if math.Abs(mid-clusters[k]) < reach {
+					if last[k] != r+1 {
+						last[k] = r + 1
+						counts[k]++
+					}
+					return true
+				}
+				return false
+			}
+			at := sort.SearchFloat64s(clusters, mid)
+			for k := at; k < len(clusters) && count(k); k++ {
+			}
+			for k := at - 1; k >= 0 && count(k); k-- {
+			}
+		}
+	}
 
 	// Keep boundaries appearing in ≥40% of rows (minimum 2).
 	minCount := max(int(float64(len(rows))*0.4), 2)
 
 	var kept []float64
-	for _, boundary := range clusters {
-		count := 0
-		for _, row := range rows {
-			for i := 0; i < len(row)-1; i++ {
-				if row[i+1].X-row[i].X > gapThreshold {
-					mid := float64((row[i].X + row[i+1].X) / 2)
-					if math.Abs(mid-boundary) < gapThreshold*0.5 {
-						count++
-						break
-					}
-				}
-			}
-		}
-		if count >= minCount {
+	for k, boundary := range clusters {
+		if counts[k] >= minCount {
 			kept = append(kept, boundary)
 		}
 	}
-
-	sort.Float64s(kept)
 	return kept
 }
 
-// columnFor returns the 0-based column index for a given X position.
+// columnFor returns the 0-based column index for a given X position, among
+// ascending boundaries.
 func columnFor(x float64, boundaries []float64) int {
-	for i, b := range boundaries {
-		if x < b {
-			return i
-		}
-	}
-	return len(boundaries)
+	return sort.Search(len(boundaries), func(i int) bool { return x < boundaries[i] })
 }
 
-func makeGrid(rows, cols int) [][]string {
-	grid := make([][]string, rows)
-	for r := range grid {
-		grid[r] = make([]string, cols)
-	}
-	return grid
+// tableGrid gathers the text of a table's cells.
+type tableGrid struct {
+	cells [][]string
+	// joined holds the text of the cells that hold several elements, by row
+	// and column.
+	joined map[[2]int]*strings.Builder
 }
 
-func appendCell(grid [][]string, r, c int, text string) {
-	if r < 0 || r >= len(grid) || c < 0 || c >= len(grid[r]) {
+// newTableGrid returns the empty grid of rows by cols cells, or the refusal of
+// one of more than maxCells.
+func newTableGrid(rows, cols int, maxCells int64) (*tableGrid, error) {
+	if int64(rows)*int64(cols) > maxCells {
+		return nil, fmt.Errorf("%w: a table of %d rows by %d columns has more than %d cells", limits.ErrPageContentTooLarge, rows, cols, maxCells)
+	}
+	g := &tableGrid{cells: make([][]string, rows), joined: make(map[[2]int]*strings.Builder)}
+	for r := range g.cells {
+		g.cells[r] = make([]string, cols)
+	}
+	return g, nil
+}
+
+// add puts text, which is not empty, after what the cell holds, a space
+// between them.
+func (g *tableGrid) add(r, c int, text string) {
+	cell := &g.cells[r][c]
+	if *cell == "" {
+		*cell = text
 		return
 	}
-	if grid[r][c] != "" {
-		grid[r][c] += " "
+	b := g.joined[[2]int{r, c}]
+	if b == nil {
+		b = new(strings.Builder)
+		b.WriteString(*cell)
+		g.joined[[2]int{r, c}] = b
 	}
-	grid[r][c] += text
+	b.WriteByte(' ')
+	b.WriteString(text)
+}
+
+// rows returns the text of the cells, row by row.
+func (g *tableGrid) rows() [][]string {
+	for at, b := range g.joined {
+		g.cells[at[0]][at[1]] = b.String()
+	}
+	return g.cells
 }
 
 func medianFontSize(elements []models.TextElement) float64 {

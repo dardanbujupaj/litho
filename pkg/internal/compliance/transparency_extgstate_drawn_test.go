@@ -116,3 +116,24 @@ func TestExtGStateTransparency1NonStreamContentsDrawsNothing(t *testing.T) {
 		}
 	}
 }
+
+// TestExtGStateTransparency1_ReadsIndirectAlpha checks that an alpha written
+// as a reference is judged by the number it names (ISO 32000-1, 7.3.10).
+func TestExtGStateTransparency1_ReadsIndirectAlpha(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for alpha, forbidden := range map[string]bool{"1.0": false, "0.5": true} {
+		doc, cat := objsDocPDF(t,
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /ExtGState << /GS0 5 0 R >> >> >>",
+			"<< /Length 7 >>\nstream\n/GS0 gs\nendstream",
+			"<< /Type /ExtGState /CA 6 0 R /ca 6 0 R >>",
+			alpha,
+		)
+		vs := checkTransparencyPart1(ctx, doc, pageCtxsFor(ctx, doc, cat))
+		if hasRule(vs, Rule_19005_1_6_4_t05) != forbidden || hasRule(vs, Rule_19005_1_6_4_t06) != forbidden {
+			t.Errorf("alpha %s: %v, want it forbidden: %v", alpha, vs, forbidden)
+		}
+	}
+}

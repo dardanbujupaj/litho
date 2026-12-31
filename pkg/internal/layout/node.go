@@ -116,6 +116,19 @@ type Picture struct {
 	view *viewBox
 }
 
+// Paint returns the fragments that paint p, a raster or a vector picture,
+// into the rectangle r; none for a gradient or an embedded document, which
+// the engine paints.
+func (p *Picture) Paint(ctx context.Context, r typeset.Rect) []typeset.Fragment {
+	switch {
+	case p.Vector != nil:
+		return p.Vector(ctx, r)
+	case p.Source != nil:
+		return []typeset.Fragment{&typeset.Image{Rect: r, Source: p.Source}}
+	}
+	return nil
+}
+
 // Embedded is a document laid out on its own, as [Picture.Embed] returns
 // it, in the coordinates of its viewport: the origin at the top left of
 // the content box it paints into.
@@ -152,8 +165,9 @@ type Node struct {
 	Kind Kind
 	// Fieldset says which part of a fieldset element's boxes an Element
 	// is (HTML Standard, 15.3.13), FieldsetNone for none. See
-	// [FieldsetPart]. It, Generated and Decorative, a byte each, sit in
-	// Kind's word, which keeps a Node in the allocator's size class.
+	// [FieldsetPart]. It, Generated, Decorative and PictureOverflows, a
+	// byte each, sit in Kind's word, which keeps a Node in the allocator's
+	// size class.
 	Fieldset FieldsetPart
 	// Generated reports the box of a ::before or ::after pseudo-element,
 	// whose originating element is the node it is a child of: its implicit
@@ -163,6 +177,11 @@ type Node struct {
 	// for a reader, as its source says: it paints as an artifact (ISO
 	// 32000-1, 14.8.2.2.2), outside the structure tree.
 	Decorative bool
+	// PictureOverflows marks a Replaced node whose picture is drawn past
+	// its content box, where its object-fit puts it, and square under a
+	// border radius: an img, video or svg element of overflow visible (CSS
+	// Overflow 3, 3.1). Every other picture is clipped to its content box.
+	PictureOverflows bool
 	// Style is the node's computed style. It is set on every node: a Text or
 	// LineBreak node shares its parent's, a Replaced node carries its own
 	// (its width, display and float are its own). The engine reads it and
@@ -839,12 +858,12 @@ type Result struct {
 	// ContentWidth is the right edge of the flow's scrollable overflow,
 	// in points from the left edge of the first page's area (CSS Overflow
 	// 3, 2.2): the border boxes and line contents of every box where its
-	// relative offsets and transforms put them, an empty border box
-	// moved by them adding nothing, those inside a box that clips its
-	// overflow left out, what a page of another width holds scaled to the
-	// first page's area width. It is at
-	// least zero and exceeds the area's width when content overflows its
-	// page, which a converter shrinks to fit as browsers print.
+	// relative offsets and transforms put them, a border box without area
+	// adding nothing unless content overflows it, those inside a box that
+	// clips its overflow left out, what a page of another width holds
+	// scaled to the first page's area width. It is at least zero and
+	// exceeds the area's width when content overflows its page, which a
+	// converter shrinks to fit as browsers print.
 	ContentWidth float64
 	// PositionChoices holds the position option each anchored box took,
 	// 0 for its base styles and i for the i-th entry of its
@@ -941,4 +960,23 @@ func ArtifactLinks(page *typeset.Page) []typeset.Link {
 		}
 	}
 	return page.Links
+}
+
+// ArtifactContent returns frags, laid out by [Part], with no structure
+// element: what the margins of a page show is a pagination artifact (ISO
+// 32000-1, 14.8.2.2.2).
+func ArtifactContent(frags []typeset.Fragment) []typeset.Fragment {
+	for _, f := range frags {
+		switch v := f.(type) {
+		case *typeset.Text:
+			v.Parent = nil
+		case *typeset.Image:
+			v.Parent = nil
+		case *typeset.Path:
+			v.Parent = nil
+		case *typeset.Group:
+			ArtifactContent(v.Content)
+		}
+	}
+	return frags
 }

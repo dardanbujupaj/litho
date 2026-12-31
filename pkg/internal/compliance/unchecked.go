@@ -63,6 +63,27 @@ func pageContentUnchecked(limit int64) string {
 	return fmt.Sprintf("page content past %d bytes, a quarter of MaxStreamBytes, not checked", limit)
 }
 
+// noteContentRefused records that a content stream was not checked when err, the
+// error of reading it, is a refusal under MaxStreamBytes: the stream is sound, and the
+// checks answer for it as for one that does not read. It does nothing for a
+// stream the file damages, which a viewer draws nothing of.
+func noteContentRefused(ctx context.Context, doc *document.Document, err error) {
+	noteRefused(ctx, doc, "content stream", err)
+}
+
+// notePageRefused is [noteContentRefused] for a node of the page tree, or its
+// /Kids: the pages below it were not checked.
+func notePageRefused(ctx context.Context, doc *document.Document, err error) {
+	noteRefused(ctx, doc, "page tree node", err)
+}
+
+func noteRefused(ctx context.Context, doc *document.Document, what string, err error) {
+	if limits.Field(err) != "MaxStreamBytes" {
+		return
+	}
+	noteUnchecked(ctx, fmt.Sprintf("%s past a bound of MaxStreamBytes (%d bytes) not checked", what, limits.WithDefaults(doc.Limits()).MaxStreamBytes))
+}
+
 // formUnchecked says that the forms, patterns and glyph procedures nested
 // past the document's MaxFormDepth were not checked.
 func formUnchecked(depth int) string {
@@ -70,7 +91,7 @@ func formUnchecked(depth int) string {
 }
 
 // pageTreeUnchecked says that the page tree nodes past
-// [document.MaxPageTreeDepth], which the reader prunes too, were not checked.
+// [document.MaxPageTreeDepth], where the reader fails, were not checked.
 func pageTreeUnchecked() string {
 	return fmt.Sprintf("pages deeper than %d levels in the page tree not checked", document.MaxPageTreeDepth)
 }

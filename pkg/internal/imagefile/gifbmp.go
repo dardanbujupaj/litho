@@ -253,6 +253,9 @@ func bmpImage(ctx context.Context, data []byte, b *dib.Bitmap) (image.Image, err
 		if err != nil {
 			return nil, bmpError(err)
 		}
+		if b.Partial() {
+			drawnInPart(ctx, BMP)
+		}
 		return img, nil
 	}
 	img, err := bmp.Decode(bytes.NewReader(data))

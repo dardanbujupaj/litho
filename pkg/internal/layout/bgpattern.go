@@ -95,7 +95,7 @@ func (e *engine) patternTiles(l *css.BackgroundLayer, pic *Picture, area, clip t
 	if !(span.Width > 0 && span.Height > 0) {
 		return nil
 	}
-	t := &typeset.Tiling{Width: w, Height: h, XStep: ax.step, YStep: ay.step, Transform: typeset.Matrix{A: 1, D: 1, E: ax.first, F: ay.first}}
+	t := &typeset.Tiling{Width: w, Height: h, XStep: ax.step, YStep: ay.step, Transform: typeset.Translate(ax.first, ay.first)}
 	if n := typeset.TilingCells(t, span.Width, span.Height); !(n <= typeset.MaxTilingCells) {
 		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a background repeated more than %d times was drawn with larger tiles", typeset.MaxTilingCells), y)
 		k := math.Ceil(math.Sqrt(n / typeset.MaxTilingCells))
@@ -110,5 +110,5 @@ func (e *engine) patternTiles(l *css.BackgroundLayer, pic *Picture, area, clip t
 		return nil
 	}
 	t.Content = []typeset.Fragment{content}
-	return &typeset.Path{Ops: rectOps(span), Fill: &typeset.Fill{Tiling: t}}
+	return &typeset.Path{Ops: typeset.RectOps(span), Fill: &typeset.Fill{Tiling: t}}
 }

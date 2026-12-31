@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -160,6 +161,7 @@ func (b *builder) partNode(spans []Span, f hfFields, align css.TextAlign, def Fo
 		rs := b.style()
 		fnt := base
 		if s.Font != nil {
+			b.warnLargerSize(*s.Font)
 			fnt = resolveFont(*s.Font, Font{Families: base.families, Size: base.size})
 			fnt.excel, fnt.zoom = base.excel, base.zoom
 		}
@@ -185,21 +187,62 @@ func (b *builder) partNode(spans []Span, f hfFields, align css.TextAlign, def Fo
 	return n
 }
 
-// margins returns the header and footer of page p, numbered number of
-// total, in page coordinates: each part laid out across the width between
-// the margins, the left part aligned left, the centre centred and the
-// right right, centred down the header's height, as Calc prints them
-// (ScPrintFunc::PrintHF).
-func (b *builder) margins(p *pagePlan, first bool, number, total int, width, height float64) []typeset.Fragment {
+// marginsKey names what the margins of a page show when no field of its
+// header and footer reads the page: the sheet, which of its headers and
+// footers, and the print scale.
+type marginsKey struct {
+	sp   *sheetPlan
+	m    *Margins
+	zoom float64
+}
+
+// paged reports a header or footer that shows its page's number, or how many
+// pages there are.
+func (m *Margins) paged() bool {
+	for _, parts := range [2][3][]Span{m.Header, m.Footer} {
+		for _, spans := range parts {
+			if slices.ContainsFunc(spans, func(s Span) bool { return s.Field == FieldPage || s.Field == FieldPages }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// margins returns the header and footer of page p of total, in page
+// coordinates, read and never written: those that show nothing of the page
+// are laid out once for the pages of a sheet. The page is charged for the
+// glyph runs it shows ([typeset.TextHeld]), whoever laid them out.
+func (b *builder) margins(p *pagePlan, first bool, total int) []typeset.Fragment {
 	hf := &p.sp.g.sh.HeaderFooter
-	m := hf.Odd
+	m := &hf.Odd
 	switch {
 	case hf.DifferentFirst && first:
-		m = hf.First
-	case hf.DifferentOddEven && number%2 == 0:
-		m = hf.Even
+		m = &hf.First
+	case hf.DifferentOddEven && p.number%2 == 0:
+		m = &hf.Even
 	}
-	f := hfFields{page: number, pages: total, sheet: p.sp.g.sh.Name}
+	key := marginsKey{sp: p.sp, m: m, zoom: p.zoom()}
+	if laid := b.laid.Get(key); laid != nil {
+		// A refusal ends the conversion's context.
+		limits.BudgetFrom(b.ctx).Take(1, typeset.TextHeld(&typeset.Page{Content: laid.Content}), "glyph runs")
+		return laid.Content
+	}
+	content := b.layMargins(p, m, total)
+	if !m.paged() {
+		b.laid.Keep(key, &office.LaidMargins{Content: content})
+	}
+	return content
+}
+
+// layMargins lays out the header and footer m on page p of total: each part
+// across the width between the margins, the left part aligned left, the
+// centre centred and the right right, centred down the header's height, as
+// Calc prints them (ScPrintFunc::PrintHF).
+func (b *builder) layMargins(p *pagePlan, m *Margins, total int) []typeset.Fragment {
+	hf := &p.sp.g.sh.HeaderFooter
+	width, height := p.sp.width, p.sp.height
+	f := hfFields{page: p.number, pages: total, sheet: p.sp.g.sh.Name}
 	// Calc prints the header and footer at the sheet's print scale
 	// (ScPrintFunc::PrintHF draws in the zoomed twip map mode): they are
 	// laid out on the page divided by the zoom and drawn multiplied by
@@ -274,7 +317,7 @@ func (b *builder) margins(p *pagePlan, first bool, number, total int, width, hei
 		if len(pics) == 0 {
 			return nil
 		}
-		return zoomed(artifacts(pics), z, pageW, pageH)
+		return zoomed(layout.ArtifactContent(pics), z, pageW, pageH)
 	}
 	res, err := layout.Part(b.ctx, tree, b.fonts, layout.Options{
 		Page:     layout.PageBox{Width: width, Height: height},
@@ -288,7 +331,7 @@ func (b *builder) margins(p *pagePlan, first bool, number, total int, width, hei
 		b.warn(warn.PageSetupUnsupported, warn.Omitted, fmt.Sprintf("a header or footer of sheet %s could not be laid out", quote(p.sp.g.sh.Name)))
 		return nil
 	}
-	frags := artifacts(append(pics, res.Pages[0].Content...))
+	frags := layout.ArtifactContent(append(pics, res.Pages[0].Content...))
 	return zoomed(frags, z, pageW, pageH)
 }
 
@@ -308,7 +351,7 @@ func bandFill(ctx context.Context, fill *BandFill, r typeset.Rect) []typeset.Fra
 	}
 	var out []typeset.Fragment
 	if fill.Color.A > 0 {
-		out = append(out, &typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, r.Height), Fill: &typeset.Fill{Color: fill.Color}})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: fill.Color}})
 	}
 	pic, w, h := fill.Picture, fill.Width, fill.Height
 	if pic == nil || !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
@@ -330,14 +373,9 @@ func bandFill(ctx context.Context, fill *BandFill, r typeset.Rect) []typeset.Fra
 			}
 		}
 	}
-	g := &typeset.Group{Transform: typeset.Identity, Opacity: 1, Clip: &typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, r.Height), Fill: &typeset.Fill{}}}
+	g := &typeset.Group{Transform: typeset.Identity, Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}}}
 	for _, t := range tiles {
-		switch {
-		case pic.Vector != nil:
-			g.Content = append(g.Content, pic.Vector(ctx, t)...)
-		case pic.Source != nil:
-			g.Content = append(g.Content, &typeset.Image{Rect: t, Source: pic.Source})
-		}
+		g.Content = append(g.Content, pic.Paint(ctx, t)...)
 	}
 	return append(out, g)
 }
@@ -350,7 +388,7 @@ func zoomed(frags []typeset.Fragment, z, pageW, pageH float64) []typeset.Fragmen
 	}
 	return []typeset.Fragment{&typeset.Group{
 		Transform: typeset.Matrix{A: z, D: z},
-		Clip:      &typeset.Path{Ops: rectOps(0, 0, pageW/z, pageH/z), Fill: &typeset.Fill{}},
+		Clip:      &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: pageW / z, Height: pageH / z}), Fill: &typeset.Fill{}},
 		Opacity:   1,
 		Content:   frags,
 	}}
@@ -389,12 +427,7 @@ func (b *builder) headerPictures(parts [3][]Span, left, areaW, margin float64, f
 				y = height - margin - hp.Height
 			}
 			r := typeset.Rect{X: x, Y: y, Width: hp.Width, Height: hp.Height}
-			switch {
-			case hp.Picture.Vector != nil:
-				out = append(out, hp.Picture.Vector(b.ctx, r)...)
-			case hp.Picture.Source != nil:
-				out = append(out, &typeset.Image{Rect: r, Source: hp.Picture.Source})
-			}
+			out = append(out, hp.Picture.Paint(b.ctx, r)...)
 			break
 		}
 	}
@@ -468,24 +501,6 @@ func (b *builder) measureBlock(n *layout.Node, w float64) float64 {
 // measureHeight is the height of the page a header part is measured on,
 // in points: taller than any header.
 const measureHeight = 14400
-
-// artifacts returns frags with no structure element: headers and footers
-// are pagination artifacts (ISO 32000-1, 14.8.2.2.2).
-func artifacts(frags []typeset.Fragment) []typeset.Fragment {
-	for _, f := range frags {
-		switch v := f.(type) {
-		case *typeset.Text:
-			v.Parent = nil
-		case *typeset.Image:
-			v.Parent = nil
-		case *typeset.Path:
-			v.Parent = nil
-		case *typeset.Group:
-			artifacts(v.Content)
-		}
-	}
-	return frags
-}
 
 // hfBand is what a sheet's header or footer needs of the margin a caller
 // gives on its side: the height of its tallest text, or of the box it fills,

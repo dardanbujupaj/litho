@@ -108,6 +108,16 @@ func TestVMLGradient_Colors(t *testing.T) {
 		{"unreadable entries", `color2="red" colors="x red;0 nocolor;1"`, []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: purple}}},
 		{"focus 100%", `color2="red" focus="100%"`, []typeset.ColorStop{{Offset: 0, Color: purple}, {Offset: 1, Color: typeset.Color{R: 1, A: 0.5}}}},
 		{"focus 50%", `color2="red" focus="50%"`, []typeset.ColorStop{{Offset: 0, Color: purple}, {Offset: 0.5, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: purple}}},
+		{"negative angle", `angle="-90" color2="red"`, []typeset.ColorStop{{Offset: 0, Color: purple}, {Offset: 1, Color: typeset.Color{R: 1, A: 0.5}}}},
+		{"negative angle, focus 50%", `angle="-90" color2="red" focus="50%"`, []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 0.5, Color: purple}, {Offset: 1, Color: typeset.Color{R: 1, A: 0.5}}}},
+		{"negative angle, focus 100%", `angle="-90" color2="red" focus="100%"`, []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: purple}}},
+		{"list, focus 100%", `colors="0 #0000ff;.25 yellow;1 red" focus="100%"`, []typeset.ColorStop{
+			{Offset: 0, Color: typeset.Color{B: 1, A: 0.5}}, {Offset: 0.25, Color: typeset.Color{R: 1, G: 1, A: 0.5}}, {Offset: 1, Color: typeset.Color{R: 1, A: 0.5}},
+		}},
+		{"list, focus 50%", `colors="0 #0000ff;.5 yellow;1 red" focus="50%"`, []typeset.ColorStop{
+			{Offset: 0, Color: typeset.Color{B: 1, A: 0.5}}, {Offset: 0.25, Color: typeset.Color{R: 1, G: 1, A: 0.5}}, {Offset: 0.5, Color: typeset.Color{R: 1, A: 0.5}},
+			{Offset: 0.75, Color: typeset.Color{R: 1, G: 1, A: 0.5}}, {Offset: 1, Color: typeset.Color{B: 1, A: 0.5}},
+		}},
 		{"negative focus", `color2="red" focus="-50%"`, []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: purple}}},
 	} {
 		root, err := Parse(t.Context(), []byte(`<w:pict `+vmlNamespaces+`><v:fill type="gradient" o:opacity2=".5" `+tc.attrs+`/></w:pict>`), nil)
@@ -117,6 +127,23 @@ func TestVMLGradient_Colors(t *testing.T) {
 		g := vmlGradient(root.Kids()[0], css.Color{R: 0x94 / 255.0, B: 0xed / 255.0, A: 0.5})
 		if g == nil || !slices.Equal(g.Stops, tc.want) {
 			t.Errorf("%s: %+v, want %+v", tc.name, g, tc.want)
+		}
+	}
+}
+
+// TestVMLGradient_Angle turns the gradient of a v:fill counter-clockwise from
+// the top of its shape, as Word writes a DrawingML direction in VML.
+func TestVMLGradient_Angle(t *testing.T) {
+	t.Parallel()
+	for angle, want := range map[string]float64{
+		"": 90, "45": 45, "90": 0, "135": -45, "180": -90, "225": -135, "270": -180, "315": -225, "-45": 135, "-90": 180, "-135": 225,
+	} {
+		root, err := Parse(t.Context(), []byte(`<w:pict `+vmlNamespaces+`><v:fill type="gradient" color2="red" angle="`+angle+`"/></w:pict>`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := vmlGradient(root.Kids()[0], css.Color{A: 1}); g == nil || g.Angle != want || !g.Scaled {
+			t.Errorf("angle %q: %+v, want %v degrees, scaled", angle, g, want)
 		}
 	}
 }
@@ -135,7 +162,7 @@ func TestVMLGradient_Radial(t *testing.T) {
 	}{
 		{`color2="red" focus="100%" focusposition=",1" focussize=""`, [2]float64{-1, 1}, []typeset.ColorStop{{Offset: 0, Color: blue(0)}, {Offset: 1, Color: red(1)}}},
 		{`color2="red" focusposition=".5,.5" o:opacity2="32768f"`, [2]float64{0, 0}, []typeset.ColorStop{{Offset: 0, Color: red(0.5)}, {Offset: 1, Color: blue(0)}}},
-		{`colors="0 #0000ff;.5 red;1 red" focus="100%"`, [2]float64{-1, -1}, []typeset.ColorStop{{Offset: 0, Color: red(1)}, {Offset: 0.5, Color: red(0.5)}, {Offset: 1, Color: blue(0)}}},
+		{`colors="0 #0000ff;.5 red;1 red" focus="100%"`, [2]float64{-1, -1}, []typeset.ColorStop{{Offset: 0, Color: blue(0)}, {Offset: 0.5, Color: red(0.5)}, {Offset: 1, Color: red(1)}}},
 	} {
 		root, err := Parse(t.Context(), []byte(`<w:pict `+vmlNamespaces+`><v:fill type="gradientRadial" `+tc.attrs+`/></w:pict>`), nil)
 		if err != nil {

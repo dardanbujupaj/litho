@@ -131,3 +131,66 @@ func TestBackgroundClip_TextOfManyPages(t *testing.T) {
 	last := res.Pages[len(res.Pages)-1]
 	assertPixels(t, &Result{Pages: []*typeset.Page{last}}, 1, rowsOf(strings.Repeat("G", 20)+strings.Repeat("_", 20), 1000, 0))
 }
+
+func TestBackgroundClip_TextFarBelow(t *testing.T) {
+	// The background shows under the text of every descendant, however
+	// deep.
+	n := txt(sty(transparent), "X")
+	for range 300 {
+		n = el(sty(transparent), n)
+	}
+	root := doc(el(sty(width(30), bg(lime), clipText, transparent), n))
+	assertPixels(t, run(t, root, page(30, 20)), 1, rowsOf("GGGGGGGGGG____________________", 10, 10))
+}
+
+// TestGlyphFace_ReadsEachOutlineOnce locks that a face reads the outline of
+// a glyph once for all the lines that cross it, with the extent of its
+// points, and forgets the outlines it holds past [maxHeldSegments].
+func TestGlyphFace_ReadsEachOutlineOnce(t *testing.T) {
+	e, rb := engineBoxes(t, doc(el(sty(), txt(sty(), "x"))), page(100, 100))
+	it := kid(t, rb, 0, 0).lines[0].items[0]
+	f, gid := e.outlineFace(it.text.Face), it.text.Glyphs[0].GID
+	o := f.outline(gid)
+	if o.yMin != -200 || o.yMax != 800 || len(o.segments) == 0 {
+		t.Errorf("the Ahem square spans %v to %v in %d segments", o.yMin, o.yMax, len(o.segments))
+	}
+	if f.outline(gid) != o || f.held != len(o.segments) {
+		t.Errorf("the outline is read twice, %d segments held", f.held)
+	}
+	f.held = maxHeldSegments
+	other := f.outline(0)
+	if len(f.glyphs) != 1 || f.held != len(other.segments) {
+		t.Errorf("%d outlines and %d segments held past the limit", len(f.glyphs), f.held)
+	}
+}
+
+// TestBackgroundClip_TextOfALongInline locks that each fragment of an
+// inline box clips its background to the glyphs of the lines that reach it,
+// not to the whole text of the box, and that an inline block beside the box
+// clips nothing.
+func TestBackgroundClip_TextOfALongInline(t *testing.T) {
+	const lines = 200
+	in := inlineSty(bg(lime), clipText, transparent)
+	e, rb := engineBoxes(t, doc(el(sty(), el(in, txt(in, strings.TrimSpace(strings.Repeat("XX ", lines)))))), page(20, 5000))
+	b := kid(t, rb, 0, 0)
+	if len(b.lines) != lines {
+		t.Fatalf("%d lines, want %d", len(b.lines), lines)
+	}
+	p := &painter{e: e}
+	l := b.lines[lines/2]
+	clip := p.textClip(l.frags[0].box, typeset.Rect{X: l.x, Y: l.y, Width: l.w, Height: l.h})
+	squares := 0
+	for _, op := range clip.Ops {
+		if op.Kind == typeset.MoveTo {
+			squares++
+		}
+	}
+	if squares != 2 {
+		t.Errorf("a line of two glyphs is clipped to %d", squares)
+	}
+	ib := sty(display(css.InlineBlock), transparent, func(s *css.Style) {
+		s.Position, s.Left = css.Relative, css.Pts(px(-10))
+	})
+	root := doc(el(sty(width(30)), el(in, txt(in, "X ")), el(ib, txt(ib, "X"))))
+	assertPixels(t, run(t, root, page(30, 20)), 1, rowsOf("GGGGGGGGGG____________________", 10, 10))
+}

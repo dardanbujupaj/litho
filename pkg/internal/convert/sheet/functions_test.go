@@ -3,6 +3,8 @@ package sheet
 import (
 	"context"
 	"fmt"
+	"math"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -620,10 +622,21 @@ func TestFunctions_Subtotal(t *testing.T) {
 	if want := []string{"29", "27.5", "6", "5", "1.5", "1031.5"}; !slices.Equal(got, want) {
 		t.Errorf("subtotals = %v, want %v", got, want)
 	}
-	for f, want := range map[string]bool{"SUBTOTAL(9,A1)": true, "1+subtotal(9,A1)": true, "SUM(A1)": false, "": false} {
+}
+
+// TestCallsSubtotal finds a call of SUBTOTAL or AGGREGATE in any case and at
+// any depth, and takes no memory to look for it.
+func TestCallsSubtotal(t *testing.T) {
+	for f, want := range map[string]bool{
+		"SUBTOTAL(9,A1)": true, "1+subtotal(9,A1)": true, "IF(A1,Aggregate(9,5,B1),0)": true,
+		"SUM(A1)": false, "SUBTOTAL": false, "SUBTOTALS(1)": false, "\"é\"&LEN(A1)": false, "(": false, "": false,
+	} {
 		if CallsSubtotal(f) != want {
 			t.Errorf("CallsSubtotal(%q) = %v", f, !want)
 		}
+	}
+	if n := testing.AllocsPerRun(10, func() { CallsSubtotal("round(sum(a1:a200)*if(b7>0,b7,1),2)") }); n != 0 {
+		t.Errorf("%v allocations, want none", n)
 	}
 }
 
@@ -707,13 +720,159 @@ func TestFunctions_SortedLookup(t *testing.T) {
 // TestFunctions_LongTexts refuses the texts past what a cell holds before it
 // makes them.
 func TestFunctions_LongTexts(t *testing.T) {
-	doc := functionsDoc(`REPT("ab",16383)`, `REPT("ab",16384)`, `SUBSTITUTE(H101,"a",H101)`, `CONCATENATE(H101,H101)`, `TEXTJOIN(H101,TRUE,A1:A14)`, `TEXTJOIN("",FALSE,A1:XFD1048576)`, `LEN(H101)`)
+	doc := functionsDoc(`REPT("ab",16383)`, `REPT("ab",16384)`, `SUBSTITUTE(H101,"a",H101)`, `CONCATENATE(H101,H101)`, `TEXTJOIN(H101,TRUE,A1:A14)`, `TEXTJOIN(",",FALSE,A1:XFD1048576)`, `LEN(H101)`)
 	doc.ExcelRules = true
 	got := computedFunctions(t, doc)
 	want := []string{strconv.Quote(strings.Repeat("ab", 16383)), errValue, errValue, errValue, errValue, errValue, "32766"}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("formula %d = %.40s, want %.40s", i, got[i], want[i])
+		}
+	}
+}
+
+// TestFunctions_WithinTheirBounds computes what no bound of the application
+// stands against: a text of few characters joined from many empty cells, a
+// criterion of 255 characters that take more bytes, and a number rounded past
+// its digits.
+func TestFunctions_WithinTheirBounds(t *testing.T) {
+	doc := functionsDoc(`TEXTJOIN("",FALSE,C1:C1048576)`, `COUNTIF(A1:A14,REPT("é",255))`, `COUNTIF(A1:A14,REPT("é",256))`, "ROUND(1234,-400)", "FIXED(1234,-400)")
+	doc.ExcelRules = true
+	if got, want := computedFunctions(t, doc), []string{`"onetwodeuxfivekeykey2"`, "0", "empty", "0", `"0"`}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+}
+
+// TestFunctions_DeepAndLong computes a formula that nests more parentheses than
+// the formulas its cells reach from one another may, directly and from another
+// cell, and one of 8,192 characters that take more bytes.
+func TestFunctions_DeepAndLong(t *testing.T) {
+	nested := strings.Repeat("(1+", 200) + "1" + strings.Repeat(")", 200)
+	doc := functionsDoc(nested, "H101+1", `LEN("`+strings.Repeat("é", 8000)+`")`, strings.Repeat("(1+", 300)+"1"+strings.Repeat(")", 300))
+	doc.ExcelRules = true
+	if got, want := computedFunctions(t, doc), []string{"201", "202", "8000", "empty"}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+}
+
+// TestFunctions_SpaceAfterAReference reads a reference and a name that a space
+// follows whole.
+func TestFunctions_SpaceAfterAReference(t *testing.T) {
+	doc := functionsDoc("B5 +1", "B5  *2 - D1", "$B$5 >8", "SUM(B4:B5 )", "SUM (B1:B5) +1", "Rate +1", "S!B5 +1")
+	doc.Names = []DefinedName{{Name: "Rate", Sheet: -1, Formula: "S!$B$4"}}
+	if got, want := computedFunctions(t, doc), []string{"10", "16.5", "TRUE", "14", "20", "6", "10"}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+}
+
+// TestFunctions_Signs reads any run of signs, and of names that each hold one,
+// on a stack that does not grow with them.
+func TestFunctions_Signs(t *testing.T) {
+	const names = 100
+	run := strings.Repeat("-", 8000)
+	doc := functionsDoc("-B5", "--B5", "-+-+-B5", "--A11", "+A1", "--A1", "2^--2", "--5%", run+"B5", "N0")
+	for i := range names {
+		next := "S!$B$5"
+		if i < names-1 {
+			next = fmt.Sprintf("N%d", i+1)
+		}
+		doc.Names = append(doc.Names, DefinedName{Name: fmt.Sprintf("N%d", i), Sheet: -1, Formula: run + next})
+	}
+	if got, want := computedFunctions(t, doc), []string{"-9", "9", "-9", "10", `"apple"`, "#VALUE!", "4", "0.05", "9", "9"}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+}
+
+// TestFunctions_TextsThatAreNoNumbers keeps from arithmetic the texts Go alone
+// reads as numbers.
+func TestFunctions_TextsThatAreNoNumbers(t *testing.T) {
+	doc := functionsDoc(`"nan"+1`, `"inf"+1`, `"-Infinity"+1`, `"0x1p4"+1`, `" 1.5e1 "+1`)
+	if got, want := computedFunctions(t, doc), []string{"#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "16"}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+}
+
+// TestFunctions_AfterUnknownNames computes a function first called after more
+// unknown ones than the evaluator keeps.
+func TestFunctions_AfterUnknownNames(t *testing.T) {
+	formulas := make([]string, 0, maxKeptFunctions+2)
+	for i := range maxKeptFunctions + 1 {
+		formulas = append(formulas, fmt.Sprintf("MADE.UP%d(1)", i))
+	}
+	got := computedFunctions(t, functionsDoc(append(formulas, `LEN("four")`)...))
+	if last := got[len(got)-1]; last != "4" {
+		t.Errorf("LEN after %d unknown functions gives %s, want 4", len(formulas), last)
+	}
+}
+
+// TestFunctions_TextRepeated refuses a text that a format would repeat past what
+// a cell holds, without making it.
+func TestFunctions_TextRepeated(t *testing.T) {
+	doc := functionsDoc(`TEXT(REPT("ab",10000),"`+strings.Repeat("@", 1000)+`")`, `LEN(TEXT(REPT("ab",10000),"@"))`, `TEXT("ab","@@@")`)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := computedFunctions(t, doc)
+	runtime.ReadMemStats(&after)
+	if want := []string{"#VALUE!", "20000", `"ababab"`}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 4<<20 {
+		t.Errorf("%d bytes allocated, want 4 MB at most: the text takes 20 MB", n)
+	}
+}
+
+// TestDisplay_RepeatedText fails a conversion whose budget does not hold the
+// text a format makes of a cell's.
+func TestDisplay_RepeatedText(t *testing.T) {
+	st := &Style{Format: strings.Repeat("@", 200), Align: Alignment{Wrap: true}}
+	doc := newDoc(&Sheet{Name: "S", Rows: []Row{{Cells: []Cell{textCell(0, strings.Repeat("ab ", 30000), st)}}}})
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 8 << 20})
+	defer done()
+	b := newBuilder(ctx, doc, nil, office.Options{})
+	g := newGrid(ctx, doc, doc.Sheets[0])
+	pb := &pageBuilder{builder: b, g: g}
+	cell := &doc.Sheets[0].Rows[0].Cells[0]
+	if _, ok := pb.display(&unit{cell: cell, st: st, w: 100, h: 12}, false); ok {
+		t.Error("the text is made, want the budget to refuse it")
+	}
+	if ctx.Err() == nil {
+		t.Error("the conversion goes on, want the refusal to stop it")
+	}
+}
+
+// TestFunctions_NoFiniteCell reads a cell whose number is not one as an error,
+// which the functions that sort, count and convert numbers pass on.
+func TestFunctions_NoFiniteCell(t *testing.T) {
+	formulas := []string{
+		"LARGE(I201:I203,1)", "MODE(I201:I203)", "AGGREGATE(14,4,I201:I203,1)", "DEC2BIN(I201)", "PERCENTRANK(I201:I203,1)", `FIND("a","aa",I201)`,
+		"IRR()", "NPV()",
+	}
+	doc := functionsDoc(formulas...)
+	doc.ExcelRules = true
+	for i, n := range []float64{math.NaN(), 1, 1} {
+		doc.Sheets[0].Rows = append(doc.Sheets[0].Rows, Row{Index: 200 + i, Cells: []Cell{numCell(8, n, nil)}})
+	}
+	e := newFormulaEval(t.Context(), doc)
+	for i, f := range formulas {
+		v, _ := e.compute([3]int{0, 100 + i, 7})
+		want := errNum
+		if i > 5 {
+			want = "empty"
+		}
+		if got := shownValue(v.v); got != want {
+			t.Errorf("%s = %s, want %s", f, got, want)
+		}
+	}
+}
+
+// TestFunctions_CountsWhatTheyRead counts the empty cells a join walks and the
+// ranges a conditional function reads for each cell.
+func TestFunctions_CountsWhatTheyRead(t *testing.T) {
+	doc := functionsDoc(`TEXTJOIN(",",FALSE,Z1:Z100000)`, "COUNTIFS("+strings.Repeat("D1:D7,\">0\",", 99)+"D1:D7,\">0\")")
+	for i, least := range []int{100_000, 700} {
+		e := newFormulaEval(t.Context(), doc)
+		if e.compute([3]int{0, 100 + i, 7}); e.steps < least {
+			t.Errorf("formula %d counted %d steps, want %d", i, e.steps, least)
 		}
 	}
 }

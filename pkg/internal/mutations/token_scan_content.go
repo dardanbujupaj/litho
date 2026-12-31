@@ -3,12 +3,14 @@ package mutations
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
@@ -27,7 +29,7 @@ func (w *scanWalk) markPageContents(ctx context.Context, dict ast.PdfDict) {
 		return
 	}
 	_, hasParent := dict["Parent"]
-	if kind, _ := dict["Type"].(ast.PdfName); kind != "Page" && !hasParent {
+	if !hasParent && nameAllocFirst(ctx, w.alloc, w.doc, dict["Type"]) != "Page" {
 		return
 	}
 	switch v := contents.(type) {
@@ -61,14 +63,11 @@ func (w *scanWalk) markPageContents(ctx context.Context, dict ast.PdfDict) {
 //     (1,088 redactions), moves no outcome and no byte of any output: no
 //     sample there spells a removed run.
 func (w *scanWalk) markCharProcs(ctx context.Context, dict ast.PdfDict) {
-	if subtype, _ := dict["Subtype"].(ast.PdfName); subtype != "Type3" {
-		return
-	}
-	if kind, hasType := dict["Type"].(ast.PdfName); hasType && kind != "Font" {
-		return
-	}
 	procs, hasProcs := dict["CharProcs"]
-	if !hasProcs {
+	if !hasProcs || nameAllocFirst(ctx, w.alloc, w.doc, dict["Subtype"]) != "Type3" {
+		return
+	}
+	if kind := nameAllocFirst(ctx, w.alloc, w.doc, dict["Type"]); kind != "" && kind != "Font" {
 		return
 	}
 	for _, entry := range w.liveDict(ctx, procs) {
@@ -76,7 +75,7 @@ func (w *scanWalk) markCharProcs(ctx context.Context, dict ast.PdfDict) {
 		if !isRef || w.contents[ref.ObjectNum] {
 			continue
 		}
-		if obj, ok := w.resolve(ctx, ref); ok {
+		if obj, err := w.resolve(ctx, ref); err == nil {
 			if _, isStream := obj.(ast.PdfStream); isStream {
 				w.markContent(ctx, ref)
 			}
@@ -119,15 +118,15 @@ func (w *scanWalk) markContent(ctx context.Context, ref ast.PdfIndirectRef) ast.
 		w.rescanSkippedImage(ctx, ref.ObjectNum)
 		return nil
 	}
-	obj, ok := w.resolve(ctx, ref)
-	if !ok {
+	obj, err := w.resolve(ctx, ref)
+	if err != nil {
 		return nil
 	}
 	switch v := obj.(type) {
 	case ast.PdfStream:
-		data, ok := w.readStream(ctx, ref.ObjectNum, v, limits.MaxPageContentBytes(w.doc.Limits()))
-		if !ok {
-			w.unreadable[ref.ObjectNum] = true
+		data, err := w.readStream(ctx, ref.ObjectNum, v, limits.MaxPageContentBytes(w.doc.Limits()))
+		if err != nil {
+			w.unread(ref.ObjectNum, err)
 			return nil
 		}
 		w.scanContentStrings(ctx, ref.ObjectNum, data)
@@ -143,12 +142,12 @@ func (w *scanWalk) markContent(ctx context.Context, ref ast.PdfIndirectRef) ast.
 // A Type 3 glyph description is a content stream whose dictionary says
 // nothing of it, so it is recognised from the font that names it instead
 // (see [scanWalk.markCharProcs]).
-func isContentStreamDict(dict ast.PdfDict) bool {
-	if subtype, _ := dict["Subtype"].(ast.PdfName); subtype == "Form" {
+func isContentStreamDict(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, dict ast.PdfDict) bool {
+	if nameAllocFirst(ctx, alloc, doc, dict["Subtype"]) == "Form" {
 		return true
 	}
-	kind, isInt := dict["PatternType"].(ast.PdfInt)
-	return isInt && kind == 1
+	kind, _ := resolvedNumber(ctx, alloc, doc, dict["PatternType"])
+	return kind == 1
 }
 
 // scanContentStrings looks for the tokens in the string operands of a content
@@ -159,10 +158,12 @@ func isContentStreamDict(dict ast.PdfDict) bool {
 // (ISO 32000-1, 7.3.4), and a TJ array splits a run between strings with
 // kerning between them (9.4.3), so "<534543524554> Tj" and "[(SEC) -20 (RET)]
 // TJ" both draw SECRET while neither holds those bytes. Each string operand is
-// compared after the parser decodes it, a TJ array's strings are compared
+// compared after the parser decodes it, an array's strings are compared
 // joined, and a string inside a dictionary operand, a marked-content
 // property list's /ActualText among them (14.9.4), is compared as a text
-// string.
+// string. The strings are read without the operators ([writtenStrings]): a
+// viewer draws the text of a stream whose damage ends a content parse, so a copy
+// there is a copy, while one that holds none stops no redaction.
 //
 // The bytes are compared as they are. A font whose encoding maps them to other
 // characters draws other text, which this does not decode: the scan is a check
@@ -176,56 +177,34 @@ func isContentStreamDict(dict ast.PdfDict) bool {
 //     addressee (govdocs thread_000_000316.pdf, thread_100_100666.pdf,
 //     pdfjs issue11532.pdf among them).
 func (w *scanWalk) scanContentStrings(ctx context.Context, objNum int, data []byte) {
-	ops, err := content.ParseStreamData(ctx, data)
+	runs, _ := w.outsideSamples(ctx, objNum, data)
+	if w.err != nil {
+		return
+	}
+	var joined strings.Builder
+	last := 0
+	err := writtenStrings(ctx, runs, func(s ast.PdfString, array int) {
+		w.matchText(objNum, string(s), "stream")
+		w.matchText(objNum, document.DecodePdfString(s), "stream")
+		if array == 0 {
+			return
+		}
+		if array != last {
+			w.matchText(objNum, joined.String(), "stream")
+			joined.Reset()
+			last = array
+		}
+		joined.WriteString(string(s))
+	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			w.err = ctxErr
 			return
 		}
-		// The byte comparison of scanStreamData already read the stream, and
-		// a stream the parser cannot read has no operands to compare.
-		w.doc.Logger.Debug("token scan: content stream could not be parsed",
-			slog.Int("object", objNum), slog.Any("err", err))
+		w.unread(objNum, fmt.Errorf("reading its strings: %w", err))
 		return
 	}
-	for _, op := range ops {
-		for _, operand := range op.Operands {
-			w.scanOperand(objNum, operand, 0)
-		}
-		if op.Operator != "TJ" || len(op.Operands) == 0 {
-			continue
-		}
-		if arr, isArr := op.Operands[0].(ast.PdfArray); isArr {
-			var joined strings.Builder
-			for _, item := range arr {
-				if s, isStr := item.(ast.PdfString); isStr {
-					joined.WriteString(string(s))
-				}
-			}
-			w.matchText(objNum, joined.String())
-		}
-	}
-}
-
-// scanOperand compares the strings one content stream operand holds.
-func (w *scanWalk) scanOperand(objNum int, operand ast.PdfObject, depth int) {
-	if depth > maxScanDepth {
-		w.unreadable[objNum] = true
-		return
-	}
-	switch v := operand.(type) {
-	case ast.PdfString:
-		w.matchText(objNum, string(v))
-		w.matchText(objNum, document.DecodePdfString(v))
-	case ast.PdfArray:
-		for _, item := range v {
-			w.scanOperand(objNum, item, depth+1)
-		}
-	case ast.PdfDict:
-		for _, item := range v {
-			w.scanOperand(objNum, item, depth+1)
-		}
-	}
+	w.matchText(objNum, joined.String(), "stream")
 }
 
 // matchContentBytes looks for the tokens in the decoded bytes of a content
@@ -262,39 +241,53 @@ func (w *scanWalk) scanOperand(objNum int, operand ast.PdfObject, depth int) {
 //     ("600600" in pdfjs bug1077808.pdf, "asa" and "ofa" in
 //     issue10614.pdf) and still refuse over copies a text operator draws.
 func (w *scanWalk) matchContentBytes(ctx context.Context, objNum int, stream ast.PdfStream, data []byte) {
-	if w.readAsData[objNum] || !bytes.Contains(data, []byte("BI")) || !bytes.Contains(data, []byte("ID")) {
+	if w.readAsData[objNum] {
 		w.matchBytes(objNum, data, "stream")
 		return
+	}
+	runs, skipped := w.outsideSamples(ctx, objNum, data)
+	if skipped {
+		w.inlineSkipped[objNum] = stream
+	}
+	for _, run := range runs {
+		w.matchBytes(objNum, run, "stream")
+	}
+}
+
+// outsideSamples returns the runs of data, the decoded bytes of a content
+// stream, around the samples of its inline images, and whether it holds any.
+func (w *scanWalk) outsideSamples(ctx context.Context, objNum int, data []byte) ([][]byte, bool) {
+	if !bytes.Contains(data, []byte("BI")) || !bytes.Contains(data, []byte("ID")) {
+		return [][]byte{data}, false
 	}
 	spans, err := content.InlineImageSamples(ctx, data)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			w.err = ctxErr
-			return
+			return nil, false
 		}
 		w.doc.Logger.Debug("token scan: inline images could not be read",
 			slog.Int("object", objNum), slog.Any("err", err))
 		spans = nil
 	}
-	if len(spans) > 0 {
-		w.inlineSkipped[objNum] = stream
-	}
+	var runs [][]byte
 	from := 0
 	for _, span := range spans {
 		if span.Start < from || span.End > len(data) {
 			continue
 		}
-		w.matchBytes(objNum, data[from:span.Start], "stream")
+		runs = append(runs, data[from:span.Start])
 		from = span.End
 	}
-	w.matchBytes(objNum, data[from:], "stream")
+	return append(runs, data[from:]), len(spans) > 0
 }
 
-// matchText records a hit in objNum's stream for each token text contains.
-func (w *scanWalk) matchText(objNum int, text string) {
-	for _, tok := range w.tokens {
-		if strings.Contains(text, tok) {
-			w.hits[TokenHit{ObjectNum: objNum, Token: tok, Where: "stream"}] = true
-		}
-	}
+// matchText records a hit at objNum for each token text contains.
+func (w *scanWalk) matchText(objNum int, text, where string) {
+	matchTokens(w.tokens, text, w.hit(objNum, where))
+}
+
+// hit returns what records a hit at objNum.
+func (w *scanWalk) hit(objNum int, where string) func(token string) {
+	return func(token string) { w.hits[TokenHit{ObjectNum: objNum, Token: token, Where: where}] = true }
 }

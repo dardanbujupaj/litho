@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // DrawStyles indexes the drawing styles of a document (ODF 1.3, Part 3,
@@ -58,7 +59,7 @@ type Gradient struct {
 	Border float64
 	// Stops are LibreOffice's loext:gradient-stop children, a gradient of
 	// more than two colours by svg:offset, nil when the gradient has
-	// none; they replace Start and End when set.
+	// fewer than two; they replace Start and End when set.
 	Stops []GradientStop
 }
 
@@ -86,7 +87,6 @@ type Hatch struct {
 	// (19.134); Rotation draw:rotation in degrees, counterclockwise
 	// (19.209), read without a unit as tenths of a degree in every
 	// document, as LibreOffice reads it.
-
 	Color    Color
 	Distance float64
 	Rotation float64
@@ -123,9 +123,10 @@ type StrokeDash struct {
 // ([smallestDash]), so as many run past the longest page.
 const maxDashDots = 10_000
 
-// NewDrawStyles indexes the drawing styles of p: those of styles.xml's
-// office:styles, then content.xml's, which LibreOffice never writes but a
-// flat document's one tree holds.
+// NewDrawStyles indexes the drawing styles of p: those of the
+// office:styles and office:automatic-styles of styles.xml, then of
+// content.xml, where LibreOffice never writes any; a flat document's one
+// tree is read once.
 func NewDrawStyles(p *Package) *DrawStyles {
 	d := &DrawStyles{
 		Gradients: map[string]*Gradient{}, Opacities: map[string]*Gradient{}, Hatches: map[string]*Hatch{},
@@ -144,7 +145,8 @@ func NewDrawStyles(p *Package) *DrawStyles {
 	return d
 }
 
-// add records the drawing styles of an office:styles element.
+// add records the drawing styles of an office:styles or
+// office:automatic-styles element.
 func (d *DrawStyles) add(sec *Element) {
 	if sec == nil {
 		return
@@ -202,23 +204,23 @@ func parseGradient(el *Element, opacity, legacy bool) *Gradient {
 		g.Style = "linear"
 	}
 	if v, ok := Percent(el.A(NSDraw, "cx")); ok {
-		g.CX = clamp01(v)
+		g.CX = numeric.Unit(v)
 	}
 	if v, ok := Percent(el.A(NSDraw, "cy")); ok {
-		g.CY = clamp01(v)
+		g.CY = numeric.Unit(v)
 	}
 	if v, ok := ParseAngle(el.A(NSDraw, "angle"), legacy); ok {
 		g.Angle = v
 	}
 	if v, ok := Percent(el.A(NSDraw, "border")); ok {
-		g.Border = clamp01(v)
+		g.Border = numeric.Unit(v)
 	}
 	if opacity {
 		if v, ok := Percent(el.A(NSDraw, "start")); ok {
-			g.StartValue = clamp01(v)
+			g.StartValue = numeric.Unit(v)
 		}
 		if v, ok := Percent(el.A(NSDraw, "end")); ok {
-			g.EndValue = clamp01(v)
+			g.EndValue = numeric.Unit(v)
 		} else {
 			g.EndValue = 0
 		}
@@ -245,7 +247,7 @@ func parseGradient(el *Element, opacity, legacy bool) *Gradient {
 		if !ok {
 			continue
 		}
-		g.Stops = append(g.Stops, GradientStop{Offset: clamp01(off), Color: c})
+		g.Stops = append(g.Stops, GradientStop{Offset: numeric.Unit(off), Color: c})
 	}
 	if len(g.Stops) < 2 {
 		g.Stops = nil
@@ -256,7 +258,7 @@ func parseGradient(el *Element, opacity, legacy bool) *Gradient {
 // intensity scales a colour by an intensity in [0, 1], as LibreOffice
 // draws draw:start-intensity and draw:end-intensity: towards black.
 func intensity(c Color, v float64) Color {
-	v = clamp01(v)
+	v = numeric.Unit(v)
 	f := func(x uint8) uint8 { return uint8(math.Round(float64(x) * v)) }
 	return Color{R: f(c.R), G: f(c.G), B: f(c.B)}
 }
@@ -289,9 +291,6 @@ func parseDash(el *Element) *StrokeDash {
 	s.Dots1Length, s.Dots2Length, s.Distance = out[0], out[1], out[2]
 	return s
 }
-
-// clamp01 returns v clamped to [0, 1].
-func clamp01(v float64) float64 { return math.Max(0, math.Min(1, v)) }
 
 // maxAngle bounds an angle read, in its unit: 1e9. Anti-DoS guard, not
 // spec-mandated: past it the remainder of a turn loses its precision.

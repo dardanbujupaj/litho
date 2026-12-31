@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // maxFootnotesPerPage bounds the footnote bodies one page's footnote area
@@ -92,10 +94,14 @@ type footState struct {
 	spans map[*colSet]colSpan
 	// spanSeq counts the spans recorded, so a tie goes to the latest.
 	spanSeq int
-	// order maps a call to its index in calls, and memo keeps the heights
-	// of the areas set in columns ([engine.measureArea]).
-	order map[*box]int
-	memo  map[areaMemoKey]float64
+	// order maps a call in columns to its index in bodies, the order the
+	// layout met the calls in, and memo keeps the heights of areas
+	// ([engine.measureArea]).
+	order  map[*box]int
+	bodies []stackedBody
+	memo   map[areaMemoKey]float64
+	// stack is how the bodies that stack fill an area.
+	stack noteStack
 	// passes and relayouts count the layouts the areas set in columns
 	// took to balance them, against [maxBalanceLayouts] and
 	// [maxRelayouts].
@@ -152,7 +158,7 @@ func (e *engine) footAt(p int) *footPage {
 // footnote that found no room closed it (CSS GCPM 3, 3.4.2), top being
 // the page's flow position.
 func (e *engine) usableH(p int, pb PageBox, top float64) float64 {
-	_, h := areaOf(pb)
+	_, h := pb.Area()
 	if e.foot == nil || p >= len(e.foot.pages) {
 		return h
 	}
@@ -230,18 +236,18 @@ func (e *engine) layoutArea(p int, calls []*box, st *css.Style) *box {
 	return area
 }
 
-// maxAreaMemo bounds the heights of footnote areas set in columns
-// [engine.measureArea] keeps: 1,024. Anti-DoS guard, not spec-mandated: a
-// page tries one list of bodies for each body it places, and a list past
-// the cap is laid out each time it is measured.
+// maxAreaMemo bounds the heights of footnote areas [engine.measureArea]
+// keeps: 1,024. Memory guard, not spec-mandated: a list past the cap is
+// laid out each time it is measured.
 const maxAreaMemo = 1024
 
-// areaMemoCost is the memory one kept height takes: its key, the call
-// indices of its list, and its map slot.
+// areaMemoCost is the memory one kept height takes: its key and its map
+// slot, the call indices of its list apart. A call met in columns costs as
+// much, its slot in [footState.order] and its [stackedBody].
 const areaMemoCost = 64
 
-// areaMemoKey names a footnote area set in columns: its page area width,
-// its style and the indices in [footState.calls] of its bodies' calls.
+// areaMemoKey names a footnote area: its page area width, its style and the
+// indices in [footState.bodies] of its bodies.
 type areaMemoKey struct {
 	w     float64
 	st    *css.Style
@@ -250,21 +256,18 @@ type areaMemoKey struct {
 
 // measureArea returns the height of the footnote area of page p holding
 // the bodies of calls, styled st, less the room a Writer paragraph leaves
-// below its last line ([writerNoteSlack]). An area set in columns
-// ([FootnoteRule.Columns]) balances its columns at each layout, and the
-// columns of a page are laid out again for each body they place: its
-// height is kept by its bodies and width.
+// below its last line ([writerNoteSlack]). The columns of a page are laid
+// out again for each body they place and for each height that balancing
+// tries, so the height of an area of calls in columns is the sum of what
+// each body adds to it ([engine.stackedHeight]), or is kept by its bodies
+// and width.
 func (e *engine) measureArea(p int, calls []*box, st *css.Style) float64 {
 	f := e.foot
-	if e.areaSet(p, calls) == nil {
+	if len(f.order) == 0 {
 		return e.areaHeightOf(p, calls, st)
 	}
-	if f.order == nil {
-		f.order = make(map[*box]int, len(f.calls))
-		for i, c := range f.calls {
-			f.order[c] = i
-		}
-		e.charge(int64(len(f.calls))*areaMemoCost, "footnote areas")
+	if h, ok := e.stackedHeight(p, calls, st); ok {
+		return h
 	}
 	b := make([]byte, 0, 4*len(calls))
 	for _, c := range calls {
@@ -445,10 +448,10 @@ func (e *engine) placeNote(p int, call *box, bottom float64, later bool) (ok, ro
 	if len(fp.calls) >= maxFootnotesPerPage {
 		return false, false
 	}
-	calls := append(slices.Clone(fp.calls), call)
+	calls := e.with(p, fp, call)
 	st := e.areaStyle(p)
 	first := later && len(fp.calls) == 0
-	_, ah := areaOf(e.box(p))
+	_, ah := e.box(p).Area()
 	if mh, ok := specMax(st.MaxHeight, ah); ok && !first {
 		free := *st
 		free.MaxHeight = css.Dimension{Kind: css.None}
@@ -459,7 +462,7 @@ func (e *engine) placeNote(p int, call *box, bottom float64, later bool) (ok, ro
 	h := e.shownH(fp, e.measureArea(p, calls, st)) + e.ruleRoom(p)
 	used := max(bottom-e.pageTop(p), 0)
 	if used+h+fp.nh > ah+eps && !(first && used <= eps) && !f.forcing {
-		if !later && e.splitNote(p, call, calls, ah-used-fp.nh-e.ruleRoom(p)) {
+		if !later && e.splitNote(p, call, append(slices.Clone(fp.calls), call), ah-used-fp.nh-e.ruleRoom(p)) {
 			return true, false
 		}
 		return false, true
@@ -668,14 +671,17 @@ func (e *engine) noteLine(p *ifcPara, start, end int, l *lineBox) {
 	if f == nil || !e.paginating() {
 		return
 	}
-	for _, o := range p.opens {
+	for _, o := range posFrom(p.opens, start) {
+		if o.pos > end {
+			break
+		}
 		call := o.box
 		if c, ok := e.cloneOf[call]; ok {
 			// The copy of a call on a first formatted line places the
 			// call's body.
 			call = c
 		}
-		if call.fnBody == nil || o.pos < start || o.pos >= end && (o.pos != end || end != p.n) {
+		if call.fnBody == nil || o.pos == end && end != p.n {
 			continue
 		}
 		if e.cols != nil {
@@ -720,6 +726,11 @@ func (e *engine) noteCall(call *box, top, bottom float64) {
 // footnote area leaves.
 func (e *engine) noteColumnCall(call *box, top, bottom float64) {
 	f := e.foot
+	e.meet(call)
+	if e.stays(call, top, bottom) {
+		delete(f.tried, call)
+		return
+	}
 	e.unplace(call)
 	page := e.pageOf(top + eps)
 	if p, ok := f.tried[call]; ok && p != page {
@@ -831,7 +842,7 @@ func (e *engine) paintNotes() {
 // pb, starts on its page, in the page area's coordinates: under the
 // footnote separator and its spaces, as [engine.assembleNotes] places it.
 func (e *engine) areaOrigin(k int, pb PageBox) float64 {
-	_, ah := areaOf(pb)
+	_, ah := pb.Area()
 	fp := &e.foot.pages[k]
 	top := ah - fp.h - fp.shift()
 	if r := pb.FootnoteRule; r != nil {
@@ -942,26 +953,26 @@ func (e *engine) assembleNotes(pg *typeset.Page, k int, pb PageBox, used map[*ty
 	for _, fr := range frags {
 		markTree(fr, used)
 	}
-	_, ah := areaOf(pb)
+	_, ah := pb.Area()
 	top := pb.Margin[css.Top] + ah - fp.h
 	e.paintFootnoteRule(pg, pb, top)
 	if r := pb.FootnoteRule; r != nil {
 		top += r.SpaceAbove + r.Thickness + r.SpaceBelow
 	}
 	g := &typeset.Group{
-		Transform: typeset.Matrix{A: 1, D: 1, E: pb.Margin[css.Left], F: top - fp.shift()},
+		Transform: typeset.Translate(pb.Margin[css.Left], top-fp.shift()),
 		Opacity:   1,
 		Content:   frags,
 	}
 	if fp.split != nil || fp.cont != nil {
 		w := e.areaW(k)
 		y0, y1 := max(lo, -ah), min(hi, 2*ah)
-		g.Clip = &typeset.Path{Ops: rectOps(typeset.Rect{X: -w, Y: y0, Width: float64(3 * w), Height: max(y1-y0, 0)})}
+		g.Clip = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: -w, Y: y0, Width: float64(3 * w), Height: max(y1-y0, 0)})}
 	}
 	pg.Content = append(pg.Content, g)
 	if r := pb.FootnoteRule; fp.split != nil && r != nil && r.Notice != nil && len(r.Notice.Content) > 0 {
 		pg.Content = append(pg.Content, &typeset.Group{
-			Transform: typeset.Matrix{A: 1, D: 1, E: pb.Margin[css.Left], F: top - fp.shift() + fp.cut},
+			Transform: typeset.Translate(pb.Margin[css.Left], top-fp.shift()+fp.cut),
 			Opacity:   1,
 			Content:   slices.Clone(r.Notice.Content),
 		})
@@ -1033,6 +1044,12 @@ func (e *engine) noteSignature() float64 {
 		sig += float64(float64(p+1) * (fp.h + 2*fp.nh))
 	}
 	return sig
+}
+
+// warnNotesMoved reports that the footnotes called in what, columns or a
+// table's cells at y, still moved when it had been laid out passes times.
+func (e *engine) warnNotesMoved(what string, passes int, y float64) {
+	e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("the footnotes called in %s still moved after %d layouts and keep their last places", what, passes), y)
 }
 
 // footSnapshot is the footnote state of the bodies placed so far, which a

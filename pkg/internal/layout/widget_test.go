@@ -98,16 +98,16 @@ func TestWidget_AccentContrast(t *testing.T) {
 	gray := func(v float64) *css.Style {
 		return &css.Style{AccentColor: &css.Color{R: v / 255, G: v / 255, B: v / 255, A: 1}}
 	}
-	if th := themeOf(gray(148)); th.box != lightWidgets.box || th.tick != hexColor(0xffffff) {
+	if th := themeOf(gray(148)); th.box != lightWidgets.box || th.tick != typeset.RGB(0xffffff) {
 		t.Errorf("gray 148 (contrast 3.03): box %v tick %v, want the light box and a white tick", th.box, th.tick)
 	}
 	if th := themeOf(gray(156)); th.box != darkWidgets.box || th.tick != darkWidgets.tick {
 		t.Errorf("gray 156 (contrast 2.75): box %v tick %v, want the dark ones", th.box, th.tick)
 	}
-	if th := themeOf(&css.Style{}); th.accent != hexColor(0x0075ff) {
+	if th := themeOf(&css.Style{}); th.accent != typeset.RGB(0x0075ff) {
 		t.Errorf("default accent %v, want #0075ff", th.accent)
 	}
-	if th := themeOf(&css.Style{DarkScheme: true}); th.field != hexColor(0x3b3b3b) || th.accent != hexColor(0x99c8ff) {
+	if th := themeOf(&css.Style{DarkScheme: true}); th.field != typeset.RGB(0x3b3b3b) || th.accent != typeset.RGB(0x99c8ff) {
 		t.Errorf("dark scheme: field %v accent %v", th.field, th.accent)
 	}
 }

@@ -3,6 +3,7 @@ package pdf
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 
@@ -47,7 +48,8 @@ const whiteVerdictBytes = 48
 // 3 paints nothing (ISO 32000-1, 9.3.6, Table 106), so an OCR layer stays
 // invisible without a rendering, and so does a glyph the page renders nothing
 // for. A glyph it cannot judge, the page failing to render, keeps its
-// judgement. It returns an error only when ctx ends.
+// judgement. It returns an error when ctx ends or a limit refuses the drawing
+// ([sceneRefused]).
 //
 // # Corpus evidence
 //
@@ -88,8 +90,10 @@ func (r *Reader) revealWhiteText(ctx context.Context, pg *document.Page, element
 }
 
 // whiteVerdicts returns the verdicts of pg's white glyphs, cached per page in
-// the document ([document.Document.CachedTextVisibility]). A page that cannot
-// be judged gets no verdict, logged at Debug, and keeps every judgement.
+// the document ([document.Document.CachedTextVisibility]). A page whose damage
+// keeps it from being judged gets no verdict, logged at Debug, and keeps every
+// judgement. One a limit refuses ([sceneRefused]) is an error: its white text may
+// show, and would be left out without a word.
 func (r *Reader) whiteVerdicts(ctx context.Context, pg *document.Page) (whiteVerdicts, error) {
 	objNum := pg.Ref.ObjectNum
 	if objNum > 0 {
@@ -103,6 +107,9 @@ func (r *Reader) whiteVerdicts(ctx context.Context, pg *document.Page) (whiteVer
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
+		}
+		if sceneRefused(err) {
+			return nil, fmt.Errorf("drawing the page to tell whether its white text shows: %w", err)
 		}
 		r.logger().Debug("text visibility: page left unjudged, white text keeps its judgement",
 			slog.Int("page_object", objNum), slog.Any("err", err))
@@ -128,7 +135,11 @@ func (r *Reader) judgeWhiteText(ctx context.Context, pg *document.Page) (whiteVe
 	var runs [][]int
 	var region [4]float64
 	for _, run := range sceneRuns(s.elements, func(i int) bool { return s.elements[i].Invisible && s.whiteFills[i] }) {
-		if !s.paintedUnder(run) {
+		painted, err := s.paintedUnder(ctx, run)
+		if err != nil {
+			return nil, err
+		}
+		if !painted {
 			continue
 		}
 		runs = append(runs, run)

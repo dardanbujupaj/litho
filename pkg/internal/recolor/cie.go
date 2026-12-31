@@ -1,31 +1,15 @@
 package recolor
 
-import "math"
+import (
+	"math"
 
-// d50 is the PCS illuminant (ICC.1:2010, 7.2.16).
-var d50 = [3]float64{0.9642, 1.0, 0.8249}
+	"github.com/gotenberg/litho/pkg/internal/graphics/cie"
+)
 
-// bradford is the Bradford cone response matrix, the chromatic adaptation
-// ICC.1:2010, Annex E recommends.
-var bradford = [9]float64{
-	0.8951, 0.2664, -0.1614,
-	-0.7502, 1.7135, 0.0367,
-	0.0389, -0.0685, 1.0296,
-}
+// d50 is the PCS illuminant.
+var d50 = cie.D50
 
-var bradfordInv = [9]float64{
-	0.9869929, -0.1470543, 0.1599627,
-	0.4323053, 0.5183603, 0.0492912,
-	-0.0085287, 0.0400428, 0.9684867,
-}
-
-func mul3(m [9]float64, v [3]float64) [3]float64 {
-	return [3]float64{
-		float64(m[0]*v[0]) + float64(m[1]*v[1]) + float64(m[2]*v[2]),
-		float64(m[3]*v[0]) + float64(m[4]*v[1]) + float64(m[5]*v[2]),
-		float64(m[6]*v[0]) + float64(m[7]*v[1]) + float64(m[8]*v[2]),
-	}
-}
+func mul3(m [9]float64, v [3]float64) [3]float64 { return cie.Apply(m, v) }
 
 // adaptToD50 moves XYZ relative to the white point white to XYZ relative to
 // D50, by the Bradford transform.
@@ -33,29 +17,18 @@ func adaptToD50(xyz, white [3]float64) [3]float64 {
 	if white == d50 {
 		return xyz
 	}
-	src := mul3(bradford, white)
-	dst := mul3(bradford, d50)
-	cone := mul3(bradford, xyz)
+	src := mul3(cie.Bradford, white)
+	dst := mul3(cie.Bradford, d50)
+	cone := mul3(cie.Bradford, xyz)
 	for i := range cone {
 		if src[i] != 0 {
 			cone[i] *= dst[i] / src[i]
 		}
 	}
-	return mul3(bradfordInv, cone)
+	return mul3(cie.BradfordInverse, cone)
 }
 
-// labToXYZ is the CIE 1976 L*a*b* to XYZ conversion relative to white, as
-// ISO 32000-1, 8.6.5.4 states it for a Lab colour space.
-func labToXYZ(l, a, b float64, white [3]float64) [3]float64 {
-	g := func(x float64) float64 {
-		if x >= 6.0/29 {
-			return x * x * x
-		}
-		return 108.0 / 841 * (x - 4.0/29)
-	}
-	m := (l + 16) / 116
-	return [3]float64{white[0] * g(m+a/500), white[1] * g(m), white[2] * g(m-b/200)}
-}
+func labToXYZ(l, a, b float64, white [3]float64) [3]float64 { return cie.LabToXYZ(l, a, b, white) }
 
 // encodeLab writes Lab relative to D50 as an ICC Lab profile's data space
 // holds it (ICC.1:2010, 6.3.4.2): L*/100, (a*+128)/255 and (b*+128)/255,

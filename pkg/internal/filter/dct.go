@@ -67,6 +67,9 @@ func dctColorTransform(parms ast.PdfDict) int {
 // every other codec refuses a feature it lacks, so the chain skips the filter
 // and the diagnostics list it rather than report the data malformed.
 //
+// An image that lacks part of its coded data gives the samples it holds, with
+// an error wrapping errDamagedData (see [keepsDamagedPrefix]).
+//
 // # Corpus evidence
 //
 //   - All corpora: the lenient decoder decodes 15 of the 16 JPEGs
@@ -82,13 +85,14 @@ func decodeDCT(ctx context.Context, data []byte, parms, dict ast.PdfDict, maxSam
 		return nil, fmt.Errorf("dct decode: empty input")
 	}
 	frame, err := decodeDCTFrame(ctx, data, parms, dict, maxSamples)
-	if err != nil {
+	if err != nil && !errors.Is(err, errDamagedData) {
 		return nil, err
 	}
-	return frame.fit(dict, maxSamples), nil
+	return frame.fit(dict, maxSamples), err
 }
 
-// decodeDCTFrame decodes data for decodeDCT, at the size of its frame.
+// decodeDCTFrame decodes data for decodeDCT, at the size of its frame, with
+// the same error for an image that lacks part of its data.
 func decodeDCTFrame(ctx context.Context, data []byte, parms, dict ast.PdfDict, maxSamples int64) (codecFrame, error) {
 	// image/jpeg allocates the frame its header states before it reads a
 	// scan, so a frame past maxSamples goes to the lenient decoder alone: it
@@ -190,11 +194,16 @@ func decodeDCTFrame(ctx context.Context, data []byte, parms, dict ast.PdfDict, m
 // decodeDCTLenient decodes data as decodeDCT does, with the lenient decoder
 // alone. jpegErr is why image/jpeg refused the data, nil when it was not
 // asked. A frame past maxSamples once cut to the height dict states fails
-// with [ErrImageTooLarge].
+// with [ErrImageTooLarge]. One that lacks part of its coded data comes back
+// with an error wrapping errDamagedData.
 func decodeDCTLenient(ctx context.Context, data []byte, parms, dict ast.PdfDict, maxSamples int64, jpegErr error) (codecFrame, error) {
-	out, comps, width, height, err := dct.Decode(ctx, data, dctColorTransform(parms), dctStatedHeight(dict), maxSamples)
-	if err == nil {
-		return codecFrame{out, width, height, comps}, nil
+	out, comps, width, height, err := dct.DecodeChecked(ctx, data, dctColorTransform(parms), dctStatedHeight(dict), maxSamples)
+	frame := codecFrame{out, width, height, comps}
+	switch {
+	case err == nil:
+		return frame, nil
+	case errors.Is(err, dct.ErrPartial):
+		return frame, fmt.Errorf("%w: dct decode: %w", errDamagedData, err)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return codecFrame{}, ctxErr

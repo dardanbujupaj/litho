@@ -106,12 +106,14 @@ func bakeSignedSignatures(
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("drawing signed signatures into their pages: %w", err)
 		}
-		flattenPageWidgets(ctx, doc, alloc, page, tags, func(annotObj ast.PdfObject, annotDict ast.PdfDict) (widgetOutcome, ast.PdfStream) {
+		if err := flattenPageWidgets(ctx, doc, alloc, page, tags, func(annotObj ast.PdfObject, annotDict ast.PdfDict) (widgetOutcome, ast.PdfStream) {
 			if _, signed := widgetSignedField(ctx, alloc, doc, values, nil, annotObj, annotDict); !signed {
 				return widgetKept, ast.PdfStream{}
 			}
 			return signedWidgetOutcome(ctx, doc, alloc, annotDict)
-		})
+		}); err != nil {
+			return nil, fmt.Errorf("drawing signed signatures into their pages: %w", err)
+		}
 	}
 	if err := tags.commit(ctx, alloc, doc); err != nil {
 		return nil, fmt.Errorf("tagging the signatures drawn into their pages: %w", err)

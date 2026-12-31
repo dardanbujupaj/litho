@@ -12,26 +12,21 @@ import (
 // The colours of the icons Calc paints, sampled from its icon theme as the
 // pinned LibreOffice prints them: each icon a fill and an outline.
 var (
-	iconRed       = iconColors{fill: rgb(0xff, 0x91, 0x98), line: rgb(0xd4, 0x23, 0x14)}
-	iconYellow    = iconColors{fill: rgb(0xf8, 0xdb, 0x8f), line: rgb(0xed, 0x87, 0x33)}
-	iconGreen     = iconColors{fill: rgb(0xa1, 0xdd, 0xaa), line: rgb(0x30, 0x90, 0x48)}
-	iconGray      = iconColors{fill: rgb(0x79, 0x77, 0x74), line: rgb(0x3a, 0x3a, 0x38)}
-	iconLightGray = iconColors{fill: rgb(0xc8, 0xc6, 0xc4), line: rgb(0x79, 0x77, 0x74)}
-	iconBlack     = iconColors{fill: rgb(0x3a, 0x3a, 0x38), line: rgb(0x3a, 0x3a, 0x38)}
-	iconDarkRed   = iconColors{fill: rgb(0xd4, 0x23, 0x14), line: rgb(0xd4, 0x23, 0x14)}
-	iconBlue      = iconColors{fill: rgb(0x83, 0xbd, 0xeb), line: rgb(0x00, 0x63, 0xb1)}
-	iconOff       = iconColors{fill: rgb(0x7a, 0x78, 0x74), line: rgb(0x3a, 0x3a, 0x38)}
-	iconLight     = iconColors{fill: rgb(0xed, 0x3d, 0x3b), line: rgb(0xd4, 0x23, 0x14)}
-	iconWhite     = rgb(0xfa, 0xfa, 0xfa)
+	iconRed       = iconColors{fill: typeset.RGB(0xFF9198), line: typeset.RGB(0xD42314)}
+	iconYellow    = iconColors{fill: typeset.RGB(0xF8DB8F), line: typeset.RGB(0xED8733)}
+	iconGreen     = iconColors{fill: typeset.RGB(0xA1DDAA), line: typeset.RGB(0x309048)}
+	iconGray      = iconColors{fill: typeset.RGB(0x797774), line: typeset.RGB(0x3A3A38)}
+	iconLightGray = iconColors{fill: typeset.RGB(0xC8C6C4), line: typeset.RGB(0x797774)}
+	iconBlack     = iconColors{fill: typeset.RGB(0x3A3A38), line: typeset.RGB(0x3A3A38)}
+	iconDarkRed   = iconColors{fill: typeset.RGB(0xD42314), line: typeset.RGB(0xD42314)}
+	iconBlue      = iconColors{fill: typeset.RGB(0x83BDEB), line: typeset.RGB(0x0063B1)}
+	iconOff       = iconColors{fill: typeset.RGB(0x7A7874), line: typeset.RGB(0x3A3A38)}
+	iconLight     = iconColors{fill: typeset.RGB(0xED3D3B), line: typeset.RGB(0xD42314)}
+	iconWhite     = typeset.RGB(0xFAFAFA)
 )
 
 // iconColors is an icon's fill and outline colours.
 type iconColors struct{ fill, line typeset.Color }
-
-// rgb returns the opaque colour of the 8-bit channels r, g, b.
-func rgb(r, g, b uint8) typeset.Color {
-	return typeset.Color{R: float64(r) / 255, G: float64(g) / 255, B: float64(b) / 255, A: 1}
-}
 
 // icon draws one icon in a 16 by 16 box whose top-left corner is (0, 0),
 // y pointing down: the grid of Calc's 16-pixel icon bitmaps.
@@ -46,7 +41,7 @@ var iconSets = map[string][]icon{
 	"3ArrowsGray":     {arrow(90, iconGray), arrow(0, iconGray), arrow(-90, iconGray)},
 	"3Flags":          {flag(iconRed), flag(iconYellow), flag(iconGreen)},
 	"3TrafficLights1": {disc(iconLight), disc(iconYellow), disc(iconGreen)},
-	"3TrafficLights2": {lamp(rgb(0xed, 0x3d, 0x3b)), lamp(rgb(0xfb, 0x98, 0x3b)), lamp(rgb(0x18, 0xab, 0x50))},
+	"3TrafficLights2": {lamp(typeset.RGB(0xED3D3B)), lamp(typeset.RGB(0xFB983B)), lamp(typeset.RGB(0x18AB50))},
 	"3Signs":          {diamond(iconRed), triangle(iconYellow), smallDisc(iconGreen)},
 	"3Symbols":        {symbol(iconRed, 'x'), symbol(iconYellow, '!'), symbol(iconGreen, 'v')},
 	"3Symbols2":       {symbol(iconRed, 'x'), symbol(iconYellow, '!'), symbol(iconGreen, 'v')},
@@ -126,21 +121,6 @@ func poly(xy ...float64) []typeset.PathOp {
 	return append(ops, typeset.PathOp{Kind: typeset.ClosePath})
 }
 
-// ellipse returns the path of the ellipse of centre (cx, cy) and radii rx
-// and ry, as four cubic Béziers.
-func ellipse(cx, cy, rx, ry float64) []typeset.PathOp {
-	const k = 0.5522847498
-	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{pt(cx+rx, cy)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx+rx, cy+float64(k*ry)), pt(cx+float64(k*rx), cy+ry), pt(cx, cy+ry)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx-float64(k*rx), cy+ry), pt(cx-rx, cy+float64(k*ry)), pt(cx-rx, cy)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx-rx, cy-float64(k*ry)), pt(cx-float64(k*rx), cy-ry), pt(cx, cy-ry)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx+float64(k*rx), cy-ry), pt(cx+rx, cy-float64(k*ry)), pt(cx+rx, cy)}},
-		{Kind: typeset.ClosePath},
-	}
-}
-
 // shapeOf returns ops filled with fill and outlined with line, 0.6 of a
 // pixel wide, which draws as light as the theme's antialiased outlines;
 // a transparent colour leaves its part out.
@@ -158,14 +138,6 @@ func shapeOf(ops []typeset.PathOp, fill, line typeset.Color) typeset.Fragment {
 // strokeOf returns the open path ops stroked in c, w pixels wide.
 func strokeOf(ops []typeset.PathOp, c typeset.Color, w float64) typeset.Fragment {
 	return &typeset.Path{Ops: ops, Stroke: &typeset.Stroke{Color: c, Width: w, Cap: typeset.RoundCap, Join: typeset.RoundJoin}}
-}
-
-// line returns the path from (x0, y0) to (x1, y1).
-func line(x0, y0, x1, y1 float64) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x0, Y: y0}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x1, Y: y1}}},
-	}
 }
 
 // arrow returns an arrow pointing right turned clockwise by deg degrees
@@ -199,12 +171,16 @@ func flag(c iconColors) icon {
 
 // disc returns a disc filling the box.
 func disc(c iconColors) icon {
-	return func() []typeset.Fragment { return []typeset.Fragment{shapeOf(ellipse(8, 8, 7.5, 7.5), c.fill, c.line)} }
+	return func() []typeset.Fragment {
+		return []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), c.fill, c.line)}
+	}
 }
 
 // smallDisc returns a disc of half the box.
 func smallDisc(c iconColors) icon {
-	return func() []typeset.Fragment { return []typeset.Fragment{shapeOf(ellipse(8, 8, 5, 5), c.fill, c.line)} }
+	return func() []typeset.Fragment {
+		return []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 5, 5), c.fill, c.line)}
+	}
 }
 
 // lamp returns a coloured disc in a dark square, a traffic light.
@@ -212,7 +188,7 @@ func lamp(c typeset.Color) icon {
 	return func() []typeset.Fragment {
 		return []typeset.Fragment{
 			shapeOf(poly(0, 0, 16, 0, 16, 16, 0, 16), iconBlack.fill, typeset.Color{}),
-			shapeOf(ellipse(8, 8, 6.5, 6.5), c, typeset.Color{}),
+			shapeOf(typeset.EllipseOps(8, 8, 6.5, 6.5), c, typeset.Color{}),
 		}
 	}
 }
@@ -252,14 +228,14 @@ func dash(c iconColors) icon {
 // mark '!' or a check mark 'v'.
 func symbol(c iconColors, glyph byte) icon {
 	return func() []typeset.Fragment {
-		out := []typeset.Fragment{shapeOf(ellipse(8, 8, 7.5, 7.5), c.fill, c.line)}
+		out := []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), c.fill, c.line)}
 		switch glyph {
 		case 'x':
-			out = append(out, strokeOf(line(5, 5, 11, 11), iconWhite, 2), strokeOf(line(11, 5, 5, 11), iconWhite, 2))
+			out = append(out, strokeOf(typeset.LineOps(5, 5, 11, 11), iconWhite, 2), strokeOf(typeset.LineOps(11, 5, 5, 11), iconWhite, 2))
 		case '!':
-			out = append(out, strokeOf(line(8, 3.5, 8, 9), iconWhite, 2), strokeOf(line(8, 12, 8, 12.5), iconWhite, 2))
+			out = append(out, strokeOf(typeset.LineOps(8, 3.5, 8, 9), iconWhite, 2), strokeOf(typeset.LineOps(8, 12, 8, 12.5), iconWhite, 2))
 		default:
-			out = append(out, strokeOf(append(line(4.5, 8.5, 7, 11), typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: 11.5, Y: 5}}}), iconWhite, 2))
+			out = append(out, strokeOf(append(typeset.LineOps(4.5, 8.5, 7, 11), typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: 11.5, Y: 5}}}), iconWhite, 2))
 		}
 		return out
 	}
@@ -275,9 +251,9 @@ func face(c iconColors, mood float64) icon {
 			{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: 6, Y: 10.5 + 2*mood}, {X: 10, Y: 10.5 + 2*mood}, {X: 11.5, Y: 10.5}}},
 		}
 		return []typeset.Fragment{
-			shapeOf(ellipse(8, 8, 7.5, 7.5), c.fill, c.line),
-			shapeOf(ellipse(5.5, 5.5, 1, 1), feature, typeset.Color{}),
-			shapeOf(ellipse(10.5, 5.5, 1, 1), feature, typeset.Color{}),
+			shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), c.fill, c.line),
+			shapeOf(typeset.EllipseOps(5.5, 5.5, 1, 1), feature, typeset.Color{}),
+			shapeOf(typeset.EllipseOps(10.5, 5.5, 1, 1), feature, typeset.Color{}),
 			strokeOf(mouth, feature, 1),
 		}
 	}
@@ -333,13 +309,13 @@ func bars(lit int) icon {
 // twelve o'clock.
 func quarters(n int) icon {
 	return func() []typeset.Fragment {
-		out := []typeset.Fragment{shapeOf(ellipse(8, 8, 7.5, 7.5), iconWhite, iconBlack.line)}
+		out := []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), iconWhite, iconBlack.line)}
 		switch {
 		case n >= 4:
-			out = append(out, shapeOf(ellipse(8, 8, 7.5, 7.5), iconGray.fill, iconBlack.line))
+			out = append(out, shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), iconGray.fill, iconBlack.line))
 		case n > 0:
 			clip := map[int][]float64{1: {8, 0, 16, 0, 16, 8, 8, 8}, 2: {8, 0, 16, 0, 16, 16, 8, 16}, 3: {8, 0, 16, 0, 16, 16, 0, 16, 0, 8, 8, 8}}[n]
-			pie := []typeset.Fragment{shapeOf(ellipse(8, 8, 7.5, 7.5), iconGray.fill, typeset.Color{})}
+			pie := []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), iconGray.fill, typeset.Color{})}
 			out = append(out, &typeset.Group{Clip: &typeset.Path{Ops: poly(clip...), Fill: &typeset.Fill{}}, Opacity: 1, Content: pie})
 		}
 		return out
@@ -366,20 +342,20 @@ func boxes(lit int) icon {
 // The colours of the icons Excel prints, sampled from Excel's prints:
 // each a fill and an outline, flat.
 var (
-	excelRed      = iconColors{fill: rgb(0xd6, 0x55, 0x32), line: rgb(0x9e, 0x38, 0x1c)}
-	excelAmber    = iconColors{fill: rgb(0xea, 0xc2, 0x82), line: rgb(0xa4, 0x80, 0x2b)}
-	excelGreen    = iconColors{fill: rgb(0x68, 0xa4, 0x90), line: rgb(0x32, 0x6f, 0x5b)}
-	excelGray     = iconColors{fill: rgb(0x80, 0x80, 0x80), line: rgb(0x64, 0x62, 0x62)}
-	excelOff      = iconColors{fill: rgb(0xb3, 0xb3, 0xb3), line: rgb(0x72, 0x72, 0x72)}
-	excelBlue     = iconColors{fill: rgb(0x4a, 0x7d, 0xb1), line: rgb(0x33, 0x5f, 0x8c)}
-	excelDark     = iconColors{fill: rgb(0x50, 0x50, 0x50), line: rgb(0x30, 0x30, 0x30)}
-	excelSilver   = iconColors{fill: rgb(0xb1, 0xb1, 0xb1), line: rgb(0x87, 0x87, 0x87)}
-	excelPink     = iconColors{fill: rgb(0xed, 0xb2, 0xa3), line: rgb(0xc4, 0x92, 0x84)}
-	excelBrick    = iconColors{fill: rgb(0xd8, 0x63, 0x44), line: rgb(0xb1, 0x46, 0x29)}
-	excelPole     = rgb(0x72, 0x72, 0x72)
-	excelCrossRed = iconColors{fill: rgb(0xd8, 0x63, 0x44), line: rgb(0xac, 0x42, 0x26)}
-	excelBang     = iconColors{fill: rgb(0xed, 0xc8, 0x7e), line: rgb(0xa4, 0x80, 0x2b)}
-	excelTick     = iconColors{fill: rgb(0x76, 0xa7, 0x97), line: rgb(0x3c, 0x77, 0x63)}
+	excelRed      = iconColors{fill: typeset.RGB(0xD65532), line: typeset.RGB(0x9E381C)}
+	excelAmber    = iconColors{fill: typeset.RGB(0xEAC282), line: typeset.RGB(0xA4802B)}
+	excelGreen    = iconColors{fill: typeset.RGB(0x68A490), line: typeset.RGB(0x326F5B)}
+	excelGray     = iconColors{fill: typeset.RGB(0x808080), line: typeset.RGB(0x646262)}
+	excelOff      = iconColors{fill: typeset.RGB(0xB3B3B3), line: typeset.RGB(0x727272)}
+	excelBlue     = iconColors{fill: typeset.RGB(0x4A7DB1), line: typeset.RGB(0x335F8C)}
+	excelDark     = iconColors{fill: typeset.RGB(0x505050), line: typeset.RGB(0x303030)}
+	excelSilver   = iconColors{fill: typeset.RGB(0xB1B1B1), line: typeset.RGB(0x878787)}
+	excelPink     = iconColors{fill: typeset.RGB(0xEDB2A3), line: typeset.RGB(0xC49284)}
+	excelBrick    = iconColors{fill: typeset.RGB(0xD86344), line: typeset.RGB(0xB14629)}
+	excelPole     = typeset.RGB(0x727272)
+	excelCrossRed = iconColors{fill: typeset.RGB(0xD86344), line: typeset.RGB(0xAC4226)}
+	excelBang     = iconColors{fill: typeset.RGB(0xEDC87E), line: typeset.RGB(0xA4802B)}
+	excelTick     = iconColors{fill: typeset.RGB(0x76A797), line: typeset.RGB(0x3C7763)}
 )
 
 // excelIconSets are the icons of each icon set as Excel prints them,
@@ -447,7 +423,7 @@ func roundLamp(c iconColors) icon {
 	return func() []typeset.Fragment {
 		return []typeset.Fragment{
 			shapeOf(poly(0.7, 0.7, 15.3, 0.7, 15.3, 15.3, 0.7, 15.3), excelDark.fill, excelDark.line),
-			shapeOf(ellipse(8, 8, 4.6, 4.6), c.fill, typeset.Color{}),
+			shapeOf(typeset.EllipseOps(8, 8, 4.6, 4.6), c.fill, typeset.Color{}),
 		}
 	}
 }
@@ -471,7 +447,7 @@ func mark(c iconColors, glyph byte) icon {
 		case '!':
 			return []typeset.Fragment{
 				shapeOf(poly(6.3, 0.7, 9.7, 0.7, 9, 10.7, 7, 10.7), c.fill, c.line),
-				shapeOf(ellipse(8, 13.5, 1.8, 1.8), c.fill, c.line),
+				shapeOf(typeset.EllipseOps(8, 13.5, 1.8, 1.8), c.fill, c.line),
 			}
 		}
 		return []typeset.Fragment{shapeOf(poly(0.7, 8.3, 3, 6, 6, 9, 13, 2, 15.3, 4.3, 6, 13.7), c.fill, c.line)}
@@ -492,7 +468,7 @@ func webStar(full float64) icon {
 			xy = append(xy, 8+float64(r*detmath.Cos(a)), 8.4+float64(r*detmath.Sin(a)))
 		}
 		ops := poly(xy...)
-		white := rgb(0xff, 0xff, 0xff)
+		white := typeset.RGB(0xFFFFFF)
 		switch {
 		case full <= 0:
 			return []typeset.Fragment{shapeOf(ops, white, excelPole)}
@@ -548,13 +524,13 @@ func stairs(lit int) icon {
 // from twelve o'clock, as Excel prints it.
 func webQuarters(n int) icon {
 	return func() []typeset.Fragment {
-		out := []typeset.Fragment{shapeOf(ellipse(8, 8, 7.3, 7.3), rgb(0xff, 0xff, 0xff), excelDark.fill)}
+		out := []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.3, 7.3), typeset.RGB(0xFFFFFF), excelDark.fill)}
 		switch {
 		case n >= 4:
-			out = append(out, shapeOf(ellipse(8, 8, 7.3, 7.3), excelDark.fill, excelDark.fill))
+			out = append(out, shapeOf(typeset.EllipseOps(8, 8, 7.3, 7.3), excelDark.fill, excelDark.fill))
 		case n > 0:
 			clip := map[int][]float64{1: {8, 0, 16, 0, 16, 8, 8, 8}, 2: {8, 0, 16, 0, 16, 16, 8, 16}, 3: {8, 0, 16, 0, 16, 16, 0, 16, 0, 8, 8, 8}}[n]
-			pie := []typeset.Fragment{shapeOf(ellipse(8, 8, 7.3, 7.3), excelDark.fill, typeset.Color{})}
+			pie := []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.3, 7.3), excelDark.fill, typeset.Color{})}
 			out = append(out, &typeset.Group{Clip: &typeset.Path{Ops: poly(clip...), Fill: &typeset.Fill{}}, Opacity: 1, Content: pie})
 		}
 		return out

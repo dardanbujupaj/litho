@@ -72,7 +72,7 @@ func NativeBlack(ctx context.Context, doc *document.Document, page *document.Pag
 	if components == 4 {
 		black[3] = 255
 	}
-	sc, err := NewSampleColor(ctx, doc, dict["ColorSpace"], page.Resources, page.Dict, renderingIntent(ctx, doc, dict))
+	sc, err := NewSampleColor(ctx, doc, dict["ColorSpace"], page.MergedResources(ctx, doc), page.Dict, renderingIntent(ctx, doc, dict))
 	if err != nil {
 		return nil, fmt.Errorf("reading the image's colour space: %w", err)
 	}

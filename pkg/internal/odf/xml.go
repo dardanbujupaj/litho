@@ -72,8 +72,8 @@ const (
 
 // Element is one element of an XML document, or one of its text nodes:
 // a text node has an empty Name and its characters in Text. Children are
-// in document order. An Element is read-only once parsed and safe for
-// concurrent reads.
+// in document order. An Element is safe for concurrent reads. Once parsed,
+// only [Package.DropContent] changes one.
 type Element struct {
 	Name     xml.Name
 	Attr     []xml.Attr
@@ -207,14 +207,15 @@ func (e *Element) charge() (cost, cover int64) {
 // is skipped, never processed, so no entity but the five predefined ones
 // expands; a document that is not well-formed fails with
 // office.ErrMalformed, one past [models.Limits.MaxConvertDepth] or the
-// memory budget with limits.ErrInputTooLarge. It returns ctx's error when ctx ends first.
+// memory budget with limits.ErrInputTooLarge. It returns ctx's error when ctx
+// ends first.
 func ParseXML(ctx context.Context, data []byte) (*Element, error) {
 	root, _, err := parseXML(ctx, office.NewTokenReader(bytes.NewReader(data), limits.BudgetFrom(ctx)))
 	return root, err
 }
 
-// parseXML is [ParseXML] over in. It returns
-// what the tree holds of the memory budget.
+// parseXML is [ParseXML] over in. It returns what the tree holds of the
+// memory budget.
 func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.TreeHold, error) {
 	d := xml.NewDecoder(in)
 	d.Strict = true
@@ -257,7 +258,8 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 	}
 	for {
 		tok, err := d.Token()
-		if errors.Is(err, io.EOF) {
+		// io.EOF alone ends the document: a failed read may wrap it.
+		if err == io.EOF {
 			break
 		}
 		if errors.Is(err, limits.ErrInputTooLarge) || errors.Is(err, office.ErrMalformed) {
@@ -280,7 +282,9 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 		case xml.StartElement:
 			gather()
 			if len(stack) >= maxDepth {
-				return nil, nil, limits.TooDeep(maxDepth)
+				// Refused rather than returned alone: a reader that goes on
+				// without a part it cannot read would leave its content out.
+				return nil, nil, mem.Refuse(limits.TooDeep(maxDepth))
 			}
 			el := &Element{Name: t.Name, Attr: t.Attr}
 			keep(el)

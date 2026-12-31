@@ -217,7 +217,7 @@ func (l *leaf) solid(box typeset.Rect) shape.Solid {
 	if l.scene == nil || l.scene.Side.A <= 0 {
 		return shape.Solid{}
 	}
-	paths := []shape.Path{{Ops: shape.RectOps(box), Fill: true}}
+	paths := []shape.Path{{Ops: typeset.RectOps(box), Fill: true}}
 	back := l.scene.Side
 	if l.geom != nil {
 		paths = shape.Paths(l.geom, box)

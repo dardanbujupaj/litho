@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/internal/imagetest"
+	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
@@ -197,8 +198,12 @@ func TestDecode_ChargesWhatTheDecoderHoldsBesideThePicture(t *testing.T) {
 		typeset.ReleaseImage(ctx, img)
 		done()
 		// Read, through which a PNG file becomes a picture of its own,
-		// charges the same.
-		ctx, _, done = limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: tc.budget})
+		// charges the same, then the compressor of that picture.
+		room := tc.budget
+		if tc.held > 0 {
+			room += writer.DeflaterState
+		}
+		ctx, _, done = limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: room})
 		_, err = Read(ctx, tc.data, PNG, Options{}, func(*Picture) error { return nil })
 		if tc.held == 0 != errors.Is(err, limits.ErrMemoryBudget) {
 			t.Errorf("%s: reading: %v", tc.name, err)
@@ -243,7 +248,8 @@ func TestDecode_ChargesWhatATIFFStripUnpacksTo(t *testing.T) {
 // TestRead_ChargesAGIFByWhatItsFrameAndScreenHold locks the charge of a
 // GIF's first frame, a byte a pixel, and of the screen it is composed on
 // when smaller than it: a byte a pixel more over a palette with room for a
-// transparent entry, four over a full one of opaque colours.
+// transparent entry, four over a full one of opaque colours, beside the
+// compressor of the picture they become.
 func TestRead_ChargesAGIFByWhatItsFrameAndScreenHold(t *testing.T) {
 	t.Parallel()
 	const w, h = 256, 256
@@ -272,7 +278,7 @@ func TestRead_ChargesAGIFByWhatItsFrameAndScreenHold(t *testing.T) {
 		if _, err := Read(ctx, tc.data, GIF, Options{}, func(*Picture) error { return nil }); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if peak := mem.Peak(); peak < tc.min || peak >= tc.max {
+		if peak := mem.Peak() - writer.DeflaterState; peak < tc.min || peak >= tc.max {
 			t.Errorf("%s: peak of %d bytes charged, want from %d to %d", tc.name, peak, tc.min, tc.max)
 		}
 		done()
@@ -392,6 +398,49 @@ func TestDecode_PlacesAGIFFrameOnItsScreen(t *testing.T) {
 		}
 		if held, want := mem.Held(), 40*30*limits.PixelCost(img.ColorModel()); held != want {
 			t.Errorf("%d colours: %d bytes stay charged, want the picture's %d", colours, held, want)
+		}
+		done()
+	}
+}
+
+// TestDecode_ComposesAnAnimatedWebP decodes the first frame of an animated WebP
+// at its place on the canvas, transparent around it, and gives back all it
+// charged but the canvas; a frame that fills the canvas is the picture.
+func TestDecode_ComposesAnAnimatedWebP(t *testing.T) {
+	t.Parallel()
+	pic, other := ramp(6, 4), ramp(6, 4)
+	clear(other.Pix)
+	vp8l := func(img image.Image) imagetest.Chunk {
+		return imagetest.Chunk{FourCC: "VP8L", Body: imagetest.VP8L(img)}
+	}
+	for _, tc := range []struct{ x, y, w, h int }{{2, 4, 10, 8}, {0, 0, 6, 4}} {
+		data := imagetest.RIFFWebP(
+			imagetest.Chunk{FourCC: "VP8X", Body: imagetest.VP8X(0x02|0x10, tc.w, tc.h)},
+			imagetest.Chunk{FourCC: "ANIM", Body: make([]byte, 6)},
+			imagetest.Chunk{FourCC: "ANMF", Body: imagetest.ANMF(tc.x, tc.y, 6, 4, 100, vp8l(pic))},
+			imagetest.Chunk{FourCC: "ANMF", Body: imagetest.ANMF(0, 0, 6, 4, 100, vp8l(other))})
+		cfg, _, err := DecodeConfig(data)
+		if err != nil || cfg.Width != tc.w || cfg.Height != tc.h || cfg.ColorModel != color.NRGBAModel {
+			t.Fatalf("header %+v, %v", cfg, err)
+		}
+		ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+		img, err := Decode(ctx, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for y := range tc.h {
+			for x := range tc.w {
+				var want color.NRGBA
+				if p := image.Pt(x-tc.x, y-tc.y); p.In(pic.Rect) {
+					want = pic.NRGBAAt(p.X, p.Y)
+				}
+				if got := straight8(img, x, y); got != want {
+					t.Fatalf("pixel %d,%d is %v, want %v", x, y, got, want)
+				}
+			}
+		}
+		if held := int64(tc.w * tc.h * 4); mem.Held() != held {
+			t.Errorf("%d bytes charged, want the canvas's %d", mem.Held(), held)
 		}
 		done()
 	}

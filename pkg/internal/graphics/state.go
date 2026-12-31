@@ -140,6 +140,11 @@ type MarkedContentState struct {
 	IsPagination  bool   // True when the block is an /Artifact whose property list names /Type /Pagination
 	Language      string // /Lang tag for TTS language override (BCP 47)
 	ExpansionText string // /E tag for abbreviation/acronym expansion
+
+	// Of this sequence or of one around it, so that neither closing one nor
+	// asking for them reads the whole stack.
+	inHiddenOC bool // optional content that is off
+	inSkipped  bool // left out of the extraction, by the machine's settings as the sequence opened
 }
 
 // Machine is the graphics state machine that processes content stream
@@ -163,6 +168,14 @@ type Machine struct {
 	// define, and resolving that against the document alone would count the Do
 	// as unresolved. Nil reads the document alone.
 	Staged map[int]ast.PdfObject
+	// StagedForms keeps the [FormUse] of the forms the caller driving the walk
+	// has read, by object number, while Staged holds objects: what a form draws
+	// is then the edit's and not the document's, which keeps it otherwise.
+	StagedForms map[int]FormUse
+	// DirectFonts keeps the fonts the caller driving the walk has read from
+	// dictionaries a /Font resource holds directly, by the address of the
+	// dictionary: no object number names them, so the document keeps none.
+	DirectFonts map[uintptr]DirectFont
 	// Chunk is a monotonically increasing counter bumped by text
 	// operators that start or reposition a new show-text chain
 	// (BT, ET, Td, TD, Tm, Tf, T*). Glyphs produced while it is
@@ -170,6 +183,11 @@ type Machine struct {
 	// reconstruction can treat them as one logical text run and
 	// suppress gap-based space insertion inside that run.
 	Chunk int
+	// RefuseDeepForms has the text extraction the machine runs fail on a form
+	// nested past [models.Limits.MaxFormDepth], for a caller whose answer is the
+	// text or the glyphs themselves. Unset, such a form is told of by
+	// [Machine.UnparsedForms].
+	RefuseDeepForms bool
 	// RecordUnknownOperators makes the machine remember every operator it
 	// has no handler for. Off by default, because ignoring one is right for
 	// extraction: a page still yields its text when the machine skips a
@@ -224,7 +242,7 @@ type Machine struct {
 	// A caller judging whether text can be seen, or against what, needs it.
 	// See [Machine.TextPaints].
 	RecordTextPaints bool
-	textPaints       []TextPaint
+	textPaints       []*TextPaint
 	// RecordWhiteFills makes the text extractor remember, element by element,
 	// only whether it judged the element invisible by its white paint alone:
 	// the one part of [TextPaint] text extraction reads, recorded without the
@@ -284,6 +302,18 @@ type Machine struct {
 	// as it sets [Machine.FormDepth]. A recorded image carries a copy (see
 	// [ImageBox.Forms]).
 	FormCalls []FormCall
+	// FormContent sums the bytes of the content of the forms run below the
+	// page, each counted for every Do that ran it. The caller driving the walk
+	// adds to it and bounds it.
+	FormContent int64
+	// TextCodes sums the bytes of the strings the text shown so far takes, a
+	// form's counted for every Do that ran it, and GlyphBytes is what the
+	// extraction keeps of each glyph. The caller driving the walk sets them, and
+	// waits for the memory they come to.
+	TextCodes, GlyphBytes int64
+	// MaxGlyphs is the most glyphs the text extractor may place, 0 for as many
+	// as the content shows. The caller driving the walk sets it.
+	MaxGlyphs int64
 	// pathStartOp is the OpIndex of the first construction operator of the path
 	// being built. Bounds alone do not say which bytes drew them, and removing a
 	// paint operator without the construction operators that fed it would leave
@@ -298,6 +328,13 @@ type Machine struct {
 	// After d1 the machine ignores the description's colour operators, as ISO
 	// 32000-1, 9.6.5, Table 113 requires of an uncoloured glyph.
 	Glyph *Type3Glyph
+}
+
+// DirectFont is a font read from a dictionary no indirect object holds.
+type DirectFont struct {
+	// Dict is the dictionary, held so that no other takes its address.
+	Dict ast.PdfDict
+	Font any
 }
 
 // NewMachine returns a [Machine] in the initial graphics state, its clipping

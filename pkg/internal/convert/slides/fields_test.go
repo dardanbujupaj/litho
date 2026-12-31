@@ -207,8 +207,8 @@ func TestText_ParagraphFields(t *testing.T) {
 		paths(pg.Content, typeset.Identity, &pp)
 		n := 0
 		for _, p := range pp {
-			fill := p.p.Fill != nil && (p.p.Fill.Color == colorOf(red) || p.p.Fill.Color == colorOf(green))
-			stroke := p.p.Stroke != nil && p.p.Stroke.Color == colorOf(red)
+			fill := p.p.Fill != nil && (p.p.Fill.Color == typeset.Color(red) || p.p.Fill.Color == typeset.Color(green))
+			stroke := p.p.Stroke != nil && p.p.Stroke.Color == typeset.Color(red)
 			if !fill && !stroke {
 				continue
 			}
@@ -339,7 +339,7 @@ func TestShape_SkewX(t *testing.T) {
 			t.Errorf("transform %+v, want a shear of tan 30 degrees", m)
 		}
 		// The centre stays put.
-		if x, y := apply(m, 200, 150); !near(x, 200, 1e-6) || !near(y, 150, 1e-6) {
+		if x, y := m.ApplyXY(200, 150); !near(x, 200, 1e-6) || !near(y, 150, 1e-6) {
 			t.Errorf("centre maps to %v, %v", x, y)
 		}
 	}

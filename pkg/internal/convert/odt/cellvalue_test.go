@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -149,5 +150,18 @@ func TestCellValueText_GeneralTwoDecimals(t *testing.T) {
 	})
 	if want := "0.13|1234.57|2"; strings.Join(got, "|") != want {
 		t.Errorf("cells %q, want %q", strings.Join(got, "|"), want)
+	}
+}
+
+// TestCellValueText_FormulaOfAMissingDataStyle shows a formula's result,
+// not the saved text, in a cell whose data style the document lacks.
+func TestCellValueText_FormulaOfAMissingDataStyle(t *testing.T) {
+	t.Parallel()
+	d := doc{
+		contentAuto: `<style:style style:name="ce1" style:family="table-cell" style:data-style-name="Nope"/>`,
+		body:        `<table:table><table:table-row><table:table-cell table:style-name="ce1" table:formula="ooow:1+1" office:value-type="float" office:value="9"><text:p>stale</text:p></table:table-cell></table:table-row></table:table>`,
+	}
+	if got := docText(convertDoc(t, d.flat(), office.Options{})); got != "2" {
+		t.Errorf("cell %q, want 2", got)
 	}
 }

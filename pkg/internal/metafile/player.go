@@ -22,8 +22,9 @@ const pixelPoints = 5
 // 2.3.2.2). An object past it is malformed.
 const maxObjects = 1 << 16
 
-// maxWarnings caps the distinct warnings a picture records. Anti-DoS
-// guard: a picture of a million bad records says so once.
+// maxWarnings caps the distinct warnings a picture records: one more says
+// that others follow. Anti-DoS guard, not spec-mandated: some messages quote a value of
+// the file, such as a raster operation, which a file can vary at will.
 const maxWarnings = 32
 
 // savedCost is the bytes a saved device context costs the conversion's budget
@@ -73,6 +74,9 @@ type player struct {
 	// window alone; ref is that frame.
 	wmf bool
 	ref box
+	// reach is how far from the origin, in device units, the area kept
+	// around excluded rectangles reaches ([reachOf]).
+	reach float64
 	// title is the picture's ([Picture.Title]).
 	title string
 
@@ -89,6 +93,12 @@ type player struct {
 	// which the shapes they paint share.
 	lastFill   *typeset.Fill
 	lastStroke *typeset.Stroke
+	// patterns are the pattern fills made, each shared by the shapes it
+	// paints.
+	patterns map[patternKey]*typeset.Fill
+	// bitmaps are the bitmaps encoded, each shared by the records that
+	// draw it.
+	bitmaps map[bitmapKey]drawnBitmap
 	// pixels counts what the picture's bitmaps decoded ([bitmapPictures]).
 	pixels int64
 	// stroked is a run of LINETO strokes being joined into one path, nil
@@ -112,8 +122,11 @@ func newPlayer(ctx context.Context, opts Options) *player {
 
 // warn records a warning once per message.
 func (p *player) warn(code warn.Code, effect warn.Effect, msg string) {
-	if p.warned[msg] || len(p.warns) >= maxWarnings && code != warn.LimitReached {
+	if p.warned[msg] || len(p.warns) > maxWarnings {
 		return
+	}
+	if len(p.warns) == maxWarnings {
+		code, effect, msg = warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("more is left out of the picture, or drawn otherwise, than the %d warnings before this one say", maxWarnings)
 	}
 	p.warned[msg] = true
 	p.warns = append(p.warns, typeset.Warning{Code: code, Effect: effect, Message: msg})
@@ -122,7 +135,7 @@ func (p *player) warn(code warn.Code, effect warn.Effect, msg string) {
 // malformed ends the picture at a record that does not read, keeping what
 // was drawn before it.
 func (p *player) malformed(what string) {
-	p.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a malformed %s record ends the picture; what follows it is left out", what))
+	p.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a malformed %s ends the picture; what follows it is left out", what))
 	p.done = true
 }
 
@@ -193,7 +206,7 @@ const maxScale = 1 << 40
 // world transform, then the page's mapping ([MS-EMF] 3.1.1.1). A
 // transform of an entry past [maxScale] is the identity.
 func (p *player) matrix() typeset.Matrix {
-	m := then(p.dc.world, p.pageToDevice())
+	m := p.dc.world.Then(p.pageToDevice())
 	if !boundedMatrix(m, maxScale) {
 		p.approximated("a transform out of range is not applied")
 		return typeset.Identity
@@ -209,20 +222,38 @@ func (p *player) devicePoints(m typeset.Matrix, pts []pt) []pt {
 	}
 	out := make([]pt, len(pts))
 	for i, q := range pts {
-		out[i] = apply(m, q)
+		out[i] = m.Apply(q)
 	}
 	return out
 }
 
 // charge charges n more points to the conversion's memory budget, reporting
 // false and ending the conversion past it.
-func (p *player) charge(n int) bool {
-	if b := limits.BudgetFrom(p.ctx); !b.Take(int64(n), pointCost, "metafile paths") {
+func (p *player) charge(n int) bool { return p.hold(int64(n) * pointCost) }
+
+// hold charges n more bytes the picture's fragments hold to the conversion's
+// memory budget, reporting false and ending the conversion past it.
+func (p *player) hold(n int64) bool {
+	if b := limits.BudgetFrom(p.ctx); !b.Take(1, n, "metafile paths") {
 		p.done, p.fatal = true, b.Err()
 		return false
 	}
-	p.held += int64(n) * pointCost
+	p.held += n
 	return true
+}
+
+// canceled reports whether the context ended, which ends the picture and the
+// conversion. The loops over the items of one record call it with the item's
+// index i, and it looks at the context every 1024.
+func (p *player) canceled(i int) bool {
+	if i%1024 != 0 {
+		return false
+	}
+	err := p.ctx.Err()
+	if err != nil {
+		p.done, p.fatal = true, err
+	}
+	return err != nil
 }
 
 // fragmentCost is the bytes a fragment of the picture costs the
@@ -254,12 +285,7 @@ func (p *player) emit(f typeset.Fragment) {
 	if p.fatal != nil {
 		return
 	}
-	b := limits.BudgetFrom(p.ctx)
-	if !b.Take(1, fragmentCost, "metafile paths") || !b.Take(int64(groups), clipGroupCost, "metafile paths") {
-		p.done, p.fatal = true, b.Err()
-		return
-	}
-	p.held += fragmentCost + int64(groups)*clipGroupCost
+	p.hold(fragmentCost + int64(groups)*clipGroupCost)
 }
 
 // extend grows the drawn area by the device point q.
@@ -272,8 +298,8 @@ func (p *player) extend(q pt) {
 }
 
 // stroke returns the stroke the selected pen paints in device units under
-// the logical-to-device transform m, nil for a null pen: the last one
-// returned when it paints alike, as [player.flatFill].
+// the logical-to-device transform m, nil for a null pen or under [r2Nop]:
+// the last one returned when it paints alike, as [player.flatFill].
 func (p *player) stroke(m typeset.Matrix) *typeset.Stroke {
 	pn := p.dc.pen
 	if pn == nil || pn.style&psStyleMask == psNull || p.dc.rop2 == r2Nop {
@@ -341,7 +367,8 @@ func usableDash(d []float64) bool {
 	return false
 }
 
-// fill returns the fill the selected brush paints, nil for a null brush.
+// fill returns the fill the selected brush paints, nil for a null brush or
+// under [r2Nop].
 func (p *player) fill() *typeset.Fill {
 	b := p.dc.brush
 	if b == nil || p.dc.rop2 == r2Nop {
@@ -352,19 +379,60 @@ func (p *player) fill() *typeset.Fill {
 	}
 	switch b.style {
 	case bsHatched:
-		return &typeset.Fill{Rule: p.dc.fillRule, Tiling: hatchTiling(b.hatch, b.color, p.hatchBackground())}
+		return p.hatchFill(b.hatch, b.color, p.dc.fillRule)
 	case bsPattern, bsDIBPattern, bsDIBPatternPT:
 		p.monoPattern(b)
 		if b.pattern == nil {
 			return p.flatFill(b.color)
 		}
-		w, h := float64(b.pattern.Width), float64(b.pattern.Height)
-		return &typeset.Fill{Rule: p.dc.fillRule, Tiling: &typeset.Tiling{
-			Content: []typeset.Fragment{&typeset.Image{Rect: typeset.Rect{Width: w, Height: h}, Source: b.pattern}},
-			Width:   w, Height: h, XStep: w, YStep: h, Transform: typeset.Identity,
-		}}
+		return p.patternFill(patternKey{rule: p.dc.fillRule, picture: b.pattern}, func() *typeset.Tiling {
+			w, h := float64(b.pattern.Width), float64(b.pattern.Height)
+			return &typeset.Tiling{
+				Content: []typeset.Fragment{&typeset.Image{Rect: typeset.Rect{Width: w, Height: h}, Source: b.pattern}},
+				Width:   w, Height: h, XStep: w, YStep: h, Transform: typeset.Identity,
+			}
+		})
 	}
 	return p.flatFill(b.color)
+}
+
+// patternKey tells the pattern fills of a picture apart: the bitmap picture,
+// or, when it is nil, the hatch in color over bk, nothing under it when
+// opaque is unset.
+type patternKey struct {
+	rule      typeset.FillRule
+	picture   *typeset.ImageSource
+	hatch     uint32
+	color, bk typeset.Color
+	opaque    bool
+}
+
+// hatchFill returns the fill of a hatch style in the colour c over the
+// context's background, under rule.
+func (p *player) hatchFill(style uint32, c typeset.Color, rule typeset.FillRule) *typeset.Fill {
+	bg := p.hatchBackground()
+	k := patternKey{rule: rule, hatch: style, color: c, opaque: bg != nil}
+	if bg != nil {
+		k.bk = *bg
+	}
+	return p.patternFill(k, func() *typeset.Tiling { return hatchTiling(style, c, bg) })
+}
+
+// patternFill returns the fill k names, its tiling made by tiling and charged
+// to the conversion's budget the first time.
+func (p *player) patternFill(k patternKey, tiling func() *typeset.Tiling) *typeset.Fill {
+	if f, ok := p.patterns[k]; ok {
+		return f
+	}
+	f := &typeset.Fill{Rule: k.rule, Tiling: tiling()}
+	if !p.hold(typeset.FragmentCost(&typeset.Path{Fill: f})) {
+		return f
+	}
+	if p.patterns == nil {
+		p.patterns = map[patternKey]*typeset.Fill{}
+	}
+	p.patterns[k] = f
+	return f
 }
 
 // flatFill returns the fill of the colour c: the last one returned when it
@@ -560,16 +628,13 @@ func (p *player) strokeHatch(ops []typeset.PathOp, s *typeset.Stroke) {
 	g := &typeset.Group{
 		Transform:    typeset.Identity,
 		Transparency: &typeset.TransparencyGroup{Mask: &typeset.SoftMask{Kind: typeset.MaskAlpha, Content: []typeset.Fragment{&typeset.Path{Ops: ops, Stroke: s}}}},
-		Content:      []typeset.Fragment{&typeset.Path{Ops: rectOps(b), Fill: &typeset.Fill{Tiling: hatchTiling(*pn.hatch, pn.color, p.hatchBackground())}}},
+		Content:      []typeset.Fragment{&typeset.Path{Ops: rectOps(b), Fill: p.hatchFill(*pn.hatch, pn.color, typeset.NonZero)}},
 	}
 	// The group, its mask and its pattern hold more than the path
 	// [player.emit] counts.
-	cost := typeset.FragmentCost(g)
-	if b := limits.BudgetFrom(p.ctx); !b.Take(1, cost, "metafile paths") {
-		p.done, p.fatal = true, b.Err()
+	if !p.hold(typeset.FragmentCost(g)) {
 		return
 	}
-	p.held += cost
 	p.flushStroke()
 	p.emit(g)
 }
@@ -578,15 +643,7 @@ func (p *player) strokeHatch(ops []typeset.PathOp, s *typeset.Stroke) {
 func opsBox(ops []typeset.PathOp) box {
 	b := box{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
 	for _, op := range ops {
-		n := 1
-		switch op.Kind {
-		case typeset.ClosePath:
-			n = 0
-		case typeset.CurveTo:
-			n = 3
-		case typeset.MoveTo, typeset.LineTo:
-		}
-		for _, q := range op.P[:n] {
+		for _, q := range op.P[:op.Kind.Points()] {
 			b = box{min(b.x0, q.X), min(b.y0, q.Y), max(b.x1, q.X), max(b.y1, q.Y)}
 		}
 	}
@@ -597,14 +654,8 @@ func opsBox(ops []typeset.PathOp) box {
 func (p *player) paint(path *typeset.Path) {
 	p.flushStroke()
 	for _, op := range path.Ops {
-		n := 1
-		if op.Kind == typeset.CurveTo {
-			n = 3
-		}
-		for i := range n {
-			if op.Kind != typeset.ClosePath {
-				p.extend(op.P[i])
-			}
+		for _, q := range op.P[:op.Kind.Points()] {
+			p.extend(q)
 		}
 	}
 	p.emit(path)
@@ -639,21 +690,20 @@ func (p *player) polyline(pts []pt, closed bool) {
 	p.emitShape(polyOps(d, closed), closed)
 }
 
-// polyPolygon draws polygons that fill as one shape under the fill rule.
+// polyPolygon draws polys as one path: polygons that fill as one shape under
+// the fill rule, or, when closed is not set, polylines stroked unfilled.
 func (p *player) polyPolygon(polys [][]pt, closed bool) {
 	m := p.matrix()
 	var ops []typeset.PathOp
-	for _, poly := range polys {
+	for i, poly := range polys {
+		if p.canceled(i) {
+			return
+		}
 		d := p.devicePoints(m, poly)
 		if d == nil {
 			return
 		}
 		ops = append(ops, polyOps(d, closed)...)
-	}
-	if !closed && !p.inPath {
-		// The polylines of a POLYPOLYLINE stroke one by one, unfilled.
-		p.emitShape(ops, false)
-		return
 	}
 	p.emitShape(ops, closed)
 }
@@ -663,7 +713,7 @@ func (p *player) polyPolygon(polys [][]pt, closed bool) {
 // one path.
 func (p *player) lineTo(q pt) {
 	m := p.matrix()
-	a, b := apply(m, p.dc.cur), apply(m, q)
+	a, b := m.Apply(p.dc.cur), m.Apply(q)
 	p.dc.cur = q
 	if !p.charge(1) {
 		return
@@ -786,7 +836,7 @@ func (p *player) mapOps(ops []typeset.PathOp) []typeset.PathOp {
 	for i, op := range ops {
 		out[i].Kind = op.Kind
 		for k := range 3 {
-			out[i].P[k] = apply(m, op.P[k])
+			out[i].P[k] = m.Apply(op.P[k])
 		}
 	}
 	return out
@@ -860,7 +910,11 @@ func (p *player) angleArc(c pt, r, start, sweep float64) {
 	if r <= 0 {
 		return
 	}
-	sweep = math.Max(-360, math.Min(360, sweep))
+	if math.Abs(sweep) > 360 {
+		// The turns past the first cover it, and the arc ends where the
+		// last does.
+		sweep = math.Copysign(360, sweep) + math.Mod(sweep, 360)
+	}
 	t0 := start * math.Pi / 180
 	sw := sweep * math.Pi / 180
 	sp := ellipsePoint(c, r, r, t0)
@@ -936,34 +990,35 @@ func (p *player) polyDraw(pts []pt, types []byte) {
 	)
 	m := p.matrix()
 	var ops []typeset.PathOp
-	started := false
+	// Inside a path the points go on with the figure it has open.
+	started := p.inPath && p.open
 	for i := 0; i < len(pts); i++ {
 		t := types[i]
 		switch t &^ closeFigure {
 		case moveTo:
-			ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{apply(m, pts[i])}})
+			ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{m.Apply(pts[i])}})
 			started = true
 		case lineTo:
 			if !started {
-				ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{apply(m, p.dc.cur)}})
+				ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{m.Apply(p.dc.cur)}})
 				started = true
 			}
-			ops = append(ops, typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{apply(m, pts[i])}})
+			ops = append(ops, typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{m.Apply(pts[i])}})
 		case bezierTo:
 			if i+2 >= len(pts) {
 				i = len(pts)
 				continue
 			}
 			if !started {
-				ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{apply(m, p.dc.cur)}})
+				ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{m.Apply(p.dc.cur)}})
 				started = true
 			}
-			ops = append(ops, typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{apply(m, pts[i]), apply(m, pts[i+1]), apply(m, pts[i+2])}})
+			ops = append(ops, typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{m.Apply(pts[i]), m.Apply(pts[i+1]), m.Apply(pts[i+2])}})
 			i += 2
 			t = types[i]
 		}
 		p.dc.cur = pts[min(i, len(pts)-1)]
-		if t&closeFigure != 0 {
+		if t&closeFigure != 0 && started {
 			ops = append(ops, typeset.PathOp{Kind: typeset.ClosePath})
 		}
 	}
@@ -1022,6 +1077,16 @@ func rectsOps(rects []box) []typeset.PathOp {
 	return ops
 }
 
+// excludeReach is how far from the origin, in device units, the area kept
+// around excluded rectangles reaches at least.
+const excludeReach = 1e7
+
+// reachOf returns how far that area reaches in a picture of the given frame:
+// past the frame, which clips what the picture draws.
+func reachOf(frame box) float64 {
+	return max(excludeReach, math.Abs(frame.x0), math.Abs(frame.y0), math.Abs(frame.x1), math.Abs(frame.y1))
+}
+
 // intersectClip narrows the clip to the union of rects, or, when exclude
 // is set, to what lies outside it.
 func (p *player) intersectClip(rects []box, exclude bool) {
@@ -1035,7 +1100,7 @@ func (p *player) intersectClip(rects []box, exclude bool) {
 	if old != nil {
 		*next = *old
 	}
-	if next.path != nil && (exclude || len(rects) != 1) {
+	if next.path != nil && (exclude || len(rects) > 1) {
 		p.secondClipPath()
 	}
 	switch {
@@ -1046,10 +1111,13 @@ func (p *player) intersectClip(rects []box, exclude bool) {
 		}
 		next.rect = &r
 	case exclude:
-		big := box{-1e7, -1e7, 1e7, 1e7}
+		big := box{-p.reach, -p.reach, p.reach, p.reach}
 		ops := rectOps(big)
 		ops = append(ops, rectsOps(rects)...)
 		next.path = &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: typeset.EvenOdd}}
+	case len(rects) == 0:
+		// Nothing is drawn within no region.
+		next.rect = &box{}
 	default:
 		next.path = &typeset.Path{Ops: rectsOps(rects), Fill: &typeset.Fill{Rule: typeset.NonZero}}
 	}

@@ -28,12 +28,12 @@ func setColumnTracks(st *css.Style, tracks []columnTrack) {
 
 // setWritingMode turns a table cell's or a text box's content by its
 // text direction, dir in the names of 17.18.93 ST_TextDirection (the
-// DrawingML bodyPr vert and the VML layout-flow are mapped onto them by
-// [textDirection]): btLr reads bottom to top, tbRl top to bottom, a
-// quarter turn of horizontal lines, its East Asian characters upright,
-// vert the same with every character turned ([bodyVert]), and tbLrV top
-// to bottom with its lines flowing left to right. Any other value keeps
-// them horizontal.
+// DrawingML bodyPr vert is mapped onto them by [bodyVert], the VML
+// layout-flow by [vmlFlow]): btLr reads bottom to top, tbRl top to
+// bottom, a quarter turn of horizontal lines, its East Asian characters
+// upright, vert the same with every character turned ([bodyVert]), and
+// tbLrV top to bottom with its lines flowing left to right. Any other
+// value keeps them horizontal.
 func setWritingMode(st *css.Style, dir string) {
 	switch dir {
 	case "btLr":

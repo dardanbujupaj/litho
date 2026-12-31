@@ -116,29 +116,24 @@ func TestResourceGraphReadsSharedObjectsOnce(t *testing.T) {
 }
 
 // TestOpaqueWalkVisitsSharedDictionariesOnce pins that a walk leaves a
-// resource dictionary it has been through, unless it comes back to it nearer
-// the page, where [maxTransparencyResourceDepth] lets it go further.
+// resource dictionary it has been through.
 func TestOpaqueWalkVisitsSharedDictionariesOnce(t *testing.T) {
 	t.Parallel()
 	walk := &opaqueWalk{}
 	dict := ast.PdfIndirectRef{ObjectNum: 7}
 	for _, step := range []struct {
-		kind  resourceKind
-		obj   ast.PdfObject
-		depth int
-		done  bool
+		kind resourceKind
+		obj  ast.PdfObject
+		done bool
 	}{
-		{xobjectsNode, dict, 3, false},
-		{xobjectsNode, dict, 3, true},
-		{xobjectsNode, dict, 5, true},
-		{xobjectsNode, dict, 1, false},
-		{xobjectsNode, dict, 2, true},
-		{fontsNode, dict, 2, false},
-		{xobjectsNode, ast.PdfDict{}, 2, false},
-		{xobjectsNode, ast.PdfDict{}, 2, false},
+		{xobjectsNode, dict, false},
+		{xobjectsNode, dict, true},
+		{fontsNode, dict, false},
+		{xobjectsNode, ast.PdfDict{}, false},
+		{xobjectsNode, ast.PdfDict{}, false},
 	} {
-		if got := walk.done(step.kind, step.obj, step.depth); got != step.done {
-			t.Errorf("%v at depth %d: done %v, want %v", step.obj, step.depth, got, step.done)
+		if got := walk.done(step.kind, step.obj); got != step.done {
+			t.Errorf("%v of kind %v: done %v, want %v", step.obj, step.kind, got, step.done)
 		}
 	}
 }

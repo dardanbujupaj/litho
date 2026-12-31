@@ -5,6 +5,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // gradientTile is the height in points of the tile Word prints a page
@@ -92,7 +93,10 @@ const backgroundScheme = "word-bg:"
 // from the page's top-left corner, leaving st unchanged when the picture
 // cannot be read.
 func (d *document) tileBackground(st *css.Style, fill *ooxml.Element) {
-	id, _ := fill.AttrNS(ooxml.NSR, "id")
+	id, ok := fill.AttrNS(ooxml.NSR, "id")
+	if !ok {
+		return
+	}
 	pic := d.loadPicture(d.main, id)
 	if pic == nil || pic.Width <= 0 || pic.Height <= 0 {
 		return
@@ -126,16 +130,18 @@ func (d *document) pictureDPI(id string) (float64, float64) {
 	}
 	data, err := d.pkg.Read(d.ctx, rel.Target)
 	if err != nil {
+		d.stop(err)
 		return 0, 0
 	}
 	var x, y float64
-	_, err = imagefile.Read(d.ctx, data, imagefile.Sniff(data), imagefile.Options{MaxPictures: 1}, func(p *imagefile.Picture) error {
+	_, err = imagefile.Read(imagefile.Labelled(d.ctx, "picture "+warn.Shown(rel.Target)), data, imagefile.Sniff(data), imagefile.Options{MaxPictures: 1}, func(p *imagefile.Picture) error {
 		x, y = p.XDPI, p.YDPI
 		return nil
 	})
 	if err != nil {
 		// The picture itself loaded ([document.loadPicture]): a file
 		// whose resolution cannot be read tiles at 96 pixels an inch.
+		d.stop(err)
 		return 0, 0
 	}
 	return x, y

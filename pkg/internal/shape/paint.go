@@ -35,14 +35,29 @@ type Paint struct {
 	// Stops are a PaintGradient's stops, by position in [0, 1]; Angle
 	// is a linear gradient's direction in degrees, clockwise from the
 	// positive x axis (20.1.8.41 lin ang); Radial makes the gradient run
-	// from the box's centre, stop 0, to its corners, stop 1, instead.
+	// from the box's centre, stop 0, to its corners, stop 1, instead,
+	// along ellipses.
 	Stops  []typeset.ColorStop
 	Angle  float64
 	Radial bool
+	// Scaled turns a linear gradient's direction with the proportions of
+	// the box, as if it were drawn in a square stretched to the box: at 45
+	// degrees each colour runs along the parallel to the box's diagonal.
+	Scaled bool
+	// Circle makes a Radial gradient run along circles instead, from the
+	// centre of the rectangle Tile, stop 0, to its corners, stop 1
+	// (20.1.10.67 ST_PathShadeType circle). Tile is that rectangle's
+	// insets from the box's left, top, right and bottom edges as
+	// fractions of the box's width and height, a negative one past the
+	// box (20.1.8.59 tileRect); the zero value, and a rectangle of no
+	// area, is the box.
+	Circle bool
+	Tile   [4]float64
 	// Rect makes the gradient run from a point of the box, stop 0, to its
 	// edges, stop 1, along rectangles (20.1.10.67 ST_PathShadeType rect);
-	// it takes over Radial. Off is where that point lies from the box's
-	// centre, in halves of its width and height, from -1 to 1.
+	// it takes over Radial. Off is where that point, or the centre of the
+	// ellipses of a Radial gradient, which keep their size, lies from the
+	// box's centre, in halves of its width and height, from -1 to 1.
 	Rect bool
 	Off  [2]float64
 	// Picture is a PaintPicture's image, stretched over the box unless
@@ -59,10 +74,11 @@ type Paint struct {
 	// [typeset.Group] reads it: zero is replaced by 1.
 	Opacity float64
 	// Upright is the turn, in degrees clockwise, that the box's owner
-	// applies to it and a stretched PaintPicture does not follow: the
-	// picture is stretched over the bounding box of the box so turned,
-	// upright on the page, about the box's centre. Zero turns the
-	// picture with the box.
+	// applies to it and a stretched PaintPicture or a linear
+	// PaintGradient does not follow: the picture is stretched over the
+	// bounding box of the box so turned, and the gradient runs across it,
+	// upright on the page, about the box's centre. Zero turns the fill
+	// with the box.
 	Upright float64
 	// Pattern is a PaintPattern's preset (20.1.10.51 ST_PresetPatternVal:
 	// "pct50", "dkUpDiag", ...).
@@ -74,10 +90,10 @@ type Paint struct {
 //
 //   - a solid colour as a flat fill;
 //   - a gradient as a [typeset.Shading]: linear across the box at the
-//     angle, the axis long enough that the box's corners meet stops 0 and
-//     1, or radial from the centre as an ellipse through the corners (a
-//     DrawingML path gradient of any shape is drawn so); a box with no
-//     area paints its first stop;
+//     angle, the axis long enough that the corners of the box, or of the
+//     bounding box an upright one is drawn in, meet stops 0 and 1, or
+//     radial as an ellipse or a circle; a box with no area paints its first
+//     stop;
 //   - a picture stretched over the box, or tiled, clipped to the outline,
 //     over p.Color when that has any alpha;
 //   - a pattern as its background, then its foreground: the line
@@ -86,9 +102,9 @@ type Paint struct {
 //     the preset's ink coverage.
 //
 // An outline that encloses no area, a line, paints nothing: a renderer
-// would draw its zero-width fill as a hairline. The gradient's scaled and
-// rotWithShape flags (20.1.8.33 gradFill) and a
-// picture's source rectangle and tile alignment are not modelled.
+// would draw its zero-width fill as a hairline. A
+// picture's source rectangle and tile alignment are not modelled, nor is
+// the turn of a radial gradient's box.
 //
 // Fill takes no context: it reads ops in passes linear in their length,
 // and makes at most [maxPictureTiles] tiles or [maxPatternLines] pattern
@@ -113,7 +129,7 @@ func Fill(ops []typeset.PathOp, box typeset.Rect, p Paint) []typeset.Fragment {
 				return frags
 			}
 		}
-		sh := gradientShading(box, stops, p.Angle, p.Radial)
+		sh := gradientShading(box, stops, p)
 		if sh == nil {
 			return []typeset.Fragment{flat(stops[0].Color)}
 		}
@@ -123,7 +139,7 @@ func Fill(ops []typeset.PathOp, box typeset.Rect, p Paint) []typeset.Fragment {
 			return nil
 		}
 		var content []typeset.Fragment
-		if numeric.Finite(p.Upright) && math.Mod(p.Upright, 360) != 0 && !tiled(p) {
+		if upright(p) && !tiled(p) {
 			content = uprightPicture(box, p)
 		} else {
 			content = pictureTiles(box, p)
@@ -186,9 +202,11 @@ func hasArea(ops []typeset.PathOp) bool {
 }
 
 // normalStops returns the stops sorted by position, clamped to [0, 1],
-// with a stop at each end, as a shading needs; nil for none. More than
-// [typeset.MaxShadingStops] are sampled at as many places, which look the
-// same.
+// with a stop at each end, as a shading needs; nil for none.
+//
+// More than [typeset.MaxShadingStops] are fitted ([typeset.FitStops]) without
+// a warning, for a reader holds a gradient to that many and warns of the ones
+// past them: here they are at most two more, the ends just added.
 func normalStops(in []typeset.ColorStop) []typeset.ColorStop {
 	if len(in) == 0 {
 		return nil
@@ -219,35 +237,76 @@ func normalStops(in []typeset.ColorStop) []typeset.ColorStop {
 	if last := s[len(s)-1]; last.Offset < 1 || len(s) == 1 {
 		s = append(s, typeset.ColorStop{Offset: 1, Color: last.Color})
 	}
-	if len(s) > typeset.MaxShadingStops {
-		return typeset.SampleStops(s, typeset.MaxShadingStops)
-	}
+	s, _ = typeset.FitStops(s)
 	return s
 }
 
-// gradientShading returns the shading of a gradient over box, nil when
-// the box has no area.
-func gradientShading(box typeset.Rect, stops []typeset.ColorStop, angle float64, radial bool) *typeset.Shading {
-	if box.Width <= 0 || box.Height <= 0 || !numeric.Finite(angle) {
+// minGradientHalf is half the shortest gradient drawn, in points: a gradient
+// across a level line comes out this short of zero, not zero, from the cosine
+// of its angle.
+const minGradientHalf = 1e-6
+
+// gradientShading returns the shading of p, a gradient of the stops stops,
+// over box, nil when the box has no length the gradient runs along: a level
+// line's box has no height and takes a gradient along it, not one across it.
+func gradientShading(box typeset.Rect, stops []typeset.ColorStop, p Paint) *typeset.Shading {
+	if box.Width < 0 || box.Height < 0 || p.Radial && (box.Width == 0 || box.Height == 0) || !numeric.Finite(p.Angle) {
 		return nil
 	}
-	cx, cy := box.X+float64(box.Width/2), box.Y+float64(box.Height/2)
-	if radial {
-		// The unit circle scaled to the ellipse through the corners.
-		return &typeset.Shading{
-			Kind: typeset.Radial, From: typeset.Point{}, To: typeset.Point{}, ToRadius: 1, Stops: stops,
-			Transform: typeset.Matrix{A: box.Width / math.Sqrt2, D: box.Height / math.Sqrt2, E: cx, F: cy},
+	if p.Radial {
+		// The unit circle scaled to the outermost ellipse or circle.
+		m := typeset.Matrix{
+			A: box.Width / math.Sqrt2, D: box.Height / math.Sqrt2,
+			E: placedAt(box.X, box.Width, p.Off[0]), F: placedAt(box.Y, box.Height, p.Off[1]),
 		}
+		if p.Circle {
+			m = circleThrough(box, p.Tile)
+		}
+		return &typeset.Shading{Kind: typeset.Radial, ToRadius: 1, Stops: stops, Transform: m}
 	}
-	a := angle * math.Pi / 180
+	cx, cy := box.X+float64(box.Width/2), box.Y+float64(box.Height/2)
+	a := p.Angle * math.Pi / 180
 	dx, dy := detmath.Cos(a), detmath.Sin(a)
-	half := (float64(box.Width*math.Abs(dx)) + float64(box.Height*math.Abs(dy))) / 2
+	w, h, sin, cos := box.Width, box.Height, 0.0, 1.0
+	if upright(p) {
+		w, h, sin, cos = turnedBox(box, p.Upright)
+	}
+	if p.Scaled && w > 0 && h > 0 { // A level line has no proportions.
+		dx, dy = dx*h, dy*w
+		n := detmath.Hypot(dx, dy)
+		dx, dy = dx/n, dy/n
+	}
+	half := (float64(w*math.Abs(dx)) + float64(h*math.Abs(dy))) / 2
+	if half <= minGradientHalf {
+		return nil
+	}
+	// Turned back by Upright, as uprightPicture turns its picture.
+	dx, dy = float64(dx*cos)+float64(dy*sin), float64(dy*cos)-float64(dx*sin)
 	return &typeset.Shading{
 		Kind:  typeset.Axial,
 		From:  typeset.Point{X: cx - float64(dx*half), Y: cy - float64(dy*half)},
 		To:    typeset.Point{X: cx + float64(dx*half), Y: cy + float64(dy*half)},
 		Stops: stops,
 	}
+}
+
+// placedAt returns the place off halves of size from the middle of the side
+// of a box from start, size long, on the box.
+func placedAt(start, size, off float64) float64 {
+	return start + float64(size/2*(1+max(-1, min(1, off))))
+}
+
+// circleThrough returns the unit circle's map onto the circle through the
+// corners of the rectangle of insets tile in box ([Paint] Tile), of the box
+// for one of no area.
+func circleThrough(box typeset.Rect, tile [4]float64) typeset.Matrix {
+	x, y := box.X+float64(tile[0]*box.Width), box.Y+float64(tile[1]*box.Height)
+	w, h := box.X+box.Width-float64(tile[2]*box.Width)-x, box.Y+box.Height-float64(tile[3]*box.Height)-y
+	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
+		x, y, w, h = box.X, box.Y, box.Width, box.Height
+	}
+	r := detmath.Hypot(w, h) / 2
+	return typeset.Matrix{A: r, D: r, E: x + float64(w/2), F: y + float64(h/2)}
 }
 
 // rectGradient returns a rectangle path gradient over box clipped to ops:
@@ -270,10 +329,7 @@ func rectGradient(ops []typeset.PathOp, box typeset.Rect, stops []typeset.ColorS
 	if box.Width <= 0 || box.Height <= 0 {
 		return nil
 	}
-	at := func(start, size, off float64) float64 {
-		return start + float64(size/2*(1+max(-1, min(1, off))))
-	}
-	c := typeset.Point{X: at(box.X, box.Width, off[0]), Y: at(box.Y, box.Height, off[1])}
+	c := typeset.Point{X: placedAt(box.X, box.Width, off[0]), Y: placedAt(box.Y, box.Height, off[1])}
 	var content []typeset.Fragment
 	tl, tr := typeset.Point{X: box.X, Y: box.Y}, typeset.Point{X: box.X + box.Width, Y: box.Y}
 	br, bl := typeset.Point{X: tr.X, Y: box.Y + box.Height}, typeset.Point{X: box.X, Y: box.Y + box.Height}
@@ -308,27 +364,32 @@ const maxPictureTiles = 4096
 
 // MaxTileCells caps the cells of a tiling pattern over its area, which a
 // reader paints one by one. Anti-DoS guard, not spec-mandated: a slide tiled
-// with a 2-point texture, the smallest the corpora print, takes about 120,000
-// cells; past the cap a cell is under a tenth of a point, too small to show a
-// texture, and the picture is stretched.
+// with a 2-point texture takes about 120,000 cells. Past the cap a square cell
+// on a 960 by 540 point slide is under a point across, too small to show a
+// texture: [Fill] doubles its size until the cells fit.
+//
+// # Corpus evidence
+//
+//   - All corpora: the smallest texture a slide tiles is of 2 points.
 const MaxTileCells = 1 << 20
 
 // Tiled returns the path filling area with a tiling pattern (ISO 32000-1,
 // 8.7.3.1) of one cell, at the place and size of cell, that content draws from
 // (0, 0).
 func Tiled(area, cell typeset.Rect, content []typeset.Fragment) *typeset.Path {
-	return &typeset.Path{Ops: RectOps(area), Fill: &typeset.Fill{Tiling: &typeset.Tiling{
+	return &typeset.Path{Ops: typeset.RectOps(area), Fill: &typeset.Fill{Tiling: &typeset.Tiling{
 		Content: content, Width: cell.Width, Height: cell.Height, XStep: cell.Width, YStep: cell.Height,
-		Transform: typeset.Matrix{A: 1, D: 1, E: cell.X, F: cell.Y},
+		Transform: typeset.Translate(cell.X, cell.Y),
 	}}}
 }
 
 // pictureTiles places a picture fill's image over box.
 func pictureTiles(box typeset.Rect, p Paint) []typeset.Fragment {
 	tw, th := p.TileWidth, p.TileHeight
-	if cells := math.Ceil(box.Width/tw) * math.Ceil(box.Height/th); tiled(p) && cells > maxPictureTiles && cells <= MaxTileCells {
+	if tiled(p) && tilesOver(box, tw, th) > maxPictureTiles {
+		tw, th, _ = TileSize(box, tw, th)
 		return []typeset.Fragment{Tiled(box, typeset.Rect{X: box.X, Y: box.Y, Width: tw, Height: th}, []typeset.Fragment{&typeset.Image{Rect: typeset.Rect{Width: tw, Height: th}, Source: p.Picture}})}
-	} else if tiled(p) && cells <= maxPictureTiles {
+	} else if tiled(p) {
 		var out []typeset.Fragment
 		for y := box.Y; y < box.Y+box.Height; y += th {
 			for x := box.X; x < box.X+box.Width; x += tw {
@@ -361,13 +422,25 @@ func tiled(p Paint) bool {
 	return numeric.PositiveFinite(p.TileWidth) && numeric.PositiveFinite(p.TileHeight)
 }
 
+// upright reports whether p does not follow the turn of its box.
+func upright(p Paint) bool {
+	return numeric.Finite(p.Upright) && math.Mod(p.Upright, 360) != 0
+}
+
+// turnedBox returns the size of the bounding box of box turned by turn
+// degrees, and the turn's sine and cosine.
+func turnedBox(box typeset.Rect, turn float64) (w, h, sin, cos float64) {
+	sin, cos = detmath.SincosDegrees(turn)
+	w = math.Abs(float64(box.Width*cos)) + math.Abs(float64(box.Height*sin))
+	h = math.Abs(float64(box.Width*sin)) + math.Abs(float64(box.Height*cos))
+	return w, h, sin, cos
+}
+
 // uprightPicture returns the stretched picture of p over the bounding
 // box of box turned by p.Upright about its centre, turned back by as
 // much, so that it stands upright once its owner turns box.
 func uprightPicture(box typeset.Rect, p Paint) []typeset.Fragment {
-	sin, cos := detmath.SincosDegrees(p.Upright)
-	w := math.Abs(float64(box.Width*cos)) + math.Abs(float64(box.Height*sin))
-	h := math.Abs(float64(box.Width*sin)) + math.Abs(float64(box.Height*cos))
+	w, h, sin, cos := turnedBox(box, p.Upright)
 	cx, cy := box.X+float64(box.Width/2), box.Y+float64(box.Height/2)
 	bb := typeset.Rect{X: cx - float64(w/2), Y: cy - float64(h/2), Width: w, Height: h}
 	// The turn back, -Upright, about the centre: y runs downward, so a
@@ -442,8 +515,11 @@ var patternCoverage = map[string]float64{ // a read-only table of Office's prese
 	"trellis": 0.75, "zigZag": 0.25,
 }
 
-// maxPatternLines caps the lines of a line pattern. Anti-DoS guard, not
-// spec-mandated: past it the pattern is drawn as a blend.
+// maxPatternLines caps the lines of a line pattern, as [manyPatternLines]
+// counts them. Anti-DoS guard, not spec-mandated: the finest presets, their
+// lines 1.5 points apart, are drawn line by line over a box whose width and
+// height add up to 1536 points, more than those of an A4 page. Past it a
+// tiling pattern repeats the lines of one cell ([lineTiling]).
 const maxPatternLines = 4096
 
 // patternFill paints a preset pattern.
@@ -457,15 +533,18 @@ func patternFill(ops []typeset.PathOp, box typeset.Rect, p Paint, flat func(type
 		return out
 	}
 	if lp, ok := linePatterns[p.Pattern]; ok {
+		w := lp.weight * patternPixel
+		if lp.down || lp.up {
+			w /= math.Sqrt2
+		}
+		stroke := &typeset.Stroke{Color: p.Color, Width: w}
+		if lp.dash {
+			stroke.Dash = []float64{4 * patternPixel, 4 * patternPixel}
+		}
+		if t := lineTiling(box, lp, stroke); t != nil {
+			return append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: FillRule, Tiling: t}})
+		}
 		if lines := patternLines(box, lp); lines != nil {
-			w := lp.weight * patternPixel
-			if lp.down || lp.up {
-				w /= math.Sqrt2
-			}
-			stroke := &typeset.Stroke{Color: p.Color, Width: w}
-			if lp.dash {
-				stroke.Dash = []float64{4 * patternPixel, 4 * patternPixel}
-			}
 			return append(out, &typeset.Group{
 				Clip:    &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: FillRule}},
 				Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: stroke}},
@@ -492,14 +571,54 @@ func btoi(b bool) float64 {
 }
 
 // PatternBlended reports whether [Fill] paints the line pattern preset name
-// over box as a blend, its lines being past [maxPatternLines].
+// over box as a blend: a box so large that the largest cell of its lines
+// ([lineCell]) repeats past [MaxTileCells].
 func PatternBlended(name string, box typeset.Rect) bool {
 	lp, ok := linePatterns[name]
-	return ok && manyPatternLines(box, lp)
+	return ok && manyPatternLines(box, lp) && lineCell(box, lp) == 0
 }
 
-// manyPatternLines reports that a line pattern over box takes more than
-// [maxPatternLines] lines.
+// lineCell returns the side of the square cell that repeats the lines of lp
+// over box in at most [MaxTileCells] cells, a multiple of the pitch and of the
+// length of a dash and its gap, 0 when its own lines pass [maxPatternLines].
+func lineCell(box typeset.Rect, lp linePattern) float64 {
+	side := float64(2 * lp.pitch * patternPixel)
+	side, _, _ = TileSize(box, side, side)
+	if manyPatternLines(typeset.Rect{Width: side, Height: side}, lp) {
+		return 0
+	}
+	return side
+}
+
+// lineTiling returns the tiling pattern of the lines of lp over box, stroked
+// with stroke, nil when they are drawn line by line or as a blend. A dash of a
+// diagonal is as long as the four pixels of a row it inks, so that it repeats
+// with the cell.
+func lineTiling(box typeset.Rect, lp linePattern, stroke *typeset.Stroke) *typeset.Tiling {
+	if !(box.Width > 0) || !(box.Height > 0) || !manyPatternLines(box, lp) {
+		return nil
+	}
+	side := lineCell(box, lp)
+	if side == 0 {
+		return nil
+	}
+	st := *stroke
+	if lp.dash && (lp.down || lp.up) {
+		st.Dash = []float64{4 * patternPixel * math.Sqrt2, 4 * patternPixel * math.Sqrt2}
+	}
+	// The lines start and end a pitch past the cell, which clips them.
+	step := float64(lp.pitch * patternPixel)
+	lines := patternLines(typeset.Rect{X: -step, Y: -step, Width: side + float64(2*step), Height: side + float64(2*step)}, lp)
+	return &typeset.Tiling{
+		Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &st}},
+		Width:   side, Height: side, XStep: side, YStep: side,
+		Transform: typeset.Translate(box.X, box.Y),
+	}
+}
+
+// manyPatternLines reports whether a line pattern over box counts more than
+// [maxPatternLines] lines: four directions, each a pitch apart along the box's
+// width and height together, whatever directions the pattern draws.
 func manyPatternLines(box typeset.Rect, lp linePattern) bool {
 	return (box.Width+box.Height)/float64(lp.pitch*patternPixel)*4 > maxPatternLines
 }

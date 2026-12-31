@@ -276,10 +276,16 @@ func (p *prepared) marginTarget(it css.ContentItem) string {
 	}
 	t := p.b.targets.byID[frag]
 	if t == nil {
+		p.lateWarning(warn.LinkUnresolved, warn.Omitted, "target:"+frag, fmt.Sprintf(
+			"a cross-reference names %q, which no element of the document carries: it generates nothing", warn.Shown("#"+frag)))
 		return ""
 	}
 	if readsPage(it) {
-		v, _ := p.pagedText(it, frag, p.b.targets.anchors)
+		v, ok := p.pagedText(it, frag, p.b.targets.anchors)
+		if !ok {
+			p.lateWarning(warn.LinkUnresolved, warn.Omitted, "target-page:"+frag, fmt.Sprintf(
+				"a cross-reference reads the page of %q, which lands on no page: it generates nothing", warn.Shown("#"+frag)))
+		}
 		return v
 	}
 	return p.b.targetText(t, it)
@@ -318,7 +324,8 @@ func (p *prepared) resetPages() {
 	if p.b == nil {
 		return
 	}
-	p.b.gcpm.placed, p.b.gcpm.markAt = nil, 0
+	p.b.gcpm.place(nil)
+	p.b.gcpm.markAt = 0
 	t := &p.b.targets
 	t.infos, t.anchors, t.pageNums = nil, nil, nil
 }

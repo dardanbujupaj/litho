@@ -65,7 +65,6 @@ func TestUndecodableStreams_EndToEnd(t *testing.T) {
 			1: {Type: xref.XRefTypeNormal, Offset: 9}, // "1 0 obj" begins after "%PDF-1.7\n"
 		},
 		fontCache: make(map[int]any),
-		cmapCache: make(map[int]any),
 		Logger:    slog.New(slog.DiscardHandler),
 	}
 

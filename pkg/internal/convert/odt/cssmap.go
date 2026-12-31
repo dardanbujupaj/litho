@@ -612,10 +612,6 @@ func pageBreak(v string, cur css.Break) css.Break {
 	return cur
 }
 
-// tabTypes maps style:type of a style:tab-stop (ODF 1.3, Part 3,
-// 19.502) to its alignment.
-var tabTypes = map[string]css.TabAlign{"left": css.TabLeft, "center": css.TabCenter, "right": css.TabRight, "char": css.TabDecimal}
-
 // tabStops reads a style:tab-stops element (ODF 1.3, Part 3, 17.8) of a
 // paragraph whose start indent is indent: the stops in increasing
 // position, measured from the start of the paragraph's content box, its
@@ -648,41 +644,11 @@ func (b *builder) tabStops(ts *odf.Element, indent float64) []css.TabStop {
 	}
 	out := []css.TabStop{}
 	for _, t := range ts.All(odf.NSStyle, "tab-stop") {
-		pos, ok := odf.Length(t.A(odf.NSStyle, "position"))
-		if !ok || pos < 0 {
+		stop, ok := odf.TabStop(t, b.warn)
+		if !ok || stop.Pos < 0 || stop.Pos < indent {
 			continue
 		}
-		if pos < indent {
-			continue
-		}
-		stop := css.TabStop{Pos: pos - indent, Align: tabTypes[t.A(odf.NSStyle, "type")]}
-		switch t.A(odf.NSStyle, "leader-text") {
-		case ".", "…":
-			stop.Leader = css.TabLeaderDots
-		case "-":
-			stop.Leader = css.TabLeaderHyphens
-		case "_":
-			stop.Leader = css.TabLeaderUnderscore
-		case "·":
-			stop.Leader = css.TabLeaderMiddleDots
-		case "", " ":
-			if t.A(odf.NSStyle, "leader-text") == " " || t.A(odf.NSStyle, "leader-style") == "none" {
-				break
-			}
-			switch t.A(odf.NSStyle, "leader-style") {
-			case "dotted":
-				stop.Leader = css.TabLeaderDots
-			case "dash", "long-dash", "dot-dash", "dot-dot-dash":
-				stop.Leader = css.TabLeaderHyphens
-			case "solid":
-				stop.Leader = css.TabLeaderUnderscore
-			}
-		default:
-			// A leader character the contract has no value for fills
-			// with the nearest: dots.
-			stop.Leader = css.TabLeaderDots
-			b.warn("tab-leader", warn.ContentUnsupported, warn.Approximated, "a tab leader character other than . - _ · is drawn as dots")
-		}
+		stop.Pos -= indent
 		out = append(out, stop)
 	}
 	out, err := b.stopLists.Sort(limits.BudgetFrom(b.ctx), out)
@@ -715,6 +681,9 @@ func (b *builder) backgroundImage(st *css.Style, bi *odf.Element) {
 		return
 	}
 	st.BackgroundImage = pictureURL(href)
+	if v, ok := odf.Percent(bi.A(odf.NSDraw, "opacity")); ok && v < 1 {
+		b.warnOpaquePicture()
+	}
 	switch bi.A(odf.NSStyle, "repeat") {
 	case "no-repeat":
 		st.BackgroundRepeat = [2]css.Repeat{css.RepeatNoRepeat, css.RepeatNoRepeat}
@@ -723,22 +692,29 @@ func (b *builder) backgroundImage(st *css.Style, bi *odf.Element) {
 		st.BackgroundSize = css.BackgroundSize{Kind: css.SizeExplicit, Width: css.Dimension{Kind: css.Percent, Value: 1}, Height: css.Dimension{Kind: css.Percent, Value: 1}}
 	}
 	if pos := strings.Fields(bi.A(odf.NSStyle, "position")); len(pos) > 0 {
-		at := map[string]float64{"left": 0, "top": 0, "center": 0.5, "right": 1, "bottom": 1}
+		// An axis no word names is centred: "top center" is at the top, in
+		// the middle.
+		at := [2]float64{0.5, 0.5}
 		for _, p := range pos {
-			v, ok := at[p]
-			if !ok {
-				continue
-			}
 			switch p {
-			case "top", "bottom":
-				st.BackgroundPosition[1] = css.Dimension{Kind: css.Percent, Value: v}
-			case "left", "right":
-				st.BackgroundPosition[0] = css.Dimension{Kind: css.Percent, Value: v}
-			default:
-				st.BackgroundPosition = [2]css.Dimension{{Kind: css.Percent, Value: v}, {Kind: css.Percent, Value: v}}
+			case "left":
+				at[0] = 0
+			case "right":
+				at[0] = 1
+			case "top":
+				at[1] = 0
+			case "bottom":
+				at[1] = 1
 			}
 		}
+		st.BackgroundPosition = [2]css.Dimension{{Kind: css.Percent, Value: at[0]}, {Kind: css.Percent, Value: at[1]}}
 	}
+}
+
+// warnOpaquePicture reports a background picture whose transparency is not
+// drawn.
+func (b *builder) warnOpaquePicture() {
+	b.warn("background-opacity", warn.ContentUnsupported, warn.Approximated, "a transparent background picture is drawn opaque")
 }
 
 // textWidth returns the advance of s set in st's font, 0 without fonts.
@@ -750,7 +726,9 @@ func (b *builder) textWidth(s string, st *css.Style) float64 {
 	p, _, err := b.fonts.Unrecorded().Shape(b.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{})
 	if err != nil || p.Len() == 0 {
 		// A label that does not shape is measured as nothing: the layout
-		// shapes it again and reports what fails.
+		// shapes it again and reports what fails. An error that ends the
+		// conversion is recorded here.
+		b.stop(err)
 		return 0
 	}
 	return p.Line(0, p.Len(), false).Width

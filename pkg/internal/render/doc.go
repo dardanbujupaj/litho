@@ -14,9 +14,8 @@
 // rounds once, and forbids it across an explicit conversion. arm64, and
 // amd64 built for GOAMD64=v3, fuse wherever they may; the renderer's
 // arithmetic leaves them nowhere to, so it draws the same bytes on every
-// architecture for the same input. The math package's Hypot, Sincos,
-// Atan2 and Acos, which the renderer calls on stroke and curve geometry,
-// differ between architectures by a unit in the last place on a few
-// inputs, and the packages the renderer reads colour, fonts and functions
-// through are not held to this rule.
+// architecture for the same input. The elementary functions whose results in
+// the math package differ between machines, such as Hypot, Sincos and Pow,
+// come from package detmath. The packages the renderer reads colour, fonts and
+// functions through are held to the same two rules.
 package render

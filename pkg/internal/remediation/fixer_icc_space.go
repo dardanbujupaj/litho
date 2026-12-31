@@ -15,15 +15,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 )
 
-// maxICCBasedSearchDepth bounds how deeply [collectICCBasedProfiles] descends
-// into the direct objects of one indirect object looking for an /ICCBased
-// array. Anti-DoS guard, not spec-mandated: the deepest place ISO 32000-1
-// writes one directly is a /Resources dictionary holding a /ColorSpace
-// dictionary holding an /Indexed space over a DeviceN whose /Colorants hold a
-// Separation over it (8.6.6), seven levels, so 32 leaves every conformant
-// colour space whole while a crafted chain of direct arrays stops.
-const maxICCBasedSearchDepth = 32
-
 // matchICCSpaceV2 matches ISO 19005-1, 6.2.3.2 t1 when it fails an ICCBased
 // colour space for its profile's version: PDF/A-1 rests on PDF 1.4, whose
 // ICCBased spaces take ICC.1:1998-09 profiles (PDF Reference 1.4, 4.5.4), and
@@ -151,7 +142,7 @@ func collectICCBasedProfiles(ctx context.Context, alloc *writer.ObjAllocator, do
 		if s, ok := obj.(ast.PdfStream); ok {
 			obj = s.Dict
 		}
-		findICCBasedProfiles(obj, found, 0)
+		findICCBasedProfiles(obj, found)
 	}
 	refs := make([]ast.PdfIndirectRef, 0, len(found))
 	for _, objNum := range slices.Sorted(maps.Keys(found)) {
@@ -161,13 +152,10 @@ func collectICCBasedProfiles(ctx context.Context, alloc *writer.ObjAllocator, do
 }
 
 // findICCBasedProfiles records in found the profile stream of every /ICCBased
-// array obj holds directly, down to [maxICCBasedSearchDepth]. It follows no
-// reference: an object of its own is reached by the sweep of
-// [collectICCBasedProfiles], and a direct object is a tree.
-func findICCBasedProfiles(obj ast.PdfObject, found map[int]ast.PdfIndirectRef, depth int) {
-	if depth > maxICCBasedSearchDepth {
-		return
-	}
+// array obj holds directly. It follows no reference: an object of its own is
+// reached by the sweep of [collectICCBasedProfiles], and a direct object is a
+// tree.
+func findICCBasedProfiles(obj ast.PdfObject, found map[int]ast.PdfIndirectRef) {
 	switch v := obj.(type) {
 	case ast.PdfArray:
 		if len(v) >= 2 {
@@ -179,11 +167,11 @@ func findICCBasedProfiles(obj ast.PdfObject, found map[int]ast.PdfIndirectRef, d
 			}
 		}
 		for _, e := range v {
-			findICCBasedProfiles(e, found, depth+1)
+			findICCBasedProfiles(e, found)
 		}
 	case ast.PdfDict:
 		for _, e := range v {
-			findICCBasedProfiles(e, found, depth+1)
+			findICCBasedProfiles(e, found)
 		}
 	}
 }

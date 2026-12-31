@@ -41,17 +41,6 @@ import (
 // Type 3 font of the same face and palette.
 const maxType3Codes = 256
 
-// maxType3Text caps the UTF-16 units of one ToUnicode destination.
-// Anti-DoS guard, not spec-mandated: a glyph stands for one cluster, and
-// the longest emoji ZWJ sequences run to about twenty units.
-const maxType3Text = 512
-
-// maxGlyphImageSide caps the side of a colour glyph's bitmap in pixels.
-// Anti-DoS guard, not spec-mandated: a strike's pixels per em fit a byte
-// in CBLC and emoji strikes stay under 512 in sbix, while the image file
-// may claim any size.
-const maxGlyphImageSide = 2048
-
 // bitmapScale is how many pixels of a colour bitmap litho asks for each
 // point of text: twice the 4/3 pixels a CSS point holds, the sharpness of
 // a 192 dpi rendering, so a font with several strikes gives the one that
@@ -200,7 +189,7 @@ func (c *colorFace) set(palette []Color, invisible, plain bool) *type3Set {
 	return s
 }
 
-// code returns the Type 3 code drawing glyph gid of a run at size points
+// colorCode returns the Type 3 code drawing glyph gid of a run at size points
 // standing for text, and reports false when the glyph is to be written
 // through the Type 0 font: a glyph without colour data in a program with
 // outlines.
@@ -313,9 +302,9 @@ func (w *docWriter) type3Proc(ctx context.Context, fe *fontEntry, s *type3Set, k
 	if body.Len() == 0 {
 		// A glyph that paints nothing is described with d1 and an empty
 		// box (ISO 32000-1, 9.6.5, Table 113).
-		fmt.Fprintf(&content, "%s 0 0 0 0 0 d1\n", num(p.width))
+		writeOperator(&content, "d1", p.width, 0, 0, 0, 0, 0)
 	} else {
-		fmt.Fprintf(&content, "%s 0 d0\n", num(p.width))
+		writeOperator(&content, "d0", p.width, 0)
 		content.Write(body.Bytes())
 	}
 	stream, err := w.flateStream(ast.PdfDict{}, content.Bytes())
@@ -372,8 +361,10 @@ func (w *docWriter) bitmapProc(ctx context.Context, c *colorFace, key bitmapKey,
 	return nil
 }
 
-// decodeGlyphImage decodes the image of bm, charging its pixels to ctx's
-// budget, and returns it as an [ImageSource].
+// decodeGlyphImage decodes the image of bm, charging its pixels and what its
+// decoder holds beside them to ctx's budget, and returns it as an
+// [ImageSource]. An image past models.Limits.MaxImagePixels ends the
+// conversion: left out, its glyph would be missing from the page.
 func decodeGlyphImage(ctx context.Context, bm colorfont.Bitmap) (*ImageSource, error) {
 	var cfg image.Config
 	var err error
@@ -385,11 +376,18 @@ func decodeGlyphImage(ctx context.Context, bm colorfont.Bitmap) (*ImageSource, e
 	if err != nil {
 		return nil, fmt.Errorf("%w: colour glyph image: %w", ErrInvalidImage, err)
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxGlyphImageSide || cfg.Height > maxGlyphImageSide {
-		return nil, fmt.Errorf("%w: colour glyph image of %d by %d pixels, at most %d a side", ErrInvalidImage, cfg.Width, cfg.Height, maxGlyphImageSide)
+	mem := limits.BudgetFrom(ctx)
+	held, err := mem.ChargePicture(cfg.Width, cfg.Height, cfg.ColorModel)
+	switch {
+	case errors.Is(err, limits.ErrPictureEmpty):
+		return nil, fmt.Errorf("%w: colour glyph image: %w", ErrInvalidImage, err)
+	case err != nil:
+		return nil, fmt.Errorf("colour glyph image: %w", mem.RefusePicture(err))
 	}
-	if err := ChargeImage(ctx, cfg.Width, cfg.Height, cfg.ColorModel); err != nil {
-		return nil, err
+	scratch := DecoderScratch(bm.Data, cfg.Width, cfg.Height, cfg.ColorModel)
+	if err := mem.ChargeUnits(scratch, 1, "decoded pictures"); err != nil {
+		mem.Release(held)
+		return nil, fmt.Errorf("colour glyph image: %w", err)
 	}
 	var img image.Image
 	if bm.Format == colorfont.JPEG {
@@ -397,8 +395,9 @@ func decodeGlyphImage(ctx context.Context, bm colorfont.Bitmap) (*ImageSource, e
 	} else {
 		img, err = png.Decode(bytes.NewReader(bm.Data))
 	}
+	mem.Release(scratch)
 	if err != nil {
-		limits.BudgetFrom(ctx).Release(int64(cfg.Width) * int64(cfg.Height) * limits.PixelCost(cfg.ColorModel))
+		mem.Release(held)
 		return nil, fmt.Errorf("%w: colour glyph image: %w", ErrInvalidImage, err)
 	}
 	return EncodeImage(ctx, img)
@@ -420,8 +419,12 @@ func (w *docWriter) layersProc(ctx context.Context, c *colorFace, s *type3Set, g
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		path, ok := c.outline(ctx, l.GID)
-		if !ok {
+		path, err := c.outline(ctx, l.GID)
+		if err != nil {
+			w.logger.Debug("text font: layer of a colour glyph not drawn", slog.Int("gid", int(gid)), slog.Int("layer", int(l.GID)), slog.Any("error", err))
+			continue
+		}
+		if path.Empty() {
 			continue
 		}
 		var col Color
@@ -444,7 +447,7 @@ func (w *docWriter) layersProc(ctx context.Context, c *colorFace, s *type3Set, g
 				name := s.alpha(col.A)
 				fmt.Fprintf(body, "/%s gs ", name)
 			}
-			fmt.Fprintf(body, "%s %s %s rg\n", num(col.R), num(col.G), num(col.B))
+			writeOperator(body, "rg", col.R, col.G, col.B)
 		}
 		writeGeomPath(body, path)
 		body.WriteString("f\n")
@@ -484,27 +487,21 @@ func paletteColors(in []colorfont.Color) []Color {
 	return out
 }
 
-// outline returns the outline of glyph gid in font units, reporting false
-// for a glyph without one or a program whose outlines do not parse.
-func (c *colorFace) outline(ctx context.Context, gid uint16) (geom.Path, bool) {
+// outline returns the outline of glyph gid in font units, an empty path for
+// a glyph without one, and an error for a program or a glyph whose outlines
+// do not parse.
+func (c *colorFace) outline(ctx context.Context, gid uint16) (geom.Path, error) {
 	if !c.parsed {
 		c.parsed = true
 		c.ttf, c.cffFont, c.outlineErr = parseOutlines(c.program)
 	}
 	if c.outlineErr != nil {
-		return geom.Path{}, false
+		return geom.Path{}, c.outlineErr
 	}
-	var path geom.Path
-	var err error
 	if c.ttf != nil {
-		path, err = c.ttf.GlyphOutline(ctx, int(gid))
-	} else {
-		path, err = c.cffFont.GlyphOutline(ctx, int(gid))
+		return c.ttf.GlyphOutline(ctx, int(gid))
 	}
-	if err != nil || path.Empty() {
-		return geom.Path{}, false
-	}
-	return path, true
+	return c.cffFont.GlyphOutline(ctx, int(gid))
 }
 
 // parseOutlines parses the outlines of program: its CFF table when it has
@@ -525,13 +522,13 @@ func writeGeomPath(buf *bytes.Buffer, path geom.Path) {
 	for _, op := range path.Ops {
 		switch op {
 		case geom.MoveTo:
-			fmt.Fprintf(buf, "%s %s m\n", num(pts[0].X), num(pts[0].Y))
+			writeOperator(buf, "m", pts[0].X, pts[0].Y)
 			pts = pts[1:]
 		case geom.LineTo:
-			fmt.Fprintf(buf, "%s %s l\n", num(pts[0].X), num(pts[0].Y))
+			writeOperator(buf, "l", pts[0].X, pts[0].Y)
 			pts = pts[1:]
 		case geom.CubicTo:
-			fmt.Fprintf(buf, "%s %s %s %s %s %s c\n", num(pts[0].X), num(pts[0].Y), num(pts[1].X), num(pts[1].Y), num(pts[2].X), num(pts[2].Y))
+			writeOperator(buf, "c", pts[0].X, pts[0].Y, pts[1].X, pts[1].Y, pts[2].X, pts[2].Y)
 			pts = pts[3:]
 		case geom.Close:
 			buf.WriteString("h\n")
@@ -646,8 +643,9 @@ func (w *docWriter) type3Descriptor() bool {
 }
 
 // type3ToUnicode returns the ToUnicode CMap of a Type 3 font's single-byte
-// codes (ISO 32000-1, 9.10.3): each code to the text of its glyph, a code
-// standing for no text left out.
+// codes (ISO 32000-1, 9.10.3): each code to the text of its glyph, which
+// [mappable] cut to what an entry holds, a code standing for no text left
+// out.
 func type3ToUnicode(texts []string) []byte {
 	var b strings.Builder
 	b.WriteString("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n")
@@ -667,11 +665,7 @@ func type3ToUnicode(texts []string) []byte {
 		fmt.Fprintf(&b, "%d beginbfchar\n", end-i)
 		for _, code := range entries[i:end] {
 			fmt.Fprintf(&b, "<%02X> <", code)
-			units := utf16.Encode([]rune(texts[code]))
-			if len(units) > maxType3Text {
-				units = units[:maxType3Text]
-			}
-			for _, u := range units {
+			for _, u := range utf16.Encode([]rune(texts[code])) {
 				fmt.Fprintf(&b, "%04X", u)
 			}
 			b.WriteString(">\n")

@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/blend"
 )
 
@@ -97,7 +98,13 @@ func (r *renderer) processPainted(def ast.PdfObject) (uint8, bool) {
 		return 0, false
 	}
 	names := []ast.PdfObject{arr[1]}
-	if family, _ := document.ResolveName(r.ctx, r.doc, arr[0]); family == graphics.FamilyDeviceN {
+	family, err := document.ResolveName(r.ctx, r.doc, arr[0])
+	if err != nil {
+		// The space then reads as a Separation, whose one name a DeviceN list
+		// is not: the loop below rejects it.
+		r.doc.Logger.Debug("render: colorant space family", slog.Any("err", err))
+	}
+	if family == graphics.FamilyDeviceN {
 		list, err := document.ResolveArray(r.ctx, r.doc, arr[1])
 		if err != nil {
 			return 0, false
@@ -207,13 +214,15 @@ func (r *renderer) spotPaint(s *scope, st *graphics.State, c graphics.Color, str
 	}
 	g := r.top().group
 	sp := g.Space()
-	if len(r.groups) != 1 || sp.Kind() != blend.CMYK || sp.Key() != graphics.FamilyDeviceCMYK {
+	if r.nested || len(r.groups) != 1 || sp.Kind() != blend.CMYK || sp.Key() != graphics.FamilyDeviceCMYK {
 		return in, ink, 0, false
 	}
 	if r.currentTransfer() != nil || r.hasDefault(s, "DefaultCMYK") {
 		return in, ink, 0, false
 	}
-	names, ok := r.colorantNames(c.Space.Object)
+	// Room for the names of most spaces, on the stack.
+	var buf [4]ast.PdfName
+	names, ok := r.colorantNames(buf[:0], c.Space.Object)
 	if !ok {
 		return in, ink, 0, false
 	}
@@ -232,10 +241,15 @@ func (r *renderer) spotPaint(s *scope, st *graphics.State, c graphics.Color, str
 		}
 		hasSpot = true
 		if !slices.Contains(r.spots, name) && !slices.Contains(fresh, name) {
+			// A DeviceN space names any number of colorants: stopping at the
+			// cap keeps each comparison against a few names.
+			if len(r.spots)+len(fresh) == blend.MaxSpots {
+				return in, ink, 0, false
+			}
 			fresh = append(fresh, name)
 		}
 	}
-	if !hasSpot || len(r.spots)+len(fresh) > blend.MaxSpots {
+	if !hasSpot {
 		return in, ink, 0, false
 	}
 	tables := make([]blend.SpotTable, len(fresh))
@@ -246,7 +260,7 @@ func (r *renderer) spotPaint(s *scope, st *graphics.State, c graphics.Color, str
 		}
 		tables[k] = t
 	}
-	if err := g.EnableSpots(r.budget); err != nil {
+	if err := r.enableSpots(g); err != nil {
 		r.doc.Logger.Debug("render: spot colorant planes", slog.Any("err", err))
 		return in, ink, 0, false
 	}
@@ -272,20 +286,26 @@ func (r *renderer) spotPaint(s *scope, st *graphics.State, c graphics.Color, str
 	return in, ink, keep, true
 }
 
-// colorantNames returns the colorant names of the Separation or DeviceN
-// space def (ISO 32000-1, 8.6.6.4, 8.6.6.5).
-func (r *renderer) colorantNames(def ast.PdfObject) ([]ast.PdfName, bool) {
+// colorantNames appends to names the colorant names of the Separation or
+// DeviceN space def (ISO 32000-1, 8.6.6.4, 8.6.6.5).
+func (r *renderer) colorantNames(names []ast.PdfName, def ast.PdfObject) ([]ast.PdfName, bool) {
 	arr, err := document.ResolveArray(r.ctx, r.doc, def)
 	if err != nil || len(arr) < 2 {
 		return nil, false
 	}
 	list := []ast.PdfObject{arr[1]}
-	if family, _ := document.ResolveName(r.ctx, r.doc, arr[0]); family == graphics.FamilyDeviceN {
+	family, err := document.ResolveName(r.ctx, r.doc, arr[0])
+	if err != nil {
+		// The space then reads as a Separation, whose one name a DeviceN list
+		// is not: the loop below rejects it.
+		r.doc.Logger.Debug("render: colorant space family", slog.Any("err", err))
+	}
+	if family == graphics.FamilyDeviceN {
 		if list, err = document.ResolveArray(r.ctx, r.doc, arr[1]); err != nil {
 			return nil, false
 		}
 	}
-	names := make([]ast.PdfName, 0, len(list))
+	names = slices.Grow(names, len(list))
 	for _, o := range list {
 		name, err := document.ResolveName(r.ctx, r.doc, o)
 		if err != nil {
@@ -317,8 +337,30 @@ func (r *renderer) spotTable(s *scope, c graphics.Color, i, n int) (blend.SpotTa
 // compositeSpots folds the page group's spot colorant planes into its
 // process colorants once the page is drawn ([blend.Group.CompositeSpots]).
 func (r *renderer) compositeSpots(root *blend.Group) error {
-	if err := root.CompositeSpots(r.ctx, r.spotTables); err != nil {
-		return fmt.Errorf("compositing spot colorants: %w", err)
+	return root.CompositeSpots(r.ctx, r.spotTables)
+}
+
+// enableSpots gives the page group g its spot colorant planes, unless it has
+// them, and holds their memory in the process's pool until the render ends. A
+// failure holds nothing. The pool fails when the context ends, and inside a
+// conversion it stops or finds past its size, whose context it ends: the render
+// then ends too, whatever the caller paints instead.
+func (r *renderer) enableSpots(g *blend.Group) error {
+	if g.HasSpots() {
+		return nil
 	}
+	_, release, err := limits.HoldImage(r.ctx, int64(g.Bounds().Dx()), int64(g.Bounds().Dy()), spotPixelBytes)
+	if err != nil {
+		return fmt.Errorf("holding their memory: %w", err)
+	}
+	if err := g.EnableSpots(r.budget); err != nil {
+		release()
+		return err
+	}
+	r.releaseSpots = release
 	return nil
 }
+
+// spotPixelBytes is what a pixel of the spot colorant planes takes: a float32 for
+// each and one for the plane's alpha.
+const spotPixelBytes = (blend.MaxSpots + 1) * 4

@@ -313,6 +313,10 @@ func (c *converter) document(ctx context.Context, i, total int, omitOutline bool
 			c.b.warnings.note(warn.PartMalformed, warn.Omitted, "the document %s was left out: %v", warn.Shown(s.path), err)
 			return nil, nil, errEmpty
 		}
+		if isBinary(data) {
+			c.b.warnings.note(warn.ContentUnsupported, warn.Omitted, "the document %s was left out: it is no text but a file of the type %s, for which the book has no fallback", warn.Shown(s.path), warn.Shown(s.mediaType))
+			return nil, nil, errEmpty
+		}
 		size = len(data)
 		if doc, err = c.readContent(ctx, data, i); err != nil {
 			return nil, nil, err
@@ -413,7 +417,7 @@ func (c *converter) keep(ctx context.Context, i int, doc *typeset.Document, anch
 		anchors[id] = d
 	}
 	c.parts[i].anchors = anchors
-	c.outline = append(c.outline, shifted(doc.Outline, c.pages)...)
+	c.outline = append(c.outline, typeset.ShiftOutlines(doc.Outline, c.pages)...)
 	for _, pg := range doc.Pages {
 		c.page(pg)
 		if c.o.Sink == nil {
@@ -453,15 +457,6 @@ func (c *converter) tag(ctx context.Context, doc *typeset.Document) error {
 	st.Role = "Part"
 	c.root.Kids = append(c.root.Kids, st)
 	return nil
-}
-
-// shifted moves the destinations of entries pages further.
-func shifted(entries []typeset.Outline, pages int) []typeset.Outline {
-	for i := range entries {
-		entries[i].Dest.Page += pages
-		entries[i].Kids = shifted(entries[i].Kids, pages)
-	}
-	return entries
 }
 
 // page readies the links of the page pg for the sink: a destination of the
@@ -504,6 +499,8 @@ func (c *converter) resolveLinks() {
 		if l.index >= 0 && l.index < len(c.parts) {
 			if at := c.dest(l.index, l.fragment); at.Page > 0 {
 				d = at
+			} else {
+				c.b.warnings.note(warn.LinkUnresolved, warn.Approximated, "the links to %s go to the first page: that document was left out", warn.Shown(c.b.spine[l.index].path))
 			}
 		}
 		if c.untagged {

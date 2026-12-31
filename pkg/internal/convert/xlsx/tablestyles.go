@@ -59,7 +59,7 @@ func (r *reader) readDxf(e *ooxml.Element) *dxf {
 			d.italic = &v
 		}
 		if v, err := strconv.ParseFloat(strings.TrimSpace(attr(f.Child(nsMain, "sz"), "val")), 64); err == nil && v > 0 {
-			d.size = min(v, maxFontSize)
+			d.size = v
 		}
 		if c, ok := r.color(f.Child(nsMain, "color")); ok {
 			d.color = &c
@@ -100,6 +100,10 @@ func (r *reader) readDxf(e *ooxml.Element) *dxf {
 	return d
 }
 
+// maxStripeSize is the most rows or columns a stripe of a table style
+// spans: a larger size is cut to it.
+const maxStripeSize = 9
+
 // parseTableStyle reads a tableStyle element against the differential
 // formats dxfs, whose ids it names from base (1 in the presets of the
 // standard's annex, 0 in a workbook).
@@ -110,7 +114,7 @@ func (r *reader) parseTableStyle(ts *ooxml.Element, dxfs []*ooxml.Element, base 
 			continue
 		}
 		typ := attr(el, "type")
-		size := max(1, min(intAttr(el, "size", 1), 9))
+		size := max(1, min(intAttr(el, "size", 1), maxStripeSize))
 		switch typ {
 		case "firstRowStripe":
 			out.rowStripe[0] = size
@@ -142,6 +146,8 @@ func (r *reader) tableStyleNamed(name string) *tableStyle {
 	}
 	root, err := ooxml.Parse(r.ctx, []byte(`<s xmlns="`+nsMain+`">`+xml+`</s>`), nil)
 	if err != nil {
+		// The presets parse: only the end of the conversion fails one.
+		r.stop(err)
 		return nil
 	}
 	var ts *tableStyle
@@ -214,23 +220,34 @@ func (w *sheetReader) eachAreaCell(area sheet.Range, apply func(cell *sheet.Cell
 	mem := limits.BudgetFrom(w.r.ctx)
 	added := 0
 	stopRow, stopCol := area.LastRow+1, area.FirstColumn
-fill:
-	for row := area.FirstRow; row <= area.LastRow; row++ {
-		for col := area.FirstColumn; col <= area.LastColumn; col++ {
-			if added >= maxTableCells {
-				stopRow, stopCol = row, col
-				w.r.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a table of sheet %q styles more than %d empty cells; the rest of them print without its style", warn.Shown(w.sh.Name), maxTableCells))
-				break fill
+	// The rows the sheet lacks join it together: one inserted on its own
+	// moves all those below it.
+	var fresh []sheet.Row
+	for row := area.FirstRow; row <= area.LastRow && stopRow > area.LastRow; row++ {
+		end, unstyled := area.FirstColumn, 0
+		if added < maxTableCells {
+			var rw *sheet.Row
+			if at, ok := w.rowAt[row]; ok {
+				rw = &w.sh.Rows[at]
+			} else {
+				fresh = append(fresh, sheet.Row{Index: row})
+				rw = &fresh[len(fresh)-1]
 			}
-			cell := w.cellRef(row, col)
-			if cell.Style == nil {
-				if added++; w.r.stop(sheet.ChargeCells(mem, 1)) {
-					return
-				}
+			end, unstyled = fillCells(rw, area.FirstColumn, area.LastColumn, maxTableCells-added)
+			if w.r.stop(sheet.ChargeCells(mem, unstyled)) {
+				return
 			}
-			apply(cell, row, col)
+			for i := columnIndex(rw.Cells, area.FirstColumn); i < len(rw.Cells) && rw.Cells[i].Column < end; i++ {
+				apply(&rw.Cells[i], row, rw.Cells[i].Column)
+			}
+		}
+		added += unstyled
+		if end <= area.LastColumn {
+			stopRow, stopCol = row, end
+			w.r.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a table of sheet %q styles more than %d empty cells; the rest of them print without its style", warn.Shown(w.sh.Name), maxTableCells))
 		}
 	}
+	w.addRows(fresh)
 	rows := w.sh.Rows
 	for i := sort.Search(len(rows), func(i int) bool { return rows[i].Index >= stopRow }); i < len(rows) && rows[i].Index <= area.LastRow; i++ {
 		row := rows[i].Index
@@ -242,6 +259,60 @@ fill:
 			}
 			apply(&cells[j], row, col)
 		}
+	}
+}
+
+// fillCells adds the cells rw lacks from column first to last, until room of
+// them have no style of their own. It returns the column it stopped at, the
+// one past last when it reached it, and the cells without a style before it.
+func fillCells(rw *sheet.Row, first, last, room int) (end, unstyled int) {
+	from := columnIndex(rw.Cells, first)
+	to, missing := from, 0
+	for end = first; end <= last && unstyled < room; end++ {
+		switch {
+		case to == len(rw.Cells) || rw.Cells[to].Column != end:
+			missing++
+			unstyled++
+		case rw.Cells[to].Style == nil:
+			unstyled++
+			to++
+		default:
+			to++
+		}
+	}
+	if missing == 0 {
+		return end, unstyled
+	}
+	cells := append(make([]sheet.Cell, 0, len(rw.Cells)+missing), rw.Cells[:from]...)
+	for col := first; col < end; col++ {
+		if from < to && rw.Cells[from].Column == col {
+			cells = append(cells, rw.Cells[from])
+			from++
+		} else {
+			cells = append(cells, sheet.Cell{Column: col})
+		}
+	}
+	rw.Cells = append(cells, rw.Cells[to:]...)
+	return end, unstyled
+}
+
+// addRows adds rows, sorted by their index, to those of the sheet, which has
+// none of them.
+func (w *sheetReader) addRows(rows []sheet.Row) {
+	if len(rows) == 0 {
+		return
+	}
+	old := w.sh.Rows
+	merged := make([]sheet.Row, 0, len(old)+len(rows))
+	for _, row := range rows {
+		at := sort.Search(len(old), func(i int) bool { return old[i].Index > row.Index })
+		merged = append(append(merged, old[:at]...), row)
+		old = old[at:]
+	}
+	merged = append(merged, old...)
+	w.sh.Rows = merged
+	for i := range w.sh.Rows {
+		w.rowAt[w.sh.Rows[i].Index] = i
 	}
 }
 
@@ -321,35 +392,45 @@ func (ts *tableStyle) overlay(t tableInfo, row, col int) overlay {
 	if t.header {
 		bodyRow--
 	}
-	var chain []*dxf
-	add := func(on bool, name string) {
-		if d := ts.elements[name]; on && d != nil {
-			chain = append(chain, d)
+	// The formats that apply, in order, with the region each covers. A cell
+	// takes at most one stripe of each kind, so eight hold them all.
+	type element struct {
+		d      *dxf
+		region int
+	}
+	var held [8]element
+	chain := held[:0]
+	add := func(on bool, name string, region int) {
+		if !on {
+			return
+		}
+		if d := ts.elements[name]; d != nil {
+			chain = append(chain, element{d, region})
 		}
 	}
-	add(header && col == a.LastColumn, "lastHeaderCell")
-	add(header && col == a.FirstColumn, "firstHeaderCell")
-	add(header, "headerRow")
-	add(total, "totalRow")
-	add(t.firstCol && col == a.FirstColumn, "firstColumn")
-	add(t.lastCol && col == a.LastColumn, "lastColumn")
+	add(header && col == a.LastColumn, "lastHeaderCell", regionCell)
+	add(header && col == a.FirstColumn, "firstHeaderCell", regionCell)
+	add(header, "headerRow", regionRow)
+	add(total, "totalRow", regionRow)
+	add(t.firstCol && col == a.FirstColumn, "firstColumn", regionColumn)
+	add(t.lastCol && col == a.LastColumn, "lastColumn", regionColumn)
 	if !total && !header {
 		if t.rowStripes && bodyRow >= 0 {
 			first := bodyRow%(ts.rowStripe[0]+ts.rowStripe[1]) < ts.rowStripe[0]
-			add(!first, "secondRowStripe")
-			add(first, "firstRowStripe")
+			add(!first, "secondRowStripe", regionRow)
+			add(first, "firstRowStripe", regionRow)
 		}
 		if t.colStripes {
 			rel := col - a.FirstColumn
 			first := rel%(ts.colStripe[0]+ts.colStripe[1]) < ts.colStripe[0]
-			add(!first, "secondColumnStripe")
-			add(first, "firstColumnStripe")
+			add(!first, "secondColumnStripe", regionColumn)
+			add(first, "firstColumnStripe", regionColumn)
 		}
 	}
-	add(true, "wholeTable")
+	add(true, "wholeTable", regionTable)
 	var o overlay
-	for _, d := range chain {
-		o.add(d)
+	for _, e := range chain {
+		o.add(e.d)
 	}
 	// A border side comes from the first element that draws it there: an
 	// element's outer side on the edge of the region it covers, its inner
@@ -366,12 +447,11 @@ func (ts *tableStyle) overlay(t tableInfo, row, col int) overlay {
 		css.Right:  {col == a.LastColumn, dxfRight, dxfVertical, true},
 	}
 	for side, s := range sides {
-		for _, d := range chain {
-			region := ts.region(d)
-			outer := s.edge || region == regionCell || s.vertical && region == regionColumn || !s.vertical && region == regionRow
-			b := d.border[s.inner]
+		for _, e := range chain {
+			outer := s.edge || e.region == regionCell || s.vertical && e.region == regionColumn || !s.vertical && e.region == regionRow
+			b := e.d.border[s.inner]
 			if outer {
-				b = d.border[s.outer]
+				b = e.d.border[s.outer]
 			}
 			if b != nil {
 				o.border[side] = *b
@@ -382,45 +462,15 @@ func (ts *tableStyle) overlay(t tableInfo, row, col int) overlay {
 	return o
 }
 
-// The regions a table style element covers.
+// The regions a table style element covers: a row (the header and total
+// rows, a row stripe) across the table, a column (the first and last
+// columns, a column stripe) down it, one header cell, or the whole table.
 const (
 	regionTable = iota
 	regionRow
 	regionColumn
 	regionCell
 )
-
-// region returns the region the element of format d covers: a row (the
-// header and total rows, a row stripe) across the table, a column (the
-// first and last columns, a column stripe) down it, one header cell, or
-// the whole table.
-func (ts *tableStyle) region(d *dxf) int {
-	for _, e := range elementRegions {
-		if ts.elements[e.name] == d {
-			return e.region
-		}
-	}
-	return regionTable
-}
-
-// elementRegions are the regions of the table style elements that cover
-// less than the whole table. Each element holds its own format, so at
-// most one of them matches a format.
-var elementRegions = [...]struct {
-	name   string
-	region int
-}{
-	{"headerRow", regionRow},
-	{"totalRow", regionRow},
-	{"firstRowStripe", regionRow},
-	{"secondRowStripe", regionRow},
-	{"firstColumn", regionColumn},
-	{"lastColumn", regionColumn},
-	{"firstColumnStripe", regionColumn},
-	{"secondColumnStripe", regionColumn},
-	{"firstHeaderCell", regionCell},
-	{"lastHeaderCell", regionCell},
-}
 
 // cellRef returns the cell at row and col, added with its row when the
 // sheet lacks it.
@@ -462,10 +512,14 @@ func (w *sheetReader) styleAt(c *sheet.Cell, row, col int) *sheet.Style {
 	if at, ok := w.rowAt[row]; ok && w.sh.Rows[at].Style != nil {
 		return w.sh.Rows[at].Style
 	}
-	for _, cc := range w.sh.Columns {
-		if col >= cc.First && col <= cc.Last {
-			return cc.Style
-		}
+	return w.columnStyle(col)
+}
+
+// columnStyle returns the style of the column col, nil for none.
+func (w *sheetReader) columnStyle(col int) *sheet.Style {
+	cols := w.sh.Columns
+	if i := sort.Search(len(cols), func(i int) bool { return cols[i].Last >= col }); i < len(cols) && cols[i].First <= col {
+		return cols[i].Style
 	}
 	return nil
 }

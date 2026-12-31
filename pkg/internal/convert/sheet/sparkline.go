@@ -274,7 +274,7 @@ func (g *SparkGroup) paint(v []float64, box typeset.Rect) []typeset.Fragment {
 			}
 			c, _ := colorOf(i, g.Series, false)
 			r := typeset.Rect{X: cx(i) - float64(w/2), Y: math.Min(y0, y1), Width: w, Height: math.Abs(y1 - y0)}
-			out = append(out, &typeset.Path{Ops: sparkRect(r), Fill: &typeset.Fill{Color: c}})
+			out = append(out, &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: c}})
 		}
 	case SparkLine:
 		var ops []typeset.PathOp
@@ -321,13 +321,4 @@ func (g *SparkGroup) paint(v []float64, box typeset.Rect) []typeset.Fragment {
 // sparkPt returns a move or a line to (x, y).
 func sparkPt(k typeset.OpKind, x, y float64) typeset.PathOp {
 	return typeset.PathOp{Kind: k, P: [3]typeset.Point{{X: x, Y: y}}}
-}
-
-// sparkRect returns the outline of r.
-func sparkRect(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{
-		sparkPt(typeset.MoveTo, r.X, r.Y), sparkPt(typeset.LineTo, r.X+r.Width, r.Y),
-		sparkPt(typeset.LineTo, r.X+r.Width, r.Y+r.Height), sparkPt(typeset.LineTo, r.X, r.Y+r.Height),
-		{Kind: typeset.ClosePath},
-	}
 }

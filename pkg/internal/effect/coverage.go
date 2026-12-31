@@ -199,15 +199,7 @@ func mapPoint(tr typeset.Matrix, p typeset.Point) (fx, bool) {
 func mapAll(ops []typeset.PathOp, tr typeset.Matrix) ([][3]fx, bool) {
 	out := make([][3]fx, len(ops))
 	for i, op := range ops {
-		n := 0
-		switch op.Kind {
-		case typeset.MoveTo, typeset.LineTo:
-			n = 1
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-		}
-		for j := range n {
+		for j := range op.Kind.Points() {
 			q, ok := mapPoint(tr, op.P[j])
 			if !ok {
 				return nil, false

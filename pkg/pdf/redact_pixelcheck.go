@@ -667,7 +667,7 @@ func renderCheckRasterReport(ctx context.Context, doc *document.Document, pg *do
 	opts.DPI, opts.Annotations = RedactionCheckDPI, annot.View
 	canvas, report, err := page.Render(ctx, doc, pg, opts)
 	if err != nil {
-		return nil, page.Report{}, err
+		return nil, page.Report{}, limitError(err, doc.Limits())
 	}
 	out := make([]uint8, 3*canvas.Width*canvas.Height) // fits int: canvas of a render held to MaxRenderPixels (<= MaxInt/16)
 	for i := range canvas.Width * canvas.Height {

@@ -61,8 +61,9 @@ func tableRowsOf(t *typeset.StructElem) []*typeset.StructElem {
 }
 
 // padRows inserts in rows, the rows of one table, the empty cells that
-// make each count the columns of the widest ([padTableRows]). The slots of the
-// table, a row times a column, are charged to mem while it looks at them.
+// make each count the columns of the widest ([padTableRows]). Each row's
+// slots, up to the last column a cell takes in it, are charged to mem while
+// it looks at them.
 func padRows(mem *limits.Budget, rows []*typeset.StructElem) error {
 	held := int64(0)
 	defer func() { mem.Release(held) }()

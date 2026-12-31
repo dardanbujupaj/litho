@@ -3,6 +3,7 @@ package mutations
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -12,7 +13,8 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// SplitSource is a document [Split] takes pages from, with what a split reads
+// SplitSource is a document [Split] or [EditRun.InsertPages] takes pages from,
+// with what a split reads
 // of the whole document: its structure tree, its form, its outline, its named
 // destinations, its page labels and its page sizes. Each is read once, by the
 // first split that needs it, and indexed by page. A split then reads what
@@ -31,10 +33,11 @@ type SplitSource struct {
 	// names answers the named destinations the links of the pages name.
 	names *destNames
 
+	catalog    sourceMemo[sourceCatalog]
 	annotPages sourceMemo[map[int][]int]
 	structure  sourceMemo[*structIndex]
 	form       sourceMemo[*formIndex]
-	outline    sourceMemo[*outlineList]
+	outline    sourceMemo[sourceItems]
 	dests      sourceMemo[*destTables]
 	labels     sourceMemo[pageLabels]
 	boxes      sourceMemo[sourceBoxes]
@@ -115,6 +118,43 @@ func (s *SplitSource) annotationPages(ctx context.Context) (map[int][]int, error
 	})
 }
 
+// sourceCatalog is the catalog of a document whose pages go to another one.
+type sourceCatalog struct {
+	// stated is the dictionary at the reference [CatalogRef] chose, nil when
+	// there is none.
+	stated ast.PdfDict
+	// dict is what [CatalogDict] reads there, nil when it reads none.
+	dict ast.PdfDict
+}
+
+// newSourceCatalog reads the catalog of doc.
+func newSourceCatalog(ctx context.Context, doc *document.Document) sourceCatalog {
+	ref, ok := CatalogRef(ctx, doc)
+	if !ok {
+		return sourceCatalog{}
+	}
+	var catalog sourceCatalog
+	if stated, err := document.ResolveDict(ctx, doc, ref); err == nil {
+		catalog.stated = stated
+	}
+	dict, err := CatalogDict(ctx, doc, ref)
+	if err != nil {
+		doc.Logger.Debug("resolving catalog for entry copy failed",
+			slog.Any("err", err),
+		)
+		return catalog
+	}
+	catalog.dict = dict
+	return catalog
+}
+
+// sourceCatalog returns the source's catalog. It can hold a form as long as the
+// document, and telling it from another object reads the root of the page tree,
+// whose /Kids can be as long.
+func (s *SplitSource) sourceCatalog(ctx context.Context) (sourceCatalog, error) {
+	return s.catalog.get(ctx, func() sourceCatalog { return newSourceCatalog(ctx, s.doc.Fork()) })
+}
+
 // mediaBoxes returns the page sizes a page with no media box can take (see
 // [document.MediaBoxCandidates]).
 func (s *SplitSource) mediaBoxes(ctx context.Context) ([]ast.PdfArray, error) {
@@ -156,21 +196,32 @@ func (s *SplitSource) destTables(ctx context.Context) (*destTables, error) {
 // passed over; any other policy writes every item. It also reports whether the
 // source has an outline.
 func (s *SplitSource) outlineOn(ctx context.Context, pages map[int]bool, policy models.OrphanPolicy) ([]OutlineItem, bool, error) {
-	list, err := s.outline.get(ctx, func() *outlineList {
+	read, err := s.outline.get(ctx, func() sourceItems {
 		items, err := sourceOutline(ctx, s.doc.Fork(), s.pages, 0)
 		if err != nil {
 			s.doc.Logger.Debug("reading source outline for split failed", "err", err)
 		}
 		list, _, _ := newOutlineList(items)
-		return list
+		return sourceItems{list: list, err: err}
 	})
 	if err != nil {
 		return nil, false, err
 	}
+	if outlineRefused(read.err) {
+		return nil, false, read.err // a damaged outline is none; this one is sound
+	}
+	list := read.list
 	if policy != models.OrphanDrop {
 		return list.items, len(list.items) > 0, nil
 	}
 	return list.on(pages), len(list.items) > 0, nil
+}
+
+// sourceItems is what reading the source's outline returned: its items, or none
+// and the error.
+type sourceItems struct {
+	list *outlineList
+	err  error
 }
 
 // outlineList is one level of an outline, indexed by the pages its items and
@@ -214,18 +265,19 @@ func (l *outlineList) on(pages map[int]bool) []OutlineItem {
 }
 
 // copyPlan is [pageCopyPlan] for a split of the source, read as doc, that
-// takes pages, kept holding the object numbers of every page of the output.
+// takes pages, or for an insertion of them, kept holding the object numbers of
+// every page of the output.
 // The overrides of the objects the copy may never reach, a form field and a
 // structure element of the pages left out, are not in the map: late gives
 // them as the copier comes to each.
 //
 // Drawing a signed signature into its page adds to the structure tree and to
 // the form, so the pages of a signed one are planned from the whole document.
-func (s *SplitSource) copyPlan(ctx context.Context, doc *document.Document, pages []*document.Page, kept map[int]bool) (overrides map[int]ast.PdfObject, late func(int) (ast.PdfObject, bool), structs *structSource, err error) {
+func (s *SplitSource) copyPlan(ctx context.Context, doc *document.Document, pages []*document.Page, kept map[int]bool, marking bakeMarking) (overrides map[int]ast.PdfObject, late func(int) (ast.PdfObject, bool), structs *structSource, err error) {
 	values := NewSignatureValues(ctx, nil, doc)
 	for _, page := range pages {
 		if page.Ref.ObjectNum != 0 && presentsSignedSignature(ctx, doc, values, page) {
-			overrides, structs, err = pageCopyPlan(ctx, doc, s.pages, pages, s.leftOut(kept), bakeTagged)
+			overrides, structs, err = pageCopyPlan(ctx, doc, s.pages, pages, s.leftOut(kept), marking)
 			return overrides, nil, structs, err
 		}
 	}
@@ -245,13 +297,14 @@ func (s *SplitSource) copyPlan(ctx context.Context, doc *document.Document, page
 			overrides[num] = field
 		}
 	}
-	structure, err := s.structIndex(ctx)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	structs, overrides, err = newStructSource(ctx, doc, overrides, pages, structure)
-	if err != nil {
-		return nil, nil, nil, err
+	if marking == bakeTagged {
+		structure, err := s.structIndex(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if structs, overrides, err = newStructSource(ctx, doc, overrides, pages, structure); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	late = func(num int) (ast.PdfObject, bool) {
 		if structs != nil {

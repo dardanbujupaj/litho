@@ -167,6 +167,10 @@ type complexSel struct {
 	// lead is the combinator a relative selector of :has() starts with
 	// (Selectors 4, 4.2): ' ', '>', '+' or '~'; 0 for any other selector.
 	lead byte
+	// rest is what follows the first compound of a relative selector whose
+	// lead is '+', relative to the element that compound stands for, nil for
+	// nothing.
+	rest *complexSel
 	// pseudoElement names the pseudo-element the selector targets, "" for
 	// the element itself.
 	pseudoElement string
@@ -816,13 +820,22 @@ func parseRelativeList(list []token) ([]*complexSel, *selectorError) {
 		if s.pseudoElement != "" || hasHas(s) {
 			return nil, &selectorError{}
 		}
-		s.lead = lead
+		s.setLead(lead)
 		out = append(out, s)
 	}
 	if len(out) == 0 {
 		return nil, &selectorError{}
 	}
 	return out, nil
+}
+
+// setLead makes s relative, starting with the combinator lead.
+func (s *complexSel) setLead(lead byte) {
+	s.lead = lead
+	if lead == '+' && len(s.parts) > 1 {
+		s.rest = &complexSel{parts: s.parts[1:], combs: s.combs[1:]}
+		s.rest.setLead(s.combs[0])
+	}
 }
 
 // hasHas reports a :has() anywhere in s, which a relative selector may

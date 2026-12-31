@@ -485,7 +485,8 @@ type redaction struct {
 // The page is also drawn as written, at 72 dpi with and without its text over
 // the copies' boxes. A copy that changes no pixel of its own, one a later fill,
 // image or text paints over, refuses as well. So does every copy on a page that
-// cannot be drawn. That drawing runs under [WithoutRedactionPixelCheck] too.
+// cannot be drawn, with a [*LimitError] when a limit keeps it from being drawn.
+// That drawing runs under [WithoutRedactionPixelCheck] too.
 //
 // [WithStrictRedaction] refuses these copies too.
 //
@@ -687,7 +688,7 @@ func (w *Writer) bakeRedactedAnnotations(ctx context.Context, regions []models.R
 			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(bakeErr, ctxErr) {
 				return 0, noop, bakeErr
 			}
-			return 0, noop, fmt.Errorf("%w: page %d: %w", ErrRedactionRefused, pageNum, bakeErr)
+			return 0, noop, limitError(fmt.Errorf("%w: page %d: %w", ErrRedactionRefused, pageNum, bakeErr), doc.Limits())
 		}
 		baked += bake.Removed
 		if len(bake.Rewritten) > 0 {
@@ -770,10 +771,8 @@ func (w *Writer) redact(ctx context.Context, regions []models.RedactRegion, o re
 	// [Writer.folded]): a refusal has to be able to put the Writer back as it
 	// was.
 	seedAllocator(alloc, w.rewriteOverrides)
-	for i, m := range w.unfoldedMutations() {
-		if applyErr := m.run(ctx, alloc, doc, w.folded+i); applyErr != nil {
-			return nil, fmt.Errorf("applying the edits queued before Writer.Redact: %w", applyErr)
-		}
+	if applyErr := w.applyQueued(ctx, alloc, doc); applyErr != nil {
+		return nil, fmt.Errorf("applying the edits queued before Writer.Redact: %w", applyErr)
 	}
 	// What the passes below queue is told apart from what the stages above
 	// staged, which is pending too.
@@ -898,7 +897,7 @@ func (w *Writer) redact(ctx context.Context, regions []models.RedactRegion, o re
 		// error would then write a half-sanitized document, so the Writer is
 		// restored here and the report carries the diagnosis instead.
 		restoreTrailer()
-		return report, fmt.Errorf("%w: %w", ErrRedactionIncomplete, sanErr)
+		return report, limitError(fmt.Errorf("%w: %w", ErrRedactionIncomplete, sanErr), doc.Limits())
 	}
 
 	// Seed via rewriteOverrides only. Queueing a mutation that replayed the
@@ -975,7 +974,7 @@ func (w *Writer) checkRedactedOutput(ctx context.Context, samePage []models.Reda
 	defer release()
 	unseen, err := unseenSamePageCopies(ctx, after, samePage)
 	if err != nil {
-		return nil, err
+		return unseen, err
 	}
 	if len(unseen) > 0 {
 		return unseen, fmt.Errorf("%w: %d copies of removed text on the redacted pages that no drawing of the page shows", ErrRedactionIncomplete, len(unseen))
@@ -1024,7 +1023,7 @@ func redactPages(
 				ctx, alloc, doc, pages[pageNum-1], byPage[pageNum], opts)
 			if redactErr != nil {
 				alloc.Restore(snap)
-				return nil, nil, fmt.Errorf("%w: page %d: %w", ErrRedactionRefused, pageNum, redactErr)
+				return nil, nil, limitError(fmt.Errorf("%w: page %d: %w", ErrRedactionRefused, pageNum, redactErr), doc.Limits())
 			}
 			mergePageRedaction(report, pageNum, pageReport)
 			blanked = appendNewObjects(blanked, pageReport.BlankedImageObjects)
@@ -1195,7 +1194,7 @@ func (w *Writer) untolerated(
 		others = append(others, kept...)
 		rest = others
 	}
-	return mutations.ScanResult{Hits: rest, Unreadable: scan.Unreadable}, nil
+	return mutations.ScanResult{Hits: rest, Unreadable: scan.Unreadable, Reason: scan.Reason}, nil
 }
 
 // appendNewObjects appends each object number of add that objs does not hold
@@ -1312,7 +1311,7 @@ func (w *Writer) enforceRedactions(ctx context.Context, overrides map[int]ast.Pd
 			pageReport, redactErr := mutations.RedactPageRegionsWith(
 				ctx, alloc, doc, pages[pageNum-1], byPage[pageNum], opts)
 			if redactErr != nil {
-				return nil, fmt.Errorf("%w: re-applying page %d at write time: %w", ErrRedactionRefused, pageNum, redactErr)
+				return nil, limitError(fmt.Errorf("%w: re-applying page %d at write time: %w", ErrRedactionRefused, pageNum, redactErr), doc.Limits())
 			}
 			tokens = appendNewTokens(tokens, mutations.RedactionNeedles(pageReport.RemovedText))
 		}
@@ -1342,7 +1341,7 @@ func (w *Writer) enforceRedactions(ctx context.Context, overrides map[int]ast.Pd
 		}
 	}
 	if sanErr != nil {
-		return nil, fmt.Errorf("%w: %w", ErrRedactionIncomplete, sanErr)
+		return nil, limitError(fmt.Errorf("%w: %w", ErrRedactionIncomplete, sanErr), doc.Limits())
 	}
 	return alloc.Pending(), nil
 }

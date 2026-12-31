@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -33,8 +34,13 @@ func ResolveOutline(ctx context.Context, doc *document.Document) ([]models.Bookm
 // walks the outline as ResolveOutline does and makes each item with build,
 // from the item's bookmark, whose Children it leaves empty, the outline item
 // dictionary the document holds (ISO 32000-1, 12.3.3, Table 153), and the
-// item's children, made first.
-func ResolveOutlineItems[T any](ctx context.Context, doc *document.Document, build func(b models.Bookmark, item ast.PdfDict, children []T) T) ([]T, error) {
+// item's children, made first. A damaged item ends its level, and one a limit
+// refuses fails the walk ([limits.Whole]), as items nested past
+// [document.MaxTreeDepth] do: they and the items after them are sound.
+func ResolveOutlineItems[T any](ctx context.Context, doc *document.Document, build func(b models.Bookmark, item ast.PdfDict, children []T) T) (_ []T, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	catalog, err := document.ResolveCatalog(ctx, doc)
 	if err != nil {
 		return nil, err
@@ -84,19 +90,14 @@ func ResolveOutlineItems[T any](ctx context.Context, doc *document.Document, bui
 	return parseOutlineItems(ctx, doc, firstObj, document.BuildPageMap(pages), build, make(map[int]bool), 0)
 }
 
-// maxOutlineDepth caps outline /First nesting. Anti-DoS guard, not spec-mandated:
-// real outlines nest a handful of levels. Paired with visited (which breaks
-// /Next and /First cycles) it bounds a crafted outline tree.
-const maxOutlineDepth = 100
-
 // parseOutlineItems walks one outline level, iterating siblings via /Next and
 // recursing into children via /First. visited records resolved item object
 // numbers across the whole walk: a crafted /Next or /First cycle would otherwise
 // loop forever (a 700-byte file hangs until the caller's context deadline, and a
 // /First cycle exhausts the goroutine stack, which is not recoverable in Go).
 func parseOutlineItems[T any](ctx context.Context, doc *document.Document, itemObj ast.PdfObject, pageMap map[ast.PdfIndirectRef]int, build func(models.Bookmark, ast.PdfDict, []T) T, visited map[int]bool, depth int) ([]T, error) {
-	if depth > maxOutlineDepth {
-		return nil, nil
+	if depth > document.MaxTreeDepth {
+		return nil, document.TreeTooDeep("the outline")
 	}
 	var items []T
 	currentObj := itemObj
@@ -161,7 +162,7 @@ func parseOutlineItems[T any](ctx context.Context, doc *document.Document, itemO
 		if firstChildObj, ok := dict["First"]; ok {
 			children, err = parseOutlineItems(ctx, doc, firstChildObj, pageMap, build, visited, depth+1)
 			if err != nil {
-				return nil, fmt.Errorf("failed to parse outline children: %w", err)
+				return nil, err // As it is: each level would add to its text.
 			}
 		}
 

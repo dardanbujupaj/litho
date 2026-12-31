@@ -12,7 +12,7 @@ import (
 // with their bounds: the points they pass through, cut by the clips of
 // the groups around them.
 func decoPaths(res *Result, c css.Color) []typeset.Rect {
-	want := typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+	want := typeset.Color(c)
 	bounds := func(ops []typeset.PathOp) (x0, y0, x1, y1 float64) {
 		x0, y0, x1, y1 = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 		for _, op := range ops {
@@ -472,7 +472,7 @@ func TestTextDecoration_LineThroughIsBlinks(t *testing.T) {
 // decoDashes returns the dash arrays of the paths of res's first page
 // stroked in c.
 func decoDashes(res *Result, c css.Color) [][]float64 {
-	want := typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+	want := typeset.Color(c)
 	var out [][]float64
 	var walk func([]typeset.Fragment)
 	walk = func(fs []typeset.Fragment) {

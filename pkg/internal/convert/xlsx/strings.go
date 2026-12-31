@@ -28,7 +28,7 @@ const (
 // readSharedStrings reads the shared string table of the workbook part
 // main (ECMA-376 Part 1, 18.4.9 sst); a missing part leaves it empty.
 func (r *reader) readSharedStrings(main string) error {
-	name := r.pkg.RelatedPart(r.ctx, main, relSharedStrings)
+	name := r.related(main, relSharedStrings, "the shared strings part", warn.Omitted, "the cells that show its strings print empty")
 	if name == "" {
 		return nil
 	}

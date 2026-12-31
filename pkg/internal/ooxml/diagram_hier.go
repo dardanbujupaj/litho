@@ -1,6 +1,9 @@
 package ooxml
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // hierRect is a box of a hierarchy, in EMU at the sizes its constraints
 // give, before the tree is fitted to its frame.
@@ -12,8 +15,9 @@ type hierItem struct {
 	r hierRect
 }
 
-// hierSub is a laid out subtree: its shapes, the root's first, in the
-// coordinates of its root shape's top left corner.
+// hierSub is a laid out subtree, or the subtrees of a container: their
+// shapes and boxes. A hierRoot's holds its root shape first, at the
+// origin; a container's stand about the container's own origin.
 type hierSub struct {
 	items []hierItem
 }
@@ -72,7 +76,26 @@ func (t *hierTree) length(name, typ string) (float64, bool) {
 			return t.h, true
 		}
 	}
-	key := name + "\x00" + typ
+	return t.constrained(name+"\x00"+typ, typ, func(c DiagramConstraint, found bool) bool {
+		switch {
+		case c.ForName != name && (name == "" || c.ForName != "" || c.For != "des" || (c.PtType != "none" && c.PtType != "all")):
+			// A constraint for every descendant (for des, no forName, no
+			// ptType) sets the property of any named node.
+			return false
+		case c.ForName == "" && name != "" && found:
+			// A constraint naming the node wins over one for all.
+			return false
+		case name == "" && c.For != "none" && c.For != "self":
+			return false
+		}
+		return true
+	})
+}
+
+// constrained returns the value the last equality on the property typ that
+// applies sets, told whether one before it did; false when none does or its
+// value refers back to itself. key names the value in the memo.
+func (t *hierTree) constrained(key, typ string, applies func(c DiagramConstraint, found bool) bool) (float64, bool) {
 	if v, ok := t.memo[key]; ok {
 		return v, true
 	}
@@ -83,18 +106,7 @@ func (t *hierTree) length(name, typ string) (float64, bool) {
 	defer delete(t.busy, key)
 	v, found := 0.0, false
 	for _, c := range t.cons {
-		if c.Type != typ || (c.Op != "none" && c.Op != "equ") {
-			continue
-		}
-		switch {
-		case c.ForName != name && (name == "" || c.ForName != "" || c.For != "des" || (c.PtType != "none" && c.PtType != "all")):
-			// A constraint for every descendant (for des, no forName, no
-			// ptType) sets the property of any named node.
-			continue
-		case c.ForName == "" && name != "" && found:
-			// A constraint naming the node wins over one for all.
-			continue
-		case name == "" && c.For != "none" && c.For != "self":
+		if c.Type != typ || (c.Op != "none" && c.Op != "equ") || !applies(c, found) {
 			continue
 		}
 		switch {
@@ -129,36 +141,9 @@ func (t *hierTree) refLength(c DiagramConstraint) (float64, bool) {
 // on a property of the shapes that present points of a type (21.4.2.6
 // constr ptType, with no forName).
 func (t *hierTree) typeLength(pt, typ string) (float64, bool) {
-	key := "\x01" + pt + "\x00" + typ
-	if v, ok := t.memo[key]; ok {
-		return v, true
-	}
-	if t.busy[key] || t.e.stepN(int64(len(t.cons))) {
-		return 0, false
-	}
-	t.busy[key] = true
-	defer delete(t.busy, key)
-	v, found := 0.0, false
-	for _, c := range t.cons {
-		if c.Type != typ || c.ForName != "" || c.PtType != pt || (c.Op != "none" && c.Op != "equ") {
-			continue
-		}
-		switch {
-		case c.RefType != "none":
-			ref, ok := t.refLength(c)
-			if !ok {
-				continue
-			}
-			v, found = float64(ref*c.Factor), true
-		case c.HasValue:
-			v, found = float64(c.Value*36000), true
-		}
-	}
-	if !found || !(v >= 0) || math.IsInf(v, 0) {
-		return 0, false
-	}
-	t.memo[key] = v
-	return v, true
+	return t.constrained("\x01"+pt+"\x00"+typ, typ, func(c DiagramConstraint, _ bool) bool {
+		return c.ForName == "" && c.PtType == pt
+	})
 }
 
 // shapeLength returns a property of a root shape: what its layout node's
@@ -278,10 +263,11 @@ func (t *hierTree) assistants(c *DiagramShape) bool {
 // align on a side (lCtrCh, rT, ...) grows across: it is laid out turned,
 // and from the right for r. The sizes are the constraints' on the root's
 // layout node, on the shapes of the points' type (ptType) or on every
-// descendant. The tree is then scaled to fit the frame whole and centred
-// in it. It reports false, leaving every shape as it was, for a tree it
-// cannot place that way: a root shape without a size, roots aligned at
-// the bottom, a parameter it does not know.
+// descendant. The tree is then shrunk, where it must, to fit the frame
+// whole, and centred in it; a column of trees whose chAlign is l or r
+// sits on that side instead. It reports false, leaving every shape as it
+// was, for a tree it cannot place that way: a root shape without a size,
+// roots aligned at the bottom, a parameter it does not know.
 //
 // # Corpus evidence
 //
@@ -307,7 +293,7 @@ func (t *hierTree) assistants(c *DiagramShape) bool {
 //     descendant).
 func (e *engine) hierTree(a *DiagramAtom, s *DiagramShape, cons []DiagramConstraint) bool {
 	own, _ := e.own(s.atom, s.pt)
-	t := &hierTree{e: e, cons: append(append([]DiagramConstraint(nil), cons...), own...), w: float64(s.W), h: float64(s.H), memo: map[string]float64{}, busy: map[string]bool{}}
+	t := &hierTree{e: e, cons: slices.Concat(cons, own), w: float64(s.W), h: float64(s.H), memo: map[string]float64{}, busy: map[string]bool{}}
 	if align := t.firstAlign(a, s); align != "" {
 		t.across = align[0] == 'l' || align[0] == 'r'
 		t.mirror = align[0] == 'r'
@@ -413,7 +399,8 @@ func (t *hierTree) place(s *DiagramShape, abs map[*DiagramShape]hierRect, parent
 	}
 }
 
-// around returns the box around the laid out shapes under s.
+// around returns the box around the laid out shapes under s, false for
+// none. It adds the boxes it works out to abs.
 func (t *hierTree) around(s *DiagramShape, abs map[*DiagramShape]hierRect) (hierRect, bool) {
 	b, found := hierRect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}, false
 	for _, k := range s.Kids {

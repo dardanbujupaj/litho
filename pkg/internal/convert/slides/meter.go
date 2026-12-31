@@ -3,6 +3,7 @@ package slides
 import (
 	"unsafe"
 
+	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -17,14 +18,16 @@ const (
 	RunSize       = int64(unsafe.Sizeof(Run{}))
 	CellSize      = int64(unsafe.Sizeof(TableCell{}))
 	StopSize      = int64(unsafe.Sizeof(Stop{}))
-	TabStopSize   = int64(unsafe.Sizeof(float64(0)))
+	TabStopSize   = int64(unsafe.Sizeof(css.TabStop{}))
+	DashSize      = int64(unsafe.Sizeof(float64(0)))
 	CommentSize   = int64(unsafe.Sizeof(Comment{}) + unsafe.Sizeof(typeset.Comment{}))
 	FieldSize     = int64(unsafe.Sizeof(FormField{}))
 )
 
 // Meter charges the model a reader makes to the memory budget. The model
-// may be far larger than its source: a master's shapes are read again for
-// every slide, and a table's cells may be repeated by a count.
+// may be far larger than its source: a table's cells may be repeated by a
+// count, and a master's shapes are read again for every slide that shows them
+// its own way.
 type Meter struct {
 	mem  *limits.Budget
 	held int64

@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // matchFileSpecFUF matches the embedded-file specification /F + /UF requirement
@@ -67,7 +68,7 @@ func fixFileSpecFUF(ctx context.Context, alloc *writer.ObjAllocator, doc *docume
 		count++
 	}
 
-	if err := rewriteInlineFileSpecs(ctx, alloc, doc, func(_ int, _ string, spec ast.PdfDict) (ast.PdfObject, bool) {
+	if err := rewriteInlineFileSpecs(ctx, alloc, doc, func(_ int, _ *treewalk.Path, spec ast.PdfDict) (ast.PdfObject, bool) {
 		patched := fileSpecFUFPatch(ctx, doc, spec)
 		if patched == nil {
 			return nil, false

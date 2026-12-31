@@ -40,8 +40,9 @@ func imageOn(ctx context.Context, g officefx.Grid, img image.Image) typeset.Frag
 type silhouette struct {
 	paths  []effect.Path
 	colors []typeset.Color
-	// flat is false when a path paints a shading or a picture, which a
-	// soft edge's bitmap cannot redraw in one colour.
+	// flat is false when a path paints a shading, a tiling or a picture,
+	// or stands for a clip that covers its group, which a soft edge's
+	// bitmap cannot redraw in one color.
 	flat bool
 	// filled is true when a path is filled or a picture or a clip covers
 	// an area, false for lines alone.
@@ -67,18 +68,11 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64, 
 	s := &silhouette{flat: true}
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	add := func(ops []typeset.PathOp, width float64, c typeset.Color, tr typeset.Matrix) {
-		ops = mapOps(ops, tr)
+		ops = typeset.MapOps(ops, tr)
 		width *= math.Sqrt(math.Abs(float64(tr.A*tr.D) - float64(tr.B*tr.C)))
 		hw := float64(width / 2)
 		for _, op := range ops {
-			n := 1
-			if op.Kind == typeset.CurveTo {
-				n = 3
-			}
-			if op.Kind == typeset.ClosePath {
-				continue
-			}
-			for _, p := range op.P[:n] {
+			for _, p := range op.P[:op.Kind.Points()] {
 				x0, y0, x1, y1 = min(x0, p.X-hw), min(y0, p.Y-hw), max(x1, p.X+hw), max(y1, p.Y+hw)
 			}
 		}
@@ -102,22 +96,19 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64, 
 				}
 			case *typeset.Image:
 				s.flat, s.filled = false, true
-				add(rectOps(f.Rect), 0, typeset.Color{A: 1}, tr)
+				add(typeset.RectOps(f.Rect), 0, typeset.Color{A: 1}, tr)
 			case *typeset.Group:
-				t := f.Transform
-				if t == (typeset.Matrix{}) {
-					t = typeset.Identity
-				}
+				t := f.Transform.OrIdentity()
 				if f.Clip != nil {
-					in := silhouetteLined(f.Content, then(t, tr), share, clips)
+					in := silhouetteLined(f.Content, t.Then(tr), share, clips)
 					if in == nil && !clips {
 						continue
 					}
-					if clip := pathBounds(f.Clip.Ops, then(t, tr)); clips || !isBox(f.Clip.Ops) || !insideClip(in.bounds, clip) {
+					if clip := pathBounds(f.Clip.Ops, t.Then(tr)); clips || !isBox(f.Clip.Ops) || !insideClip(in.bounds, clip) {
 						// A clipped fill, a picture or a gradient in its
 						// shape, covers its clip.
 						s.flat, s.filled = false, true
-						add(f.Clip.Ops, 0, typeset.Color{A: 1}, then(t, tr))
+						add(f.Clip.Ops, 0, typeset.Color{A: 1}, t.Then(tr))
 						continue
 					}
 					s.flat, s.filled = s.flat && in.flat, s.filled || in.filled
@@ -126,7 +117,7 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64, 
 					x1, y1 = max(x1, in.bounds.X+in.bounds.Width), max(y1, in.bounds.Y+in.bounds.Height)
 					continue
 				}
-				walk(f.Content, then(t, tr))
+				walk(f.Content, t.Then(tr))
 			}
 		}
 	}
@@ -169,33 +160,12 @@ func isBox(ops []typeset.PathOp) bool {
 func pathBounds(ops []typeset.PathOp, m typeset.Matrix) typeset.Rect {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		n := 0
-		switch op.Kind {
-		case typeset.MoveTo, typeset.LineTo:
-			n = 1
-		case typeset.CurveTo:
-			n = 3
-		case typeset.ClosePath:
-		}
-		for _, p := range op.P[:n] {
-			x, y := apply(m, p.X, p.Y)
+		for _, p := range op.P[:op.Kind.Points()] {
+			x, y := m.ApplyXY(p.X, p.Y)
 			x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
 		}
 	}
 	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
-}
-
-// mapOps returns ops mapped through m.
-func mapOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
-	out := make([]typeset.PathOp, len(ops))
-	for i, op := range ops {
-		out[i].Kind = op.Kind
-		for j, p := range op.P {
-			x, y := apply(m, p.X, p.Y)
-			out[i].P[j] = typeset.Point{X: x, Y: y}
-		}
-	}
-	return out
 }
 
 // filledAsDrawn returns the silhouette's paths filled by the rule a shape's
@@ -215,22 +185,6 @@ func (s *silhouette) coverage(ctx context.Context, g officefx.Grid, tr typeset.M
 	return g.Coverage(ctx, s.paths, tr)
 }
 
-// grow returns r grown by d on every side.
-func grow(r typeset.Rect, d float64) typeset.Rect {
-	return typeset.Rect{X: r.X - d, Y: r.Y - d, Width: r.Width + 2*d, Height: r.Height + 2*d}
-}
-
-// intersect returns the overlap of a and b, false for none.
-func intersect(a, b typeset.Rect) (typeset.Rect, bool) {
-	x0, y0 := max(a.X, b.X), max(a.Y, b.Y)
-	x1, y1 := min(a.X+a.Width, b.X+b.Width), min(a.Y+a.Height, b.Y+b.Height)
-	w, h := x1-x0, y1-y0
-	if !numeric.Positive(w) || !numeric.Positive(h) {
-		return typeset.Rect{}, false
-	}
-	return typeset.Rect{X: x0, Y: y0, Width: w, Height: h}, true
-}
-
 // minDeterminant is the smallest determinant a transform inverts with:
 // one closer to zero flattens the shape to a line, whose inverse is not
 // finite.
@@ -238,7 +192,7 @@ const minDeterminant = 1e-12
 
 // invert returns the inverse of m, false when m is singular.
 func invert(m typeset.Matrix) (typeset.Matrix, bool) {
-	// Each product is rounded on its own, as in [then].
+	// Each product is rounded on its own, as in [typeset.Matrix.Then].
 	det := float64(m.A*m.D) - float64(m.B*m.C)
 	if !numeric.Finite(det) || math.Abs(det) <= minDeterminant {
 		return typeset.Matrix{}, false
@@ -325,9 +279,9 @@ func effectsTwice(s *Shape) bool {
 // loext:shadow-blur, loext:glow-radius and loext:softedge-radius), paths
 // being the shape's paths in its box, m mapping its parent's coordinates
 // to the slide's; the paths the builder still fills and strokes: none
-// when a soft edge has drawn them already; and what paints over the
-// shape's fills and under its lines: its inner shadow (ECMA-376 Part 1,
-// 20.1.8.40 innerShdw).
+// when the bitmap of a soft edge, a blur or a fill overlay stands for
+// them; and what paints over the shape's fills and under its lines: its
+// inner shadow (ECMA-376 Part 1, 20.1.8.40 innerShdw).
 //
 // Both programs paint, from the bottom: the shadow of everything above it,
 // the glows, then the shape with its soft edge, then its text. A blurred
@@ -354,7 +308,7 @@ func (b *builder) effects(s *Shape, paths []shape.Path, box typeset.Rect, m type
 	}
 	s = b.cameraShadow(s, box, m)
 	sm := shapeMatrix(s, box)
-	toSlide := then(sm, m)
+	toSlide := sm.Then(m)
 	var own, fills []typeset.Fragment
 	for _, p := range paths {
 		if p.Fill {
@@ -369,7 +323,7 @@ func (b *builder) effects(s *Shape, paths []shape.Path, box typeset.Rect, m type
 	inner := b.innerShadow(s, fills, toSlide)
 	var text []typeset.Fragment
 	if txt != nil {
-		text = group(then(textMatrix(s, box, txt.block), invertOr(sm)), txt.frags)
+		text = group(textMatrix(s, box, txt.block).Then(invertOr(sm)), txt.frags)
 	}
 	under, drawn := b.paintEffects(s, own, text, box, toSlide, b.doc.Effects == EffectsImpress && effectsTwice(s))
 	if drawn != nil {
@@ -416,7 +370,7 @@ func (b *builder) contentEffects(s *Shape, frags []typeset.Fragment, m typeset.M
 		t.SoftEdge, t.Blur, t.FillOverlay = 0, nil, nil
 	}
 	sm := shapeMatrix(s, s.Box)
-	under, drawn := b.paintEffects(&t, withoutText(frags), nil, s.Box, then(sm, m), false)
+	under, drawn := b.paintEffects(&t, withoutText(frags), nil, s.Box, sm.Then(m), false)
 	if drawn != nil {
 		adopt(drawn, figureOf(frags, s.Kind == KindPicture))
 		return append(under, drawn...)
@@ -471,7 +425,8 @@ func withoutText(frags []typeset.Fragment) []typeset.Fragment {
 // paintEffects returns, in the coordinates of own, what paints under it
 // for the effects of s, own being what s paints and text its text, both
 // mapped to the slide by toSlide, box the shape's box there; and, when a
-// soft edge drew own as a bitmap, that bitmap to paint instead of own.
+// soft edge, a blur or a fill overlay drew own as a bitmap, that bitmap to
+// paint instead of own.
 func (b *builder) paintEffects(s *Shape, own, text []typeset.Fragment, box typeset.Rect, toSlide typeset.Matrix, twice bool) ([]typeset.Fragment, []typeset.Fragment) {
 	back, ok := invert(toSlide)
 	if !ok {
@@ -495,7 +450,7 @@ func (b *builder) paintEffects(s *Shape, own, text []typeset.Fragment, box types
 		if s.Reflection != nil && b.doc.Effects == EffectsPowerPoint {
 			// PowerPoint reflects the text of a shape that paints nothing
 			// else, mirrored about the shape's box.
-			if r := transformRect(toSlide, box); numeric.Positive(r.Width) && numeric.Positive(r.Height) {
+			if r := toSlide.Bounds(box); numeric.Positive(r.Width) && numeric.Positive(r.Height) {
 				p.sil = &silhouette{bounds: r}
 				if img := p.reflection(b.ctx, text, toSlide); img != nil {
 					top = append(top, img)
@@ -630,14 +585,14 @@ func shadowMatrix(sh *Shadow, bounds typeset.Rect) typeset.Matrix {
 		bounds = sh.flat
 	}
 	cx, cy := bounds.X+float64(bounds.Width/2), bounds.Y+float64(bounds.Height/2)
-	m := translate(-cx, -cy)
+	m := typeset.Translate(-cx, -cy)
 	if kx, ky := skewTan(sh.SkewX), skewTan(sh.SkewY); kx != 0 || ky != 0 {
-		m = then(m, typeset.Matrix{A: 1, B: ky, C: kx, D: 1})
+		m = m.Then(typeset.Matrix{A: 1, B: ky, C: kx, D: 1})
 	}
-	m = then(m, typeset.Matrix{A: sx, D: sy})
-	m = then(m, translate(cx+sh.OffsetX, cy+sh.OffsetY))
+	m = m.Then(typeset.Matrix{A: sx, D: sy})
+	m = m.Then(typeset.Translate(cx+sh.OffsetX, cy+sh.OffsetY))
 	if sh.camera != nil {
-		m = then(then(invertOr(*sh.camera), m), *sh.camera)
+		m = invertOr(*sh.camera).Then(m).Then(*sh.camera)
 	}
 	return m
 }
@@ -649,12 +604,12 @@ func (b *builder) cameraShadow(s *Shape, box typeset.Rect, m typeset.Matrix) *Sh
 	if s.Scene == nil || s.Shadow == nil || b.doc.Effects != EffectsPowerPoint {
 		return s
 	}
-	flat := then(flatMatrix(s, box), m)
+	flat := flatMatrix(s, box).Then(m)
 	back, ok := invert(flat)
 	if !ok {
 		return s
 	}
-	camera := then(back, then(shapeMatrix(s, box), m))
+	camera := back.Then(shapeMatrix(s, box).Then(m))
 	if _, ok := invert(camera); !ok {
 		return s
 	}
@@ -663,7 +618,7 @@ func (b *builder) cameraShadow(s *Shape, box typeset.Rect, m typeset.Matrix) *Sh
 			return nil
 		}
 		t := *sh
-		t.camera, t.flat = &camera, transformRect(flat, box)
+		t.camera, t.flat = &camera, flat.Bounds(box)
 		return &t
 	}
 	c := *s
@@ -744,9 +699,9 @@ func turnedShadow(s *Shape) *Shape {
 // slide coordinates.
 func (b *builder) hardShadow(ctx context.Context, sh *Shadow, glows, frags []typeset.Fragment, toSlide typeset.Matrix, bounds typeset.Rect) []typeset.Fragment {
 	if bounds.Width == 0 && bounds.Height == 0 {
-		bounds = transformRect(toSlide, typeset.Rect{})
+		bounds = toSlide.Bounds(typeset.Rect{})
 	}
-	c := colorOf(sh.Color)
+	c := typeset.Color(sh.Color)
 	c.A = 1
 	var content []typeset.Fragment
 	for _, g := range glows {
@@ -805,14 +760,15 @@ func (b *builder) outlinedText(frags []typeset.Fragment) []typeset.Fragment {
 	return out
 }
 
-// recolorBitmap returns the hard shadow of a soft edge's bitmap in slide
-// coordinates: its alpha in the shadow's colour, moved and faded.
+// recolorBitmap returns the hard shadow of the bitmap f that stands for
+// the shape, in slide coordinates: its alpha in the shadow's color, moved
+// and faded.
 func (p *effectPlan) recolorBitmap(ctx context.Context, f typeset.Fragment, sh *Shadow) []typeset.Fragment {
 	img, ok := f.(*typeset.Image)
 	if !ok {
 		return nil
 	}
-	c := colorOf(sh.Color)
+	c := typeset.Color(sh.Color)
 	c.A = 1
 	src := retint(ctx, img.Source, c)
 	if src == nil {
@@ -932,7 +888,7 @@ func (p *effectPlan) glow(ctx context.Context, outer bool) typeset.Fragment {
 	if outer {
 		reach *= 2
 	}
-	box, ok := intersect(grow(p.sil.bounds, reach), grow(p.area, gl.Radius))
+	box, ok := p.sil.bounds.Grow(reach).Intersect(p.area.Grow(gl.Radius))
 	if !ok {
 		return nil
 	}
@@ -947,7 +903,7 @@ func (p *effectPlan) glow(ctx context.Context, outer bool) typeset.Fragment {
 			return nil, err
 		}
 		defer mask.Release()
-		c := colorOf(gl.Color)
+		c := typeset.Color(gl.Color)
 		c.A = min(gl.Opacity, 1)
 		return officefx.Tinted(ctx, mask, c)
 	}, reach)
@@ -1053,7 +1009,7 @@ func (p *effectPlan) softEdge(ctx context.Context) typeset.Fragment {
 	if !p.sil.flat {
 		return nil
 	}
-	box, ok := intersect(p.sil.bounds, grow(p.area, 2*p.s.SoftEdge))
+	box, ok := p.sil.bounds.Intersect(p.area.Grow(2 * p.s.SoftEdge))
 	if !ok {
 		return nil
 	}
@@ -1140,12 +1096,12 @@ func (p *effectPlan) shadow(ctx context.Context) typeset.Fragment {
 	reach := p.sil.bounds
 	if gl := p.s.Glow; gl != nil && gl.Radius > 0 && gl.Opacity > 0 {
 		if p.twice {
-			reach = grow(reach, 2*gl.Radius)
+			reach = reach.Grow(2 * gl.Radius)
 		} else {
-			reach = grow(reach, gl.Radius)
+			reach = reach.Grow(gl.Radius)
 		}
 	}
-	box, ok := intersect(grow(transformRect(tr, reach), sh.Blur), grow(p.area, sh.Blur))
+	box, ok := tr.Bounds(reach).Grow(sh.Blur).Intersect(p.area.Grow(sh.Blur))
 	if !ok {
 		return nil
 	}
@@ -1159,7 +1115,7 @@ func (p *effectPlan) shadow(ctx context.Context) typeset.Fragment {
 			return nil, err
 		}
 		defer mask.Release()
-		c := colorOf(sh.Color)
+		c := typeset.Color(sh.Color)
 		c.A = min(sh.Opacity, 1)
 		return officefx.Tinted(ctx, mask, c)
 	})
@@ -1260,7 +1216,7 @@ func (p *effectPlan) textShadow(ctx context.Context, text []typeset.Fragment, to
 		bounds = reach
 	}
 	tr := shadowMatrix(sh, bounds)
-	box, ok := intersect(grow(transformRect(tr, reach), sh.Blur), grow(p.area, sh.Blur))
+	box, ok := tr.Bounds(reach).Grow(sh.Blur).Intersect(p.area.Grow(sh.Blur))
 	if !ok {
 		return nil
 	}
@@ -1269,7 +1225,7 @@ func (p *effectPlan) textShadow(ctx context.Context, text []typeset.Fragment, to
 	if !ok {
 		return nil
 	}
-	surfaces, err := effect.Paint(ctx, []effect.Content{{Fragments: text, Transform: then(toSlide, tr), Grid: g.Place(), W: g.W, H: g.H}})
+	surfaces, err := effect.Paint(ctx, []effect.Content{{Fragments: text, Transform: toSlide.Then(tr), Grid: g.Place(), W: g.W, H: g.H}})
 	if err != nil {
 		return nil
 	}
@@ -1282,7 +1238,7 @@ func (p *effectPlan) textShadow(ctx context.Context, text []typeset.Fragment, to
 	if err := officefx.BlurEdge(ctx, cov, officefx.Gaussian(g.Span(sigma))); err != nil {
 		return nil
 	}
-	c := colorOf(sh.Color)
+	c := typeset.Color(sh.Color)
 	c.A = min(sh.Opacity, 1)
 	img, err := officefx.Tinted(ctx, cov, c)
 	if err != nil {
@@ -1302,9 +1258,7 @@ func textReach(frags []typeset.Fragment, m typeset.Matrix) (typeset.Rect, bool) 
 			out, found = r, true
 			return
 		}
-		x0, y0 := min(out.X, r.X), min(out.Y, r.Y)
-		x1, y1 := max(out.X+out.Width, r.X+r.Width), max(out.Y+out.Height, r.Y+r.Height)
-		out = typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
+		out = out.Union(r)
 	}
 	for _, f := range frags {
 		switch f := f.(type) {
@@ -1324,13 +1278,10 @@ func textReach(frags []typeset.Fragment, m typeset.Matrix) (typeset.Rect, bool) 
 				X: f.Origin.X + float64(x0*hs) - f.Size, Y: f.Origin.Y - float64(1.5*f.Size),
 				Width: float64((x1-x0)*hs) + 2*f.Size, Height: 2 * f.Size,
 			}
-			add(transformRect(m, r))
+			add(m.Bounds(r))
 		case *typeset.Group:
-			t := f.Transform
-			if t == (typeset.Matrix{}) {
-				t = typeset.Identity
-			}
-			if r, ok := textReach(f.Content, then(t, m)); ok {
+			t := f.Transform.OrIdentity()
+			if r, ok := textReach(f.Content, t.Then(m)); ok {
 				add(r)
 			}
 		}
@@ -1387,7 +1338,7 @@ func (b *builder) innerShadow(s *Shape, fills []typeset.Fragment, toSlide typese
 	if !numeric.Finite(margin) {
 		return nil
 	}
-	g, ok := p.grid(grow(sil.bounds, margin), sh.Blur/3, 0)
+	g, ok := p.grid(sil.bounds.Grow(margin), sh.Blur/3, 0)
 	if !ok {
 		return nil
 	}
@@ -1412,7 +1363,7 @@ func (b *builder) innerShadow(s *Shape, fills []typeset.Fragment, toSlide typese
 			return nil, err
 		}
 		defer mask.Release()
-		c := colorOf(sh.Color)
+		c := typeset.Color(sh.Color)
 		c.A = min(sh.Opacity, 1)
 		return officefx.Tinted(b.ctx, mask, c)
 	}, alpha)
@@ -1441,9 +1392,9 @@ func (p *effectPlan) reflection(ctx context.Context, content []typeset.Fragment,
 		return nil
 	}
 	mirror := shadowMatrix(&Shadow{ScaleX: rf.ScaleX, ScaleY: rf.ScaleY, OffsetX: rf.OffsetX, OffsetY: rf.OffsetY}, p.sil.bounds)
-	copied := transformRect(mirror, p.sil.bounds)
+	copied := mirror.Bounds(p.sil.bounds)
 	blurRad := max(rf.Blur, 0)
-	box, ok := intersect(grow(copied, blurRad), grow(p.area, blurRad))
+	box, ok := copied.Grow(blurRad).Intersect(p.area.Grow(blurRad))
 	if !ok {
 		return nil
 	}
@@ -1452,7 +1403,7 @@ func (p *effectPlan) reflection(ctx context.Context, content []typeset.Fragment,
 		return nil
 	}
 	surfaces, err := effect.Paint(ctx, []effect.Content{{
-		Fragments: content, Transform: then(toSlide, mirror),
+		Fragments: content, Transform: toSlide.Then(mirror),
 		Grid: g.Place(), W: g.W, H: g.H,
 	}})
 	if err != nil {
@@ -1465,8 +1416,8 @@ func (p *effectPlan) reflection(ctx context.Context, content []typeset.Fragment,
 	}
 	x0, y0, x1, y1 := fadeLine(copied, rf)
 	px := g.Pixels()
-	sx0, sy0 := apply(px, x0, y0)
-	sx1, sy1 := apply(px, x1, y1)
+	sx0, sy0 := px.ApplyXY(x0, y0)
+	sx1, sy1 := px.ApplyXY(x1, y1)
 	if err := effect.AlphaRamp(ctx, s, sx0, sy0, sx1, sy1, rf.StartOpacity, rf.EndOpacity); err != nil {
 		return nil
 	}
@@ -1529,7 +1480,7 @@ func (p *effectPlan) contentBitmap(ctx context.Context, own, over []typeset.Frag
 		}
 		_, morph = officefx.PowerPoint.SoftSize(s.SoftEdge)
 	}
-	box, ok := intersect(grow(p.sil.bounds, reach), grow(p.area, reach))
+	box, ok := p.sil.bounds.Grow(reach).Intersect(p.area.Grow(reach))
 	if !ok {
 		return nil
 	}
@@ -1592,7 +1543,7 @@ func (b *builder) overlay(s *Shape, box typeset.Rect) []typeset.Fragment {
 	if s.FillOverlay == nil {
 		return nil
 	}
-	return b.fill(&s.FillOverlay.Fill, box, shape.RectOps(grow(box, max(box.Width, box.Height))), shape.FillNorm)
+	return b.fill(&s.FillOverlay.Fill, box, typeset.RectOps(box.Grow(max(box.Width, box.Height))), shape.FillNorm)
 }
 
 // fadeContent fades the content surface c by the shape's soft edge, in

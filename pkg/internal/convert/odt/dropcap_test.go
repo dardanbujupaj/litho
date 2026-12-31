@@ -1,6 +1,7 @@
 package odt
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,5 +74,23 @@ func TestDropCap(t *testing.T) {
 			}
 			t.Errorf("no text beside the letters on the first line: %v", rs)
 		})
+	}
+}
+
+// A drop cap taller or longer than litho draws is reported.
+func TestDropCap_CapsReported(t *testing.T) {
+	lines := "a drop cap of more than 64 lines is drawn 64 lines tall"
+	length := "a drop cap of more than 64 characters takes its first 64"
+	for attrs, want := range map[string][]string{
+		`style:lines="3" style:length="2"`:   nil,
+		`style:lines="100"`:                  {lines},
+		`style:lines="3" style:length="100"`: {length},
+	} {
+		auto := `<style:style style:name="D" style:family="paragraph"><style:paragraph-properties><style:drop-cap ` + attrs + `/></style:paragraph-properties></style:style>`
+		b := newTestBuilder(t, doc{contentAuto: auto, body: `<text:p text:style-name="D">` + strings.Repeat("a", 80) + ` b</text:p>`})
+		b.blocks(odfBody(b), blockCtx{})
+		if got := warnedMessages(b); !slices.Equal(got, want) {
+			t.Errorf("%s: warnings %q, want %q", attrs, got, want)
+		}
 	}
 }

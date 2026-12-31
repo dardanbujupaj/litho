@@ -306,7 +306,7 @@ func redactFormText(
 	if !ok {
 		return fmt.Errorf("%w: object %d is no form", ErrRegionInFormXObject, ref.ObjectNum)
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	data, err := doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return fmt.Errorf("decoding a form showing text: %w", err)
 	}
@@ -332,7 +332,8 @@ func redactFormText(
 	outlines.install(machine)
 	// The form is read as a page of its own: its operations are the ones
 	// the glyphs are attributed to, and its names resolve in its resources.
-	pseudo := &document.Page{Dict: ast.PdfDict{}, Resources: resources, DrawResources: resources}
+	pseudo := &document.Page{Dict: ast.PdfDict{}}
+	pseudo.SetResources(resources)
 	elements, attr, err := typography.ExtractElementsAttributed(ctx, doc, machine, pseudo, ops)
 	if err != nil {
 		return fmt.Errorf("extracting a form's text: %w", err)
@@ -383,7 +384,7 @@ func redactFormText(
 			if !ok {
 				return fmt.Errorf("%w: XObject %q is no form", ErrRegionInFormXObject, string(name))
 			}
-			innerData, err := doc.DecodeStream(ctx, inner)
+			innerData, err := doc.DecodeContent(ctx, inner)
 			if err != nil {
 				return fmt.Errorf("decoding a nested form showing text: %w", err)
 			}

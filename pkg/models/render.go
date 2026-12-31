@@ -122,15 +122,14 @@ type RenderReport struct {
 	// /NeedAppearances asks the viewer to build new ones (ISO 32000-1,
 	// 12.7.2): litho builds none, so the field may show an out-of-date value.
 	StaleAppearances int `json:"staleAppearances"`
-	// TransparencyOverBudget counts the transparency groups, soft masks and
-	// knockout text objects (ISO 32000-1, 11.4, 11.6.5.2, 9.3.8) whose rasters
-	// would pass [Limits.MaxRenderPixels],
-	// drawn other than the file asks: a group's content through the group's
-	// alpha and soft mask without the group, a soft mask hiding what it masks,
-	// a knockout text object glyph by glyph.
+	// TransparencyOverBudget counts the transparency groups and knockout text
+	// objects (ISO 32000-1, 11.4, 9.3.8) whose rasters would pass
+	// [Limits.MaxRenderPixels], drawn other than the file asks: a group's
+	// content through the group's alpha and soft mask without the group, a
+	// knockout text object glyph by glyph.
 	TransparencyOverBudget int `json:"transparencyOverBudget"`
 	// CoarseMasks counts the soft masks drawn at a coarser resolution than the
-	// page to fit [Limits.MaxRenderPixels]:
+	// page, which do not fit [Limits.MaxRenderPixels] drawn in bands either:
 	// their effect is kept, approximated within a few pixels of where the mask
 	// changes.
 	CoarseMasks int `json:"coarseMasks"`
@@ -139,17 +138,11 @@ type RenderReport struct {
 	// each pixel the mean of the samples it stands for: their content is
 	// kept, coarser than the file holds it. An image the reading cannot
 	// reduce, a JPEG 2000 or progressive JPEG one, or one with a colour key
-	// mask or a matted soft mask, is left out and counted in
-	// ImagesOverBudget.
+	// mask or a matted soft mask, fails the render.
 	ReducedImages int `json:"reducedImages"`
-	// ImagesOverBudget counts the images left out of the page because they
-	// or their masks pass [Limits.MaxImagePixels] or [Limits.MaxStreamBytes]
-	// and could not be reduced. The file is sound: the page is missing a
-	// picture that higher limits draw.
-	ImagesOverBudget int `json:"imagesOverBudget"`
 	// Skipped counts the constructs the file damages, left out of the page
 	// as a viewer leaves them out: an image that does not decode or whose
-	// mask does not, a shading or pattern that does not compile, a form past
-	// [Limits.MaxFormDepth] or in a cycle.
+	// mask does not, a shading or pattern that does not compile, a form,
+	// pattern or Type 3 glyph that paints itself.
 	Skipped int `json:"skipped"`
 }

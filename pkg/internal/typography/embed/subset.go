@@ -23,11 +23,16 @@ import (
 // glyph and still extract as different text. A CFF program's codes are the
 // CIDs of its charset, or its glyph IDs, which an in-place subset keeps: one
 // code per glyph, so its ToUnicode entry names the first non-empty text the
-// glyph was drawn for.
+// glyph was drawn for. The codes of a subset [Font.NewIdentitySubset] returns
+// are the glyph IDs of the whole program.
 //
 // A Subset is not safe for concurrent use.
 type Subset struct {
 	font *Font
+	// identity makes the codes glyph IDs, see [Font.NewIdentitySubset].
+	identity bool
+	// reserved are the numbers [Subset.Reserve] took.
+	reserved []ast.PdfIndirectRef
 	// keep holds every glyph recorded, .notdef included at write time.
 	keep map[uint16]bool
 	// codes maps a (glyph, text) pair to its code, and entries lists the
@@ -72,6 +77,37 @@ func (f *Font) NewSubset() *Subset {
 	}
 }
 
+// NewIdentitySubset returns an empty subset of f whose codes are glyph IDs,
+// through a CIDToGIDMap of Identity (ISO 32000-1, 9.7.4.2): a string selects
+// glyph gid by the code gid. It is the text stamp's shape, for a program with
+// glyf outlines.
+//
+// The program keeps every glyph ID: the outlines of the glyphs not recorded,
+// .notdef and the components of composite glyphs aside, are emptied in
+// place. The /W array and the ToUnicode CMap list the glyphs recorded, each
+// extracting as the character the program's cmap maps to it, whatever text
+// it was recorded for. A [Font.NewSubset] writes a much smaller font.
+func (f *Font) NewIdentitySubset() *Subset {
+	s := f.NewSubset()
+	s.identity = true
+	return s
+}
+
+// Reserve takes, from alloc, the numbers of the objects [Subset.Write]
+// writes beside the fonts it is given, so that a font whose glyphs are not
+// all recorded yet keeps its place among the objects written around it. Write
+// then writes there, as often as it is called.
+func (s *Subset) Reserve(alloc *writer.ObjAllocator) {
+	// The program, its descriptor, the CIDFont and the ToUnicode CMap.
+	n := 4
+	if !s.identity && !s.font.isCFF() {
+		n++ // the CIDToGIDMap
+	}
+	for range n {
+		s.reserved = append(s.reserved, alloc.Alloc(ast.PdfNull{}))
+	}
+}
+
 // Code records that glyph gid is drawn for text, the characters it stands
 // for ("" for none, as on a glyph continuing a cluster), and returns the
 // 2-byte code a string written in the font selects it by. The same (gid,
@@ -81,6 +117,10 @@ func (f *Font) NewSubset() *Subset {
 // returns 0, .notdef. Text longer than 256 UTF-16 code units is cut at a
 // character boundary before it is recorded.
 func (s *Subset) Code(gid uint16, text string) uint16 {
+	if s.identity {
+		s.keep[gid] = true
+		return gid
+	}
 	// The glyph of one ASCII character is asked for again and again: its
 	// code is found without hashing.
 	ascii := len(text) == 1 && text[0] < asciiCodes && !s.font.isCFF()
@@ -196,9 +236,10 @@ func subsetTag(keep []uint16) string {
 // and an advance of one em down, and a content stream that places a glyph
 // elsewhere moves it there.
 //
-// d compresses the program and the CIDToGIDMap; a nil d gives Write one
-// of its own. A nil logger discards. Write reads s and leaves it unchanged,
-// so calling it twice writes the same objects twice.
+// d compresses the program, the CIDToGIDMap and the ToUnicode CMap; a nil d
+// gives Write one of its own. A nil logger discards. Write reads s and leaves
+// it unchanged, so calling it twice writes the same objects twice, at the same
+// numbers when [Subset.Reserve] took them.
 //
 // A program that does not subset is embedded whole, except when ctx ends
 // while it subsets: Write then writes nothing and returns ctx's error,
@@ -219,6 +260,11 @@ func (s *Subset) Write(ctx context.Context, alloc *writer.ObjAllocator, d *write
 		gids = append(gids, 0)
 	}
 	slices.Sort(gids)
+	out := &fontObjects{alloc: alloc, reserved: s.reserved}
+	if s.identity {
+		s.writeIdentity(out, d, logger, gids, ref, vertical)
+		return nil
+	}
 	name := subsetTag(gids) + "+" + f.postScriptName
 
 	if f.isCFF() {
@@ -247,7 +293,7 @@ func (s *Subset) Write(ctx context.Context, alloc *writer.ObjAllocator, d *write
 		default:
 			logger.Debug("text font: subsetting the CFF program failed, embedding it whole", "err", err)
 		}
-		f.writeCFF(alloc, d, name, program, widths, toUnicode, s.vertical, ref, vertical)
+		f.writeCFF(out, d, name, program, widths, toUnicode, s.vertical, ref, vertical)
 		return nil
 	}
 
@@ -283,7 +329,7 @@ func (s *Subset) Write(ctx context.Context, alloc *writer.ObjAllocator, d *write
 			toUnicode[cid] = e.text
 		}
 	}
-	f.writeTrueType(alloc, d, name, program, cidToGID, widths, toUnicode, s.vertical, ref, vertical)
+	f.writeTrueType(out, d, name, program, cidToGID, widths, toUnicode, s.vertical, ref, vertical)
 	return nil
 }
 
@@ -291,25 +337,28 @@ func (s *Subset) Write(ctx context.Context, alloc *writer.ObjAllocator, d *write
 // program, a TrueType program, and the Type0 font at ref, and at vertical,
 // unless it is zero, its vertical twin. Codes are the CIDs cidToGID maps to
 // the program's glyphs, so the /W array and the ToUnicode CMap are keyed by
-// code.
-func (f *Font) writeTrueType(alloc *writer.ObjAllocator, d *writer.Deflater, name string, program []byte, cidToGID []uint16, widths map[uint16]uint16, toUnicode map[uint16]string, vadvances map[uint16]int, ref, vertical ast.PdfIndirectRef) {
-	fontFileRef := alloc.Alloc(flateStream(d, ast.PdfDict{"Length1": ast.PdfInt(len(program))}, program))
+// code. A nil cidToGID makes the codes the glyph IDs of program.
+func (f *Font) writeTrueType(out *fontObjects, d *writer.Deflater, name string, program []byte, cidToGID []uint16, widths map[uint16]uint16, toUnicode map[uint16]string, vadvances map[uint16]int, ref, vertical ast.PdfIndirectRef) {
+	fontFileRef := out.add(flateStream(d, ast.PdfDict{"Length1": ast.PdfInt(len(program))}, program))
 	upe, _ := f.scaler()
-	descriptorRef := f.writeDescriptor(alloc, name, "FontFile2", fontFileRef)
-	// A CIDToGIDMap stream holds the glyph of each CID as two bytes, in CID
-	// order (ISO 32000-1, 9.7.4.2).
-	mapping := make([]byte, 2*len(cidToGID))
-	for cid, gid := range cidToGID {
-		binary.BigEndian.PutUint16(mapping[2*cid:], gid)
+	descriptorRef := f.writeDescriptor(out, name, "FontFile2", fontFileRef)
+	var cidToGIDMap ast.PdfObject = ast.PdfName("Identity")
+	if cidToGID != nil {
+		// A CIDToGIDMap stream holds the glyph of each CID as two bytes, in
+		// CID order (ISO 32000-1, 9.7.4.2).
+		mapping := make([]byte, 2*len(cidToGID))
+		for cid, gid := range cidToGID {
+			binary.BigEndian.PutUint16(mapping[2*cid:], gid)
+		}
+		cidToGIDMap = out.add(flateStream(d, ast.PdfDict{}, mapping))
 	}
-	cidToGIDRef := alloc.Alloc(flateStream(d, ast.PdfDict{}, mapping))
 	cid := ast.PdfDict{
 		"Type":           ast.PdfName("Font"),
 		"Subtype":        ast.PdfName("CIDFontType2"),
 		"BaseFont":       ast.PdfName(name),
 		"CIDSystemInfo":  identitySystemInfo(),
 		"FontDescriptor": descriptorRef,
-		"CIDToGIDMap":    cidToGIDRef,
+		"CIDToGIDMap":    cidToGIDMap,
 		"W":              cidWidthArray(widths, upe),
 	}
 	if vertical.ObjectNum != 0 {
@@ -317,11 +366,11 @@ func (f *Font) writeTrueType(alloc *writer.ObjAllocator, d *writer.Deflater, nam
 			cid["W2"] = w2
 		}
 	}
-	cidFontRef := alloc.Alloc(cid)
-	cmapRef := alloc.Alloc(toUnicodeCMap(toUnicode))
-	writeType0(alloc, ref, name, cidFontRef, cmapRef)
+	cidFontRef := out.add(cid)
+	cmapRef := out.add(toUnicodeCMap(d, toUnicode))
+	writeType0(out.alloc, ref, name, cidFontRef, cmapRef)
 	if vertical.ObjectNum != 0 {
-		writeType0Encoded(alloc, vertical, name, "Identity-V", cidFontRef, cmapRef)
+		writeType0Encoded(out.alloc, vertical, name, "Identity-V", cidFontRef, cmapRef)
 	}
 }
 
@@ -329,10 +378,10 @@ func (f *Font) writeTrueType(alloc *writer.ObjAllocator, d *writer.Deflater, nam
 // program, the CFF table of f, and the Type0 font at ref, and at vertical,
 // unless it is zero, its vertical twin. widths and toUnicode are keyed by
 // code: the CIDs of the charset, or the glyph IDs of a name-keyed program.
-func (f *Font) writeCFF(alloc *writer.ObjAllocator, d *writer.Deflater, name string, program []byte, widths map[uint16]uint16, toUnicode map[uint16]string, vadvances map[uint16]int, ref, vertical ast.PdfIndirectRef) {
-	fontFileRef := alloc.Alloc(flateStream(d, ast.PdfDict{"Subtype": ast.PdfName("CIDFontType0C")}, program))
+func (f *Font) writeCFF(out *fontObjects, d *writer.Deflater, name string, program []byte, widths map[uint16]uint16, toUnicode map[uint16]string, vadvances map[uint16]int, ref, vertical ast.PdfIndirectRef) {
+	fontFileRef := out.add(flateStream(d, ast.PdfDict{"Subtype": ast.PdfName("CIDFontType0C")}, program))
 	upe, _ := f.scaler()
-	descriptorRef := f.writeDescriptor(alloc, name, "FontFile3", fontFileRef)
+	descriptorRef := f.writeDescriptor(out, name, "FontFile3", fontFileRef)
 	cid := ast.PdfDict{
 		"Type":           ast.PdfName("Font"),
 		"Subtype":        ast.PdfName("CIDFontType0"),
@@ -346,10 +395,10 @@ func (f *Font) writeCFF(alloc *writer.ObjAllocator, d *writer.Deflater, name str
 			cid["W2"] = w2
 		}
 	}
-	cidFontRef := alloc.Alloc(cid)
-	cmapRef := alloc.Alloc(toUnicodeCMap(toUnicode))
-	writeType0(alloc, ref, name, cidFontRef, cmapRef)
+	cidFontRef := out.add(cid)
+	cmapRef := out.add(toUnicodeCMap(d, toUnicode))
+	writeType0(out.alloc, ref, name, cidFontRef, cmapRef)
 	if vertical.ObjectNum != 0 {
-		writeType0Encoded(alloc, vertical, name, "Identity-V", cidFontRef, cmapRef)
+		writeType0Encoded(out.alloc, vertical, name, "Identity-V", cidFontRef, cmapRef)
 	}
 }

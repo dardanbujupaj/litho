@@ -88,24 +88,69 @@ func checkType3ToUnicode(ctx context.Context, doc *document.Document, fontDict a
 // tuObj maps, read as veraPDF reads it for a simple font: by integer value, in
 // the strict view [cmap.CMap.StrictMapping] gives, with the CMaps it builds on
 // ([resolveUsedCMaps]). A CMap carrying a token its syntax cannot produce maps
-// nothing ([cmap.CMap.Malformed]). ok is false when tuObj is not a stream or
-// its stream cannot be decoded.
+// nothing ([cmap.CMap.Malformed]). ok is false when tuObj is not a stream, its
+// stream cannot be decoded, or the CMaps it builds on were not read whole.
 func toUnicodeCodeValues(ctx context.Context, doc *document.Document, tuObj ast.PdfObject) (map[int]bool, bool) {
 	stream, err := document.ResolveStream(ctx, doc, tuObj)
 	if err != nil || stream.Dict == nil {
 		return nil, false
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	reading, err := readToUnicode(ctx, doc, tuObj, stream)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: failed to decode ToUnicode CMap", "error", err)
 		return nil, false
 	}
-	parsed, err := cmap.Parse(ctx, data)
-	if err != nil || parsed == nil || parsed.Malformed() {
+	parsed := reading.cmap
+	if parsed == nil || parsed.Malformed() {
 		return map[int]bool{}, true
 	}
-	parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed)
+	if parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed); parsed == nil {
+		return nil, false
+	}
 	return sourceCodeValues(parsed.StrictMapping()), true
+}
+
+// toUnicodeReading is what validation reads of a /ToUnicode program: its
+// decoded bytes and the CMap they parse to, nil when they do not parse. Every
+// rule that reads the program shares one reading, so none changes it.
+type toUnicodeReading struct {
+	data []byte
+	cmap *cmap.CMap
+}
+
+// readToUnicode decodes and parses stream, the /ToUnicode program tuObj
+// resolves to, as [parseToUnicodeProgram] reads its bytes. One that tuObj
+// references is read once for the document, through its CMap cache; one that
+// does not parse, or that ctx cut short, is read again at each use.
+func readToUnicode(ctx context.Context, doc *document.Document, tuObj ast.PdfObject, stream ast.PdfStream) (*toUnicodeReading, error) {
+	ref, indirect := tuObj.(ast.PdfIndirectRef)
+	if indirect {
+		if cached, ok := doc.CachedCMap(ref.ObjectNum, document.CMapVariantValidation); ok {
+			if reading, ok := cached.(*toUnicodeReading); ok {
+				return reading, nil
+			}
+		}
+	}
+	data, err := doc.DecodeStream(ctx, stream)
+	if err != nil {
+		return nil, err
+	}
+	reading := parseToUnicodeProgram(ctx, doc, data)
+	if indirect && reading.cmap != nil && ctx.Err() == nil {
+		doc.SetCachedCMap(ref.ObjectNum, document.CMapVariantValidation, reading, reading.cmap.RetainedBytes()+int64(len(data)))
+	}
+	return reading, nil
+}
+
+// parseToUnicodeProgram returns the reading of a /ToUnicode program of the
+// decoded bytes data.
+func parseToUnicodeProgram(ctx context.Context, doc *document.Document, data []byte) *toUnicodeReading {
+	parsed, err := cmap.Parse(ctx, data)
+	if err != nil {
+		doc.Logger.Debug("compliance: fonts: failed to parse ToUnicode CMap", "error", err)
+		return &toUnicodeReading{data: data}
+	}
+	return &toUnicodeReading{data: data, cmap: parsed}
 }
 
 // resolveUsedCMaps returns parsed, the /ToUnicode CMap tuObj names, with the
@@ -118,12 +163,13 @@ func toUnicodeCodeValues(ctx context.Context, doc *document.Document, tuObj ast.
 // mapping supplies a code the program leaves out, followed down its own
 // /UseCMap entries.
 //
-// The /UseCMap chain is bounded by [maxUseCMapChainDepth] and stops at a stream
-// it has already met; veraPDF raises "Loop inside CMap" there and abandons the
-// whole validation. An embedded base supplies its values only to codes the
-// program leaves out, where veraPDF also lets the base's single-code mappings
-// replace the program's own values; that changes the value of a code both map,
-// never whether it maps.
+// The result is nil when the /UseCMap chain runs past [maxUseCMapChainDepth],
+// which is noted unchecked: what the CMap maps is then unknown. A chain stops
+// at a stream it has already met; veraPDF raises "Loop inside CMap" there and
+// abandons the whole validation. An embedded base supplies its values only to
+// codes the program leaves out, where veraPDF also lets the base's single-code
+// mappings replace the program's own values; that changes the value of a code
+// both map, never whether it maps.
 //
 // Measured with veraPDF 1.30 at PDF/A-2u on a Type 3 font showing codes 41,
 // 60, 61 and 65 hexadecimal: a /ToUnicode mapping none of them fails four; one
@@ -159,7 +205,7 @@ func resolveUsedCMapsAt(ctx context.Context, doc *document.Document, dict ast.Pd
 		}
 	}
 	baseObj, ok := dict["UseCMap"]
-	if !ok || depth >= maxUseCMapChainDepth || ctx.Err() != nil {
+	if !ok || ctx.Err() != nil {
 		return parsed
 	}
 	if name, err := document.ResolveName(ctx, doc, baseObj); err == nil && name != "" {
@@ -181,16 +227,23 @@ func resolveUsedCMapsAt(ctx context.Context, doc *document.Document, dict ast.Pd
 	if err != nil || stream.Dict == nil {
 		return parsed
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	if depth >= maxUseCMapChainDepth {
+		noteUseCMapUnchecked(ctx)
+		return nil
+	}
+	reading, err := readToUnicode(ctx, doc, baseObj, stream)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: failed to decode /UseCMap base CMap", "error", err)
 		return parsed
 	}
-	base, err := cmap.Parse(ctx, data)
-	if err != nil || base == nil || base.Malformed() {
+	base := reading.cmap
+	if base == nil || base.Malformed() {
 		return parsed
 	}
 	base = resolveUsedCMapsAt(ctx, doc, stream.Dict, base, visited, depth+1)
+	if base == nil {
+		return nil
+	}
 	return parsed.WithBase(nil, base.StrictMapping(), true)
 }
 

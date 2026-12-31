@@ -23,7 +23,7 @@ func fuzzSession(t testing.TB) (*session, *contentRewriter) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, s.newContentRewriter(context.Background(), pages[0].Resources)
+	return s, s.newContentRewriter(context.Background(), pages[0].DrawResources)
 }
 
 func FuzzContentRewrite(f *testing.F) {

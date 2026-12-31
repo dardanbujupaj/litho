@@ -1,7 +1,6 @@
 package pptx
 
 import (
-	"fmt"
 	"math"
 	"sort"
 
@@ -154,10 +153,7 @@ func (r *reader) fillChoice(fc *fillCtx, k *ooxml.Element) (slides.Fill, bool) {
 	case "blipFill":
 		ref := ooxml.ParsePicture(&ooxml.Element{Space: ooxml.NSPic, Local: "pic", Children: []*ooxml.Element{k}})
 		blip := k.Child(ooxml.NSA, "blip")
-		pic := blipEffects(r.ctx, &r.recolored, ooxml.BlipColors(r.ctx, &r.recolored, r.pictureOf(fc.part, ref), blip, fc.heldColor), blip, fc.colorChoice)
-		if msg := r.recolored.Cut(); msg != "" {
-			r.warn(warn.LimitReached, warn.Approximated, msg)
-		}
+		pic := r.blipPicture(fc, ref, blip)
 		if pic == nil {
 			return slides.Fill{}, true
 		}
@@ -199,7 +195,7 @@ func fillRectCrop(fr *ooxml.Element) [4]float64 {
 	var in [4]float64
 	for side, name := range [4]string{css.Top: "t", css.Right: "r", css.Bottom: "b", css.Left: "l"} {
 		if v, ok := intAttr(fr, name); ok {
-			in[side] = max(-10, min(0.99, float64(v)/100000))
+			in[side] = max(-maxFillOutset, min(maxFillInset, float64(v)/100000))
 		}
 	}
 	fw, fh := 1-in[css.Left]-in[css.Right], 1-in[css.Top]-in[css.Bottom]
@@ -232,9 +228,12 @@ func (r *reader) gradient(fc *fillCtx, k *ooxml.Element) *slides.Gradient {
 		return nil
 	}
 	sort.SliceStable(g.Stops, func(i, j int) bool { return g.Stops[i].Position < g.Stops[j].Position })
+	eased := statedTwo(max(len(g.Stops), 2))
 	if len(g.Stops) > typeset.MaxShadingStops {
-		r.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops))
-		g.Stops = sampledStops(g.Stops)
+		var sampled bool
+		if g.Stops, sampled = fittedStops(g.Stops); sampled {
+			r.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
+		}
 	}
 	if !r.model.Take(len(g.Stops), slides.StopSize, "gradient stops") {
 		return nil
@@ -242,7 +241,6 @@ func (r *reader) gradient(fc *fillCtx, k *ooxml.Element) *slides.Gradient {
 	if len(g.Stops) == 1 {
 		g.Stops = []slides.Stop{{Position: 0, Color: g.Stops[0].Color}, {Position: 1, Color: g.Stops[0].Color}}
 	}
-	eased := statedTwo(len(g.Stops))
 	if k.Child(ooxml.NSA, "lin") == nil && k.Child(ooxml.NSA, "path") != nil {
 		g.Stops = pathSharedStops(g.Stops)
 	} else {
@@ -253,7 +251,7 @@ func (r *reader) gradient(fc *fillCtx, k *ooxml.Element) *slides.Gradient {
 	}
 	if lin := k.Child(ooxml.NSA, "lin"); lin != nil {
 		a, _ := intAttr(lin, "ang")
-		g.Angle = float64(a) / 60000
+		g.Angle, g.Scaled = float64(a)/60000, ooxml.GradientScaled(lin)
 	} else if path := k.Child(ooxml.NSA, "path"); path != nil {
 		// The centre is the middle of the focus rectangle (20.1.8.31
 		// fillToRect: its insets from the box, in thousandths of a
@@ -314,17 +312,24 @@ func pathShade(g *slides.Gradient, path, tile *ooxml.Element) {
 		}
 		for side, name := range [4]string{"l", "t", "r", "b"} {
 			if v, ok := intAttr(tile, name); ok {
-				g.Tile[side] = max(-maxTileInset, min(0.99, float64(v)/100000))
+				g.Tile[side] = max(-maxFillOutset, min(maxFillInset, float64(v)/100000))
 			}
 		}
 	}
 }
 
-// maxTileInset bounds how far past a shape's box, in shares of its size,
-// a gradient's tile rectangle reaches. Anti-DoS guard, not spec-mandated
-// (20.1.8.59 sets no bound): ten times the box keeps the shading's
-// numbers within reach of a renderer, and PowerPoint writes one box.
-const maxTileInset = 10
+// maxFillOutset bounds how far past a shape's box, in shares of its size,
+// the fill rectangle of a stretched picture and the tile rectangle of a
+// gradient reach. Anti-DoS guard, not spec-mandated (20.1.8.59 sets no
+// bound): ten times the box keeps the crop's and the shading's numbers
+// within reach of a renderer, and PowerPoint writes a tile rectangle of
+// one box.
+const maxFillOutset = 10
+
+// maxFillInset is the largest inset of those rectangles from one side of
+// the box, in shares of its size. Anti-DoS guard, not spec-mandated: an
+// inset of the whole box would leave a rectangle of no size to divide by.
+const maxFillInset = 0.99
 
 // sharedStops returns the sorted stops with those that share a position
 // reduced as PowerPoint paints them, where the clause draws a hard edge
@@ -458,18 +463,18 @@ func officeRamp(stops []slides.Stop) []slides.Stop {
 	return res
 }
 
-// sampledStops returns stops, sorted by position, as
-// [typeset.MaxShadingStops] of the colours they reach.
-func sampledStops(stops []slides.Stop) []slides.Stop {
+// fittedStops is [typeset.FitStops] for the stops of a slide's gradient.
+func fittedStops(stops []slides.Stop) ([]slides.Stop, bool) {
 	in := make([]typeset.ColorStop, len(stops))
 	for i, s := range stops {
 		in[i] = typeset.ColorStop{Offset: s.Position, Color: typeset.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}}
 	}
-	out := make([]slides.Stop, 0, typeset.MaxShadingStops)
-	for _, s := range typeset.SampleStops(in, typeset.MaxShadingStops) {
+	in, sampled := typeset.FitStops(in)
+	out := make([]slides.Stop, 0, len(in))
+	for _, s := range in {
 		out = append(out, slides.Stop{Position: s.Offset, Color: css.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}})
 	}
-	return out
+	return out, sampled
 }
 
 // firstColor returns the colour a fill paints most of: a solid fill's, a
@@ -687,6 +692,10 @@ func (r *reader) lineOf(srcs []lineSource) slides.Line {
 				}
 				dv, _ := intAttr(ds, "d")
 				sv, _ := intAttr(ds, "sp")
+				// A theme's line is read again for every shape that takes it.
+				if !r.model.Take(2, slides.DashSize, "line dashes") {
+					return slides.Line{}
+				}
 				l.Dash = append(l.Dash, max(0, float64(dv))/100000*unit, max(0, float64(sv))/100000*unit)
 			}
 			break

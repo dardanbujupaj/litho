@@ -62,6 +62,7 @@ func TestHTML(t *testing.T) {
 		{"bullet of a symbol font", `{\rtf1{\fonttbl{\f1\fcharset2 Symbol;}}{\f1\'b7}}`, []string{`{font-family:"Symbol";}`, "\uf0b7"}, nil},
 		{"link", `{\rtf1{\field{\*\fldinst HYPERLINK "http://a.example/?a=1&b=2"}{\fldrslt b}}c}`, []string{`<a href="http://a.example/?a=1&amp;b=2"`, ">b</a>c"}, []string{"HYPERLINK"}},
 		{"link over paragraphs", `{\rtf1{\field{\*\fldinst HYPERLINK "http://a.example"}{\fldrslt b\par c}}\par d}`, []string{">b</a></p>", ">c</a></p><p>d"}, nil},
+		{"fields in a link", `{\rtf1{\field{\*\fldinst HYPERLINK "http://a.example"}{\fldrslt a{\field{\*\fldinst PAGE}{\fldrslt 1}}b{\field{\*\fldinst HYPERLINK "http://b.example"}{\fldrslt c}}d}}e}`, []string{`<a href="http://a.example" style="color:inherit;text-decoration:none">a1b</a><a href="http://b.example" style="color:inherit;text-decoration:none">c</a><a href="http://a.example" style="color:inherit;text-decoration:none">d</a>e`}, nil},
 		{"hidden text", `{\rtf1 a{\v b}c}`, []string{"<p>ac</p>"}, nil},
 		{"deleted text", `{\rtf1 a{\deleted b}c}`, []string{"<p>ac</p>"}, nil},
 		{"page break", `{\rtf1 a\page b}`, []string{"</p><p {break-before:page;}>"}, nil},

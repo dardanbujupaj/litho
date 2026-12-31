@@ -7,7 +7,8 @@ import (
 )
 
 // Theme is the part of a DrawingML theme the converters read (ECMA-376
-// Part 1, 20.1.6): the colour scheme and the font scheme.
+// Part 1, 20.1.6): the colour scheme, the font scheme and the format
+// scheme's effect, line and fill styles, under a colour mapping.
 type Theme struct {
 	// Colors maps the scheme colour names (dk1, lt1, dk2, lt2, accent1 to
 	// accent6, hlink, folHlink) to their colours.
@@ -33,7 +34,8 @@ type Theme struct {
 	ColorMap map[string]string
 }
 
-// Mapped returns the theme under the colour mapping m.
+// Mapped returns the theme under the colour mapping m. The copy shares t's
+// other fields and keeps m; t is unchanged.
 func (t *Theme) Mapped(m map[string]string) *Theme {
 	out := *t
 	out.ColorMap = m
@@ -106,9 +108,10 @@ func parseFontScheme(e *Element) FontScheme {
 
 // SchemeColor returns the colour a colour container element holds (a
 // scheme entry such as a:dk1, or a fill's colour choice): its a:srgbClr,
-// a:sysClr's system colour, a:hslClr, a:scrgbClr, or a:schemeClr resolved
-// in theme, with its colour transforms applied as [DrawingColorChoice]
-// applies them (ECMA-376 Part 1, 20.1.2.3).
+// a:sysClr's system colour, a:hslClr, a:scrgbClr, a:schemeClr resolved in
+// theme, or a:prstClr's preset ([PresetColor]), with its colour transforms
+// applied as [DrawingColorChoice] applies them (ECMA-376 Part 1, 20.1.2.3). The first child that names a colour wins; false when
+// none does or e is nil. A nil theme resolves no schemeClr.
 //
 // # Corpus evidence
 //
@@ -135,7 +138,7 @@ func SchemeColor(e *Element, theme *Theme) (css.Color, bool) {
 				col, ok = theme.Color(attrOr(c, "val"))
 			}
 		case c.Is(NSA, "prstClr"):
-			col, ok = presetColor(attrOr(c, "val"))
+			col, ok = PresetColor(attrOr(c, "val"))
 		}
 		if ok {
 			return wholeLevels(transformColor(col, c)), true
@@ -145,7 +148,8 @@ func SchemeColor(e *Element, theme *Theme) (css.Color, bool) {
 }
 
 // presetColor returns the few preset colours (ECMA-376 Part 1,
-// 20.1.10.47) documents use for shapes.
+// 20.1.10.47) most documents use, without the cost of a CSS colour's parse:
+// [PresetColor] reads the others.
 func presetColor(name string) (css.Color, bool) {
 	switch name {
 	case "black":
@@ -168,7 +172,7 @@ func presetColor(name string) (css.Color, bool) {
 // (ECMA-376 Part 1, 17.18.97: dark1, text1, background1, accent1...) or a
 // DrawingML scheme name (dk1, tx1, bg1, accent1...), under the theme's
 // ColorMap, else the default colour mapping (text on dark 1, background on
-// light 1).
+// light 1). It reports false for a nil theme or a name it has no colour for.
 func (t *Theme) Color(name string) (css.Color, bool) {
 	if t == nil {
 		return css.Color{}, false

@@ -57,7 +57,7 @@ func TestParse_SizesAWMFThatStatesNoSize(t *testing.T) {
 			t.Fatalf("%s: the drawing is no group", tc.name)
 		}
 		b := bounds(paths(g.Content)[0])
-		p, q := apply(g.Transform, pt{X: b.x0, Y: b.y0}), apply(g.Transform, pt{X: b.x1, Y: b.y1})
+		p, q := g.Transform.Apply(pt{X: b.x0, Y: b.y0}), g.Transform.Apply(pt{X: b.x1, Y: b.y1})
 		if got := (box{p.X, p.Y, q.X, q.Y}).norm(); !nearBox(got, tc.at) {
 			t.Errorf("%s: the rectangle lies at %+v, want %+v", tc.name, got, tc.at)
 		}

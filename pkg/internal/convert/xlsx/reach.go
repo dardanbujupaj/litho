@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/officefx"
 	"github.com/gotenberg/litho/pkg/internal/shape"
@@ -37,10 +38,9 @@ import (
 //   - probe, xlsx: x62a-painted-extent-rest prints one page for a
 //     rectangle of 200 by 20 points turned 45 degrees whose anchor, the
 //     20 by 200 box a quarter turn stores, ends 10 points past the break
-//     and whose turned outline ends 12.2 points above it (litho printed a
-//     second, empty page), and one page for an ellipse of 200 by 60
-//     turned 30 degrees whose curve ends 9.7 points above the break and
-//     whose turned box ends 10 points past it.
+//     and whose turned outline ends 12.2 points above it, and one page
+//     for an ellipse of 200 by 60 turned 30 degrees whose curve ends 9.7
+//     points above the break and whose turned box ends 10 points past it.
 //   - probe, xlsx: x61a-painted-extent prints on a second page what a
 //     rectangle with a 1-point outline, anchored about 5 points above a
 //     page break, paints past it, to the edge of its geometry: below the
@@ -48,8 +48,8 @@ import (
 //     degrees, 80.5 turned 60, 57.5 under the isometricOffAxis1Right
 //     camera, 89.2 over a hard shadow moved 40 points down, 60.8 inside a
 //     24-point outline; turned 30 beside a column break, 7.1 points into
-//     the next column, and on the first page down to 359.2 (litho cut it
-//     at the last row's bottom, 330).
+//     the next column, and on the first page down to 359.2, past the last
+//     row's bottom at 330.
 //   - openxmlsdk/xlsx: O14ISOStrict/Graphics/3D_Rotation_Parallel prints
 //     a second page holding 5.5 points of a picture under an isometric
 //     camera whose anchor ends above the break, and the projected corner
@@ -76,7 +76,7 @@ func reach(fonts *text.Fonts, leaves []leaf, grow float64) func(context.Context,
 		var lines []typeset.Rect
 		clip := typeset.Rect{X: rect.X - grow, Y: rect.Y - grow, Width: float64(rect.Width + 2*grow), Height: float64(rect.Height + 2*grow)}
 		for i := range leaves {
-			leaves[i].paintedInk(&b, rect, clip)
+			leaves[i].paintedInk(limits.BudgetFrom(ctx), &b, rect, clip)
 			if t, ok := leaves[i].textInk(ctx, fonts, &b, rect, clip); ok {
 				all.join(t)
 				if r, ok := t.rect(); ok {
@@ -99,13 +99,13 @@ func reach(fonts *text.Fonts, leaves []leaf, grow float64) func(context.Context,
 // paintedInk adds to b the bounds of what the leaf paints for the anchor's
 // box rect, those of a leaf not drawn whole cut to clip, its shadow
 // uncut ([reach]).
-func (l *leaf) paintedInk(b *ink, rect, clip typeset.Rect) {
+func (l *leaf) paintedInk(mem *limits.Budget, b *ink, rect, clip typeset.Rect) {
 	box := l.box(rect)
 	var content []typeset.Fragment
 	if l.pic != nil {
 		content = []typeset.Fragment{&typeset.Image{Rect: box}}
 	} else if l.geom != nil {
-		content = opaque(l.style.Paint(l.geom, box))
+		content = opaque(l.style.Paint(mem, l.geom, box))
 	}
 	if len(content) == 0 {
 		return
@@ -134,7 +134,7 @@ func (l *leaf) paintedInk(b *ink, rect, clip typeset.Rect) {
 	}
 	b.join(painted)
 	if l.fx != nil {
-		l.effectInk(b, content, box, m)
+		l.effectInk(mem, b, content, box, m)
 	}
 }
 
@@ -240,12 +240,12 @@ func glows(g *css.OfficeGlow) bool {
 //     ends 5.5 points above the break: its ink reaches 35.2 points below
 //     the second page's top margin, as a hard outer shadow moved 40
 //     points does in x61a-painted-extent.
-func (l *leaf) effectInk(b *ink, content []typeset.Fragment, box typeset.Rect, m typeset.Matrix) {
+func (l *leaf) effectInk(mem *limits.Budget, b *ink, content []typeset.Fragment, box typeset.Rect, m typeset.Matrix) {
 	fx := l.fx
 	if fx.Shadow != nil {
 		if sm, ok := officefx.ShadowMap(fx.Shadow, box); ok {
 			sh := newInk()
-			sh.add(content, mulMatrix(m, sm), 0)
+			sh.add(content, sm.Then(m), 0)
 			sh.grow(effectRadius(fx.Shadow.Blur))
 			b.join(sh)
 		}
@@ -258,14 +258,14 @@ func (l *leaf) effectInk(b *ink, content []typeset.Fragment, box typeset.Rect, m
 	}
 	if r := fx.Reflection; r != nil {
 		rf := newInk()
-		rf.add(content, mulMatrix(m, officefx.ReflectionMap(r, box)), 0)
+		rf.add(content, officefx.ReflectionMap(r, box).Then(m), 0)
 		rf.grow(effectRadius(r.Blur))
 		b.join(rf)
 	}
 	if fx.Preset != nil {
-		src := l.effectSource(box)
+		src := l.effectSource(mem, box)
 		for _, pm := range officefx.PresetMaps(src, fx.Preset) {
-			b.add(src.Content, mulMatrix(m, pm), 0)
+			b.add(src.Content, pm.Then(m), 0)
 		}
 	}
 }
@@ -321,7 +321,7 @@ func (b *ink) cut(r typeset.Rect) {
 
 // point adds (x, y) under t, grown by h on every side.
 func (b *ink) point(t typeset.Matrix, x, y, h float64) {
-	px, py := applyMatrix(t, x, y)
+	px, py := t.ApplyXY(x, y)
 	if !numeric.Finite(px) || !numeric.Finite(py) {
 		return
 	}
@@ -355,11 +355,8 @@ func (b *ink) add(frags []typeset.Fragment, t typeset.Matrix, depth int) {
 			if v == nil || depth >= maxGroupDepth {
 				continue
 			}
-			g := v.Transform
-			if g == (typeset.Matrix{}) {
-				g = typeset.Identity
-			}
-			b.add(v.Content, mulMatrix(t, g), depth+1)
+			g := v.Transform.OrIdentity()
+			b.add(v.Content, g.Then(t), depth+1)
 		}
 	}
 }
@@ -387,10 +384,11 @@ func (b *ink) path(p *typeset.Path, t typeset.Matrix) {
 			// of its mapped points).
 			q := [4][2]float64{}
 			for i, pt := range [4]typeset.Point{p0, p1, p2, p3} {
-				q[i][0], q[i][1] = applyMatrix(t, pt.X, pt.Y)
+				q[i][0], q[i][1] = t.ApplyXY(pt.X, pt.Y)
 			}
 			for axis := range 2 {
-				for _, s := range cubicExtremes(q[0][axis], q[1][axis], q[2][axis], q[3][axis]) {
+				at, n := cubicExtremes(q[0][axis], q[1][axis], q[2][axis], q[3][axis])
+				for _, s := range at[:n] {
 					x := cubicAt(q[0][0], q[1][0], q[2][0], q[3][0], s)
 					y := cubicAt(q[0][1], q[1][1], q[2][1], q[3][1], s)
 					b.point(typeset.Identity, x, y, h)
@@ -403,16 +401,17 @@ func (b *ink) path(p *typeset.Path, t typeset.Matrix) {
 }
 
 // cubicExtremes returns the parameters in (0, 1) where the cubic Bézier
-// of the values v0 to v3 turns.
-func cubicExtremes(v0, v1, v2, v3 float64) []float64 {
+// of the values v0 to v3 turns: the first n of at, a quadratic's two
+// roots at most.
+func cubicExtremes(v0, v1, v2, v3 float64) (at [2]float64, n int) {
 	// The derivative over 3 is a t² + b t + c.
 	a := float64(-v0+float64(3*v1)) - float64(3*v2) + v3
 	bb := float64(2 * (v0 - float64(2*v1) + v2))
 	c := v1 - v0
-	var out []float64
 	add := func(s float64) {
 		if s > 0 && s < 1 {
-			out = append(out, s)
+			at[n] = s
+			n++
 		}
 	}
 	const eps = 1e-12
@@ -420,37 +419,20 @@ func cubicExtremes(v0, v1, v2, v3 float64) []float64 {
 		if math.Abs(bb) >= eps {
 			add(-c / bb)
 		}
-		return out
+		return at, n
 	}
 	disc := float64(bb*bb) - float64(4*float64(a*c))
 	if disc < 0 {
-		return out
+		return at, n
 	}
 	r := math.Sqrt(disc)
 	add((-bb + r) / float64(2*a))
 	add((-bb - r) / float64(2*a))
-	return out
+	return at, n
 }
 
 // cubicAt returns the cubic Bézier of the values v0 to v3 at s.
 func cubicAt(v0, v1, v2, v3, s float64) float64 {
 	u := 1 - s
 	return float64(float64(u*u)*float64(u*v0)) + float64(3*float64(u*u)*float64(s*v1)) + float64(3*float64(u*s)*float64(s*v2)) + float64(float64(s*s)*float64(s*v3))
-}
-
-// applyMatrix maps (x, y) by m.
-func applyMatrix(m typeset.Matrix, x, y float64) (float64, float64) {
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
-}
-
-// mulMatrix returns the map that applies b, then a.
-func mulMatrix(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.C*b.B),
-		B: float64(a.B*b.A) + float64(a.D*b.B),
-		C: float64(a.A*b.C) + float64(a.C*b.D),
-		D: float64(a.B*b.C) + float64(a.D*b.D),
-		E: float64(a.A*b.E) + float64(a.C*b.F) + a.E,
-		F: float64(a.B*b.E) + float64(a.D*b.F) + a.F,
-	}
 }

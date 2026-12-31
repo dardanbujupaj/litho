@@ -140,7 +140,7 @@ func (b *pageBuilder) drawings(regs []*region) ([]typeset.Fragment, []*typeset.S
 			}
 			out = append(out, &typeset.Group{
 				Transform: typeset.Identity,
-				Clip:      &typeset.Path{Ops: rectOps(rg.x0, rg.y0, rg.w, rg.h), Fill: &typeset.Fill{}},
+				Clip:      &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: rg.x0, Y: rg.y0, Width: rg.w, Height: rg.h}), Fill: &typeset.Fill{}},
 				Opacity:   1,
 				Content:   content,
 			})
@@ -232,7 +232,7 @@ func (b *pageBuilder) vector(pic *layout.Picture, draw func(context.Context, typ
 		mem.Take(1, typeset.TextHeld(&typeset.Page{Content: content}), "glyph runs")
 		return content, culled
 	}
-	frags := draw(limits.WithLayoutRuns(b.ctx), r, grow(shown, c.pad))
+	frags := draw(limits.WithLayoutRuns(b.ctx), r, shown.Grow(c.pad))
 	content, culled := c.part(frags, typeset.Identity, shown)
 	if culled {
 		mem.Release(typeset.TextHeld(&typeset.Page{Content: frags}) - typeset.TextHeld(&typeset.Page{Content: content}))
@@ -343,7 +343,7 @@ type pageCull struct {
 // without what the region does not show, and reports whether it left
 // anything out. Leaving nothing out, it returns frags itself.
 func (c pageCull) part(frags []typeset.Fragment, m typeset.Matrix, shown typeset.Rect) ([]typeset.Fragment, bool) {
-	return c.cut(frags, m, shown, grow(shown, c.pad))
+	return c.cut(frags, m, shown, shown.Grow(c.pad))
 }
 
 // cut is [pageCull.part] with area, the printed area grown by the margin
@@ -368,7 +368,7 @@ func (c pageCull) cut(frags []typeset.Fragment, m typeset.Matrix, shown, area ty
 				kept = nil
 			}
 		case *typeset.Group:
-			gm := matMul(groupMatrix(v.Transform), m)
+			gm := v.Transform.OrIdentity().Then(m)
 			gs, ga := shown, area
 			if v.Clip != nil {
 				var ok bool
@@ -466,11 +466,6 @@ func meets(r, area typeset.Rect) bool {
 	return r.X <= area.X+area.Width && r.X+r.Width >= area.X && r.Y <= area.Y+area.Height && r.Y+r.Height >= area.Y
 }
 
-// grow returns r grown by pad on every side.
-func grow(r typeset.Rect, pad float64) typeset.Rect {
-	return typeset.Rect{X: r.X - pad, Y: r.Y - pad, Width: r.Width + float64(2*pad), Height: r.Height + float64(2*pad)}
-}
-
 // clipArea returns the part of area the bounds of the clipping path ops,
 // carried through m and grown by pad, leave: area itself when the bounds
 // are not known, an area no rectangle meets when they share no part.
@@ -479,7 +474,7 @@ func clipArea(ops []typeset.PathOp, m typeset.Matrix, area typeset.Rect, pad flo
 	if !ok {
 		return area
 	}
-	r = grow(r, pad)
+	r = r.Grow(pad)
 	x0, y0 := max(r.X, area.X), max(r.Y, area.Y)
 	x1, y1 := min(r.X+r.Width, area.X+area.Width), min(r.Y+r.Height, area.Y+area.Height)
 	if x1 < x0 || y1 < y0 {
@@ -510,7 +505,7 @@ func runShows(t *typeset.Text, m typeset.Matrix, shown typeset.Rect) bool {
 	box := [4]float64{t.Origin.X + x0 - em, t.Origin.Y + y0 - em, t.Origin.X + x1 + em, t.Origin.Y + y1 + em/5}
 	r, ok := boundsThrough([]typeset.Point{{X: box[0], Y: box[1]}, {X: box[2], Y: box[1]}, {X: box[2], Y: box[3]}, {X: box[0], Y: box[3]}}, m)
 	if !ok {
-		// A matrix of non-numbers: keep the run, as before.
+		// A matrix of non-numbers: keep the run.
 		return true
 	}
 	return r.X < shown.X+shown.Width && r.X+r.Width > shown.X && r.Y < shown.Y+shown.Height && r.Y+r.Height > shown.Y
@@ -524,12 +519,7 @@ func clipIn(ops []typeset.PathOp, m typeset.Matrix, shown typeset.Rect) (typeset
 	if !ok {
 		return shown, true
 	}
-	x0, y0 := max(r.X, shown.X), max(r.Y, shown.Y)
-	x1, y1 := min(r.X+r.Width, shown.X+shown.Width), min(r.Y+r.Height, shown.Y+shown.Height)
-	if x1 <= x0 || y1 <= y0 {
-		return typeset.Rect{}, false
-	}
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}, true
+	return r.Intersect(shown)
 }
 
 // opsBounds returns the bounding box of the points of the path ops, its
@@ -550,8 +540,7 @@ func opsBounds(ops []typeset.PathOp, m typeset.Matrix) (typeset.Rect, bool) {
 		case typeset.ClosePath:
 		}
 		for _, p := range op.P[:k] {
-			x := float64(m.A*p.X) + float64(m.C*p.Y) + m.E
-			y := float64(m.B*p.X) + float64(m.D*p.Y) + m.F
+			x, y := m.ApplyXY(p.X, p.Y)
 			if !numeric.Finite(x) || !numeric.Finite(y) {
 				return typeset.Rect{}, false
 			}
@@ -575,8 +564,7 @@ func boundsThrough(pts []typeset.Point, m typeset.Matrix) (typeset.Rect, bool) {
 	x0, y0 := math.Inf(1), math.Inf(1)
 	x1, y1 := math.Inf(-1), math.Inf(-1)
 	for _, p := range pts {
-		x := float64(m.A*p.X) + float64(m.C*p.Y) + m.E
-		y := float64(m.B*p.X) + float64(m.D*p.Y) + m.F
+		x, y := m.ApplyXY(p.X, p.Y)
 		if math.IsNaN(x) || math.IsNaN(y) || math.IsInf(x, 0) || math.IsInf(y, 0) {
 			return typeset.Rect{}, false
 		}
@@ -584,24 +572,6 @@ func boundsThrough(pts []typeset.Point, m typeset.Matrix) (typeset.Rect, bool) {
 		y0, y1 = min(y0, y), max(y1, y)
 	}
 	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}, true
-}
-
-// groupMatrix returns a group's transform, [typeset.Identity] for the zero
-// value, as the writer reads it.
-func groupMatrix(m typeset.Matrix) typeset.Matrix {
-	if m == (typeset.Matrix{}) {
-		return typeset.Identity
-	}
-	return m
-}
-
-// matMul returns the transform that applies a, then b.
-func matMul(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.B*b.C), B: float64(a.A*b.B) + float64(a.B*b.D),
-		C: float64(a.C*b.A) + float64(a.D*b.C), D: float64(a.C*b.B) + float64(a.D*b.D),
-		E: float64(a.E*b.A) + float64(a.F*b.C) + b.E, F: float64(a.E*b.B) + float64(a.F*b.D) + b.F,
-	}
 }
 
 // before reports a drawing side ending at end, size long, before a

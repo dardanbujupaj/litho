@@ -311,3 +311,19 @@ func groupDepth(frags []typeset.Fragment) int {
 	}
 	return best
 }
+
+// TestDraw_StrokeOutlinePastTheMemory checks that a gradient stroke whose
+// outline the memory budget cannot hold refuses it, rather than lose its gradient.
+func TestDraw_StrokeOutlinePastTheMemory(t *testing.T) {
+	t.Parallel()
+	src := `<svg width="1000" height="10"><linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>` +
+		`<path d="M0 0L1000 5" stroke="url(#g)" stroke-dasharray="DASH"/></svg>`
+	for dash, refused := range map[string]bool{"1": false, "0.001": true} {
+		ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 16 << 20})
+		defer done()
+		_, err := Parse(ctx, []byte(strings.Replace(src, "DASH", dash, 1)), Options{})
+		if (limits.Field(err) == "MaxConvertMemoryBytes") != refused || (mem.Err() != nil) != refused {
+			t.Errorf("dashes of %s: %v, refused %v; want refused: %v", dash, err, mem.Err(), refused)
+		}
+	}
+}

@@ -64,7 +64,7 @@ func flowSides(b *box, x, y, w, h float64) (float64, float64) {
 		_, top := toFlow(b, x, y)
 		return top, top + h
 	}
-	_, p := applyPoint(m, x, y)
-	_, q := applyPoint(m, x+w, y+h)
+	_, p := m.ApplyXY(x, y)
+	_, q := m.ApplyXY(x+w, y+h)
 	return min(p, q), max(p, q)
 }

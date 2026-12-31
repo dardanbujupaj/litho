@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // the font obfuscation of EPUB derives its key with SHA-1 (EPUB 3.3, 4.4.3); it protects nothing here
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -48,12 +49,12 @@ const (
 
 // bookPackage is the zip container of a book (EPUB 3.3, 4.3), read as the
 // file system the HTML converter takes its resources from. A file is found
-// by its path, else by its path in another letter case, or as it is written
-// in the archive before its percent-encoding is decoded. It is safe for
-// concurrent use.
+// by its path, else by its path in another letter case or Unicode
+// normalization form ([foldPath]), or as it is written in the archive before its
+// percent-encoding is decoded. It is safe for concurrent use.
 type bookPackage struct {
 	files map[string]*zip.File
-	// folded maps the lowercase path of each file to its path.
+	// folded maps the [foldPath] of the path of each file to its path.
 	folded map[string]string
 	// keys holds the key of each obfuscated font by path, with how many
 	// bytes it changes.
@@ -76,17 +77,15 @@ type obfuscation struct {
 // that has none, opens in every reading system. maxParsed caps the
 // compressed bytes of the parts a conversion parses, zero for no cap.
 func openPackage(ctx context.Context, src *office.Source, maxParsed int64) (*bookPackage, error) {
-	zr, err := zip.NewReader(src, src.Size())
+	mem := limits.BudgetFrom(ctx)
+	zr, err := office.OpenZip(mem, src, src.Size())
 	if err != nil {
-		return nil, fmt.Errorf("%w: reading the zip archive: %w", office.ErrMalformed, err)
-	}
-	if len(zr.File) > office.MaxPackageEntries {
-		return nil, fmt.Errorf("%w: more than %d package entries", limits.ErrInputTooLarge, office.MaxPackageEntries)
+		return nil, err
 	}
 	if err := office.CheckParsedBytes(zr.File, maxParsed); err != nil {
 		return nil, err
 	}
-	p := &bookPackage{ctx: ctx, mem: limits.BudgetFrom(ctx), files: make(map[string]*zip.File, len(zr.File)), folded: make(map[string]string, len(zr.File)), keys: map[string]obfuscation{}}
+	p := &bookPackage{ctx: ctx, mem: mem, files: make(map[string]*zip.File, len(zr.File)), folded: make(map[string]string, len(zr.File)), keys: map[string]obfuscation{}}
 	for _, f := range zr.File {
 		if strings.HasSuffix(f.Name, "/") {
 			continue
@@ -96,7 +95,7 @@ func openPackage(ctx context.Context, src *office.Source, maxParsed int64) (*boo
 			continue
 		}
 		p.files[name] = f
-		if low := strings.ToLower(name); p.folded[low] == "" {
+		if low := foldPath(name); p.folded[low] == "" {
 			p.folded[low] = name
 		}
 	}
@@ -109,6 +108,11 @@ func cleanPath(name string) string {
 	return strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(name, `\`, "/")), "/")
 }
 
+// foldPath returns name as two names of one file compare (EPUB 3.3, 4.2.3):
+// archives made on a Mac hold "é" as a letter and its accent, where the book
+// writes one character.
+func foldPath(name string) string { return norm.NFC.String(strings.ToLower(name)) }
+
 // find returns the path of the file name names, "" when the package holds
 // none.
 func (p *bookPackage) find(name string) string {
@@ -116,7 +120,7 @@ func (p *bookPackage) find(name string) string {
 	if p.files[name] != nil {
 		return name
 	}
-	if at := p.folded[strings.ToLower(name)]; at != "" {
+	if at := p.folded[foldPath(name)]; at != "" {
 		return at
 	}
 	if enc := (&url.URL{Path: name}).EscapedPath(); enc != name && p.files[enc] != nil {
@@ -199,7 +203,7 @@ func (e *entry) Read(b []byte) (int, error) {
 		return 0, err
 	}
 	n, err := e.rc.Read(b)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && err != io.EOF { // a failed read may wrap it
 		return n, fmt.Errorf("%w: reading the package entry %s: %w", office.ErrMalformed, warn.Shown(e.name), err)
 	}
 	return n, err // io.EOF ends the entry and must stay unwrapped

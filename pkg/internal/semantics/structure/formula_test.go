@@ -259,7 +259,7 @@ func TestExtractFormulas_MultipleFormulas(t *testing.T) {
 	}
 }
 
-func TestContentCollector(t *testing.T) {
+func TestFindFormulas_Content(t *testing.T) {
 	pg := ast.PdfIndirectRef{ObjectNum: 3}
 	other := ast.PdfIndirectRef{ObjectNum: 7}
 	pageMap := map[ast.PdfIndirectRef]int{pg: 1, other: 2}
@@ -279,10 +279,18 @@ func TestContentCollector(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c := contentCollector{pageMap: pageMap, visited: make(map[int]bool)}
-			c.collect(context.Background(), tc.obj, pg, 0)
-			if !slices.Equal(c.refs, tc.want) {
-				t.Errorf("got %v, want %v", c.refs, tc.want)
+			formulas, err := findFormulas(context.Background(), nil, pageMap, ast.PdfDict{
+				"S": ast.PdfName("Formula"), "Pg": pg, "K": tc.obj,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []models.MarkedContentRef
+			if len(formulas) > 0 {
+				got = formulas[0].Content
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
 			}
 		})
 	}

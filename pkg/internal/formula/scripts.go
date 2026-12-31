@@ -1,6 +1,8 @@
 package formula
 
 import (
+	"slices"
+
 	mt "github.com/gotenberg/litho/pkg/internal/typography/mathtable"
 )
 
@@ -87,24 +89,24 @@ func pairShifts(f *face, size float64, cramped bool, base, sub, sup *box) shifts
 // SpaceAfterScript. With another number of in-flow children it is laid
 // out as an mrow.
 func (l *layouter) scripts(e *Element, st *Style, c lctx, depth int) *box {
-	kids, index := inFlow(e)
+	kids := inFlow(e)
 	want := 2
 	if e.Name == "msubsup" {
 		want = 3
 	}
 	if len(kids) != want {
-		return l.rowOf(e, kids, index, st, c, depth)
+		return l.rowOf(e, kids, st, c, depth)
 	}
-	base := l.child(e, kids[0], index[0], st, baseContext(c), depth)
+	base := l.child(e, kids[0], 0, st, baseContext(c), depth)
 	var sub, sup *box
 	switch e.Name {
 	case "msub":
-		sub = l.child(e, kids[1], index[1], st, lctx{form: postfix}, depth)
+		sub = l.child(e, kids[1], 1, st, lctx{form: postfix}, depth)
 	case "msup":
-		sup = l.child(e, kids[1], index[1], st, lctx{form: postfix}, depth)
+		sup = l.child(e, kids[1], 1, st, lctx{form: postfix}, depth)
 	default:
-		sub = l.child(e, kids[1], index[1], st, lctx{form: postfix}, depth)
-		sup = l.child(e, kids[2], index[2], st, lctx{form: postfix}, depth)
+		sub = l.child(e, kids[1], 1, st, lctx{form: postfix}, depth)
+		sup = l.child(e, kids[2], 2, st, lctx{form: postfix}, depth)
 	}
 	return l.attachScripts(base, sub, sup, st)
 }
@@ -163,31 +165,31 @@ func (l *layouter) attachScripts(base, sub, sup *box, st *Style) *box {
 // child. With another number of in-flow children it is laid out as an
 // mrow.
 func (l *layouter) underOver(e *Element, st *Style, c lctx, depth int) *box {
-	kids, index := inFlow(e)
+	kids := inFlow(e)
 	want := 2
 	if e.Name == "munderover" {
 		want = 3
 	}
 	if len(kids) != want {
-		return l.rowOf(e, kids, index, st, c, depth)
+		return l.rowOf(e, kids, st, c, depth)
 	}
 	if !st.Display {
 		if cr := l.core(kids[0], depth+1); cr != nil && l.operatorOf(cr, c.form, nil).movablelimits {
-			base := l.child(e, kids[0], index[0], st, baseContext(c), depth)
+			base := l.child(e, kids[0], 0, st, baseContext(c), depth)
 			var sub, sup *box
 			switch e.Name {
 			case "munder":
-				sub = l.child(e, kids[1], index[1], st, lctx{form: postfix}, depth)
+				sub = l.child(e, kids[1], 1, st, lctx{form: postfix}, depth)
 			case "mover":
-				sup = l.child(e, kids[1], index[1], st, lctx{form: postfix}, depth)
+				sup = l.child(e, kids[1], 1, st, lctx{form: postfix}, depth)
 			default:
-				sub = l.child(e, kids[1], index[1], st, lctx{form: postfix}, depth)
-				sup = l.child(e, kids[2], index[2], st, lctx{form: postfix}, depth)
+				sub = l.child(e, kids[1], 1, st, lctx{form: postfix}, depth)
+				sup = l.child(e, kids[2], 2, st, lctx{form: postfix}, depth)
 			}
 			return l.attachScripts(base, sub, sup, st)
 		}
 	}
-	boxes := l.stretchInline(e, kids, index, st, c, depth)
+	boxes := l.stretchInline(e, kids, st, c, depth)
 	base := boxes[0]
 	var under, over *box
 	switch e.Name {
@@ -206,7 +208,7 @@ func (l *layouter) underOver(e *Element, st *Style, c lctx, depth int) *box {
 // the base under the constraint of c when there is one, the children
 // that do not stretch inline, then those that do, to the widest of the
 // others.
-func (l *layouter) stretchInline(e *Element, kids []*Element, index []int, st *Style, c lctx, depth int) []*box {
+func (l *layouter) stretchInline(e *Element, kids []*Element, st *Style, c lctx, depth int) []*box {
 	boxes := make([]*box, len(kids))
 	formOf := func(i int) form {
 		if i == 0 {
@@ -215,7 +217,7 @@ func (l *layouter) stretchInline(e *Element, kids []*Element, index []int, st *S
 		return postfix
 	}
 	if c.stretch {
-		boxes[0] = l.child(e, kids[0], index[0], st, c, depth)
+		boxes[0] = l.child(e, kids[0], 0, st, c, depth)
 	}
 	var stretchers []int
 	t, laid := 0.0, false
@@ -229,14 +231,14 @@ func (l *layouter) stretchInline(e *Element, kids []*Element, index []int, st *S
 				continue
 			}
 		}
-		boxes[i] = l.child(e, k, index[i], st, lctx{form: formOf(i)}, depth)
+		boxes[i] = l.child(e, k, i, st, lctx{form: formOf(i)}, depth)
 		t, laid = max(t, boxes[i].w), true
 	}
 	if !laid {
 		t = 0
 	}
 	for _, i := range stretchers {
-		boxes[i] = l.child(e, kids[i], index[i], st, lctx{form: formOf(i), stretch: true, inline: true, target: t}, depth)
+		boxes[i] = l.child(e, kids[i], i, st, lctx{form: formOf(i), stretch: true, inline: true, target: t}, depth)
 	}
 	return boxes
 }
@@ -366,12 +368,15 @@ func (l *layouter) attachUnderOver(e *Element, base, under, over *box, st *Style
 // subscript and a superscript at the shifts that suit every pair. An
 // element that is not valid is laid out as an mrow.
 func (l *layouter) multiscripts(e *Element, st *Style, c lctx, depth int) *box {
-	kids, index := inFlow(e)
+	kids := inFlow(e)
+	if len(kids) == 0 {
+		return l.rowOf(e, kids, st, c, depth)
+	}
 	pre := -1
 	for i, k := range kids {
 		if k.Name == "mprescripts" {
 			if pre >= 0 || i == 0 {
-				return l.rowOf(e, kids, index, st, c, depth)
+				return l.rowOf(e, kids, st, c, depth)
 			}
 			pre = i
 		}
@@ -380,13 +385,13 @@ func (l *layouter) multiscripts(e *Element, st *Style, c lctx, depth int) *box {
 	if pre >= 0 {
 		posts, pres = kids[1:pre], kids[pre+1:]
 	}
-	if len(kids) == 0 || len(posts)%2 != 0 || len(pres)%2 != 0 {
-		return l.rowOf(e, kids, index, st, c, depth)
+	if len(posts)%2 != 0 || len(pres)%2 != 0 {
+		return l.rowOf(e, kids, st, c, depth)
 	}
-	base := l.child(e, kids[0], index[0], st, baseContext(c), depth)
+	base := l.child(e, kids[0], 0, st, baseContext(c), depth)
 	boxes := make([]*box, len(kids))
 	for i := 1; i < len(kids); i++ {
-		boxes[i] = l.child(e, kids[i], index[i], st, lctx{form: postfix}, depth)
+		boxes[i] = l.child(e, kids[i], i, st, lctx{form: postfix}, depth)
 	}
 	f := l.faceOf(st)
 	size := st.Size
@@ -406,10 +411,7 @@ func (l *layouter) multiscripts(e *Element, st *Style, c lctx, depth int) *box {
 		}
 	}
 	var s shifts
-	for _, p := range append(slicesConcat(prePairs, postPairs), pair{}) {
-		if p.sub == nil {
-			continue
-		}
+	for _, p := range slices.Concat(prePairs, postPairs) {
 		ps := pairShifts(f, size, st.Cramped, base, p.sub, p.sup)
 		s.sub, s.sup = max(s.sub, ps.sub), max(s.sup, ps.sup)
 	}
@@ -441,10 +443,4 @@ func (l *layouter) multiscripts(e *Element, st *Style, c lctx, depth int) *box {
 	}
 	b.inkAsc, b.inkDesc = b.asc, b.desc
 	return b
-}
-
-// slicesConcat returns the pairs of a then those of b.
-func slicesConcat[T any](a, b []T) []T {
-	out := make([]T, 0, len(a)+len(b))
-	return append(append(out, a...), b...)
 }

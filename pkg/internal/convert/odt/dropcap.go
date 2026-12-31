@@ -1,6 +1,7 @@
 package odt
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -10,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/odf"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // maxDropLines caps the lines a drop cap spans. Anti-DoS guard, not
@@ -37,15 +39,16 @@ func (b *builder) dropCap(kids []*layout.Node, runs []scriptRun, drop *odf.Eleme
 	if err != nil || lines < 2 {
 		return kids
 	}
+	tall := lines > maxDropLines
 	lines = min(lines, maxDropLines)
 	word := drop.A(odf.NSStyle, "length") == "word"
-	count := 1
+	count, long := 1, false
 	if v := drop.A(odf.NSStyle, "length"); v != "" && !word {
 		n, err := intconv.Atoi32(v)
 		if err != nil || n < 1 {
 			return kids
 		}
-		count = min(n, maxDropChars)
+		count, long = min(n, maxDropChars), n > maxDropChars
 	}
 	byNode := make(map[*layout.Node]int, len(runs))
 	for i, r := range runs {
@@ -93,6 +96,12 @@ func (b *builder) dropCap(kids []*layout.Node, runs []scriptRun, drop *odf.Eleme
 	letter.Children = []*layout.Node{b.node(&layout.Node{Kind: layout.Text, Style: st, Text: letters})}
 	run.text = rest
 	run.node.Children[0].Text = rest
+	if tall {
+		b.warn("drop-cap-lines", warn.LimitReached, warn.Approximated, fmt.Sprintf("a drop cap of more than %d lines is drawn %d lines tall", maxDropLines, maxDropLines))
+	}
+	if long && rest != "" {
+		b.warn("drop-cap-length", warn.LimitReached, warn.Approximated, fmt.Sprintf("a drop cap of more than %d characters takes its first %d", maxDropChars, maxDropChars))
+	}
 	out, _ := insertBefore(kids, run.node, letter, 0)
 	return out
 }

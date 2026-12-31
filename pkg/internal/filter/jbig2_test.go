@@ -6,10 +6,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/plugins"
 )
 
 // TestDecodeJBIG2_ISO32000Example decodes the JBIG2Decode example of ISO
@@ -70,4 +72,67 @@ func TestDecodeJBIG2_Refusals(t *testing.T) {
 	if _, err := decodeJBIG2(context.Background(), []byte{0x00, 0x01, 0x02, 0x03}, nil, limits.Default()); err == nil || errors.Is(err, ErrUnsupportedFilter) {
 		t.Errorf("corrupt data: err = %v, want a decoding error that is not ErrUnsupportedFilter", err)
 	}
+}
+
+// TestDecodeStreamReport_JBIG2GlobalsDefect pins that a defect of the data
+// that encodes a JBIG2Globals stream is one of the image that reads it: the
+// image decodes from the segments the damage left and the report names the
+// filter, and a decoder that refuses salvaged data refuses the image, whether
+// the built-in decoder or a plugin reads it.
+func TestDecodeStreamReport_JBIG2GlobalsDefect(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	page, errP := os.ReadFile("jbig2/testdata/iso32000_jbig2_page.jb2")
+	globals, errG := os.ReadFile("jbig2/testdata/iso32000_jbig2_globals.jb2")
+	if errP != nil || errG != nil {
+		t.Fatalf("reading the example: %v %v", errP, errG)
+	}
+	image := func(filter ast.PdfName, data []byte) ast.PdfStream {
+		return ast.NewStream(ast.PdfDict{
+			"Filter":      ast.PdfName("JBIG2Decode"),
+			"DecodeParms": ast.PdfDict{"JBIG2Globals": ast.NewStream(ast.PdfDict{"Filter": filter}, data)},
+		}, page)
+	}
+	z := zlibCompress(globals)
+	want, err := DecodeStream(ctx, image("FlateDecode", z))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []ast.PdfName{"JBIG2Decode"}
+	for name, d := range map[string]*Decoder{
+		"built-in": NewDecoder(nil, limits.Default()),
+		"plugin":   NewDecoder([]plugins.FilterDecoder{jbig2Plugin{}}, limits.Default()),
+	} {
+		for _, tc := range []struct {
+			name   string
+			stream ast.PdfStream
+			report DecodeReport
+		}{
+			{"sound", image("FlateDecode", z), DecodeReport{}},
+			{"checksum missing", image("FlateDecode", z[:len(z)-4]), DecodeReport{Salvaged: names}},
+			{"damaged after the segments", image("ASCIIHexDecode", []byte(hexOf(globals)+"?")), DecodeReport{Damaged: names}},
+		} {
+			got, report, err := d.DecodeStreamReport(ctx, tc.stream)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("%s, %s: %d bytes, %v; want the image of the sound globals", name, tc.name, len(got), err)
+			}
+			if !reflect.DeepEqual(report, tc.report) {
+				t.Errorf("%s, %s: report %+v, want %+v", name, tc.name, report, tc.report)
+			}
+			if _, err := d.RefuseSalvaged().DecodeStream(ctx, tc.stream); errors.Is(err, ErrSalvagedStream) == tc.report.Clean() {
+				t.Errorf("%s, %s: a decoder that refuses salvaged data returned %v", name, tc.name, err)
+			}
+		}
+	}
+}
+
+// jbig2Plugin decodes JBIG2Decode data as the built-in decoder does.
+type jbig2Plugin struct{}
+
+func (jbig2Plugin) FilterName() string { return "JBIG2Decode" }
+
+func (jbig2Plugin) Decode(data []byte, parms map[string]any) ([]byte, error) {
+	globals, _ := parms["JBIG2Globals"].([]byte)
+	return decodeJBIG2(context.Background(), data, ast.PdfDict{"JBIG2Globals": ast.NewStream(ast.PdfDict{}, globals)}, limits.Default())
 }

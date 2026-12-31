@@ -2,11 +2,11 @@ package slides
 
 import (
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/text"
 )
 
 // eastAsianFace returns the East Asian typeface of rs (a:ea) when it is
@@ -46,7 +46,7 @@ func eastAsianChar(r rune, quotes bool) bool {
 	case r < 0xa1:
 		return false
 	case r <= 0xff:
-		return latin1EastAsian(r)
+		return text.OfficeLatin1EastAsian(r)
 	case r == '‘', r == '’', r == '“', r == '”':
 		return quotes
 	}
@@ -54,17 +54,6 @@ func eastAsianChar(r rune, quotes bool) bool {
 		r >= 0x2e80 && r <= 0xa4cf || r >= 0xa960 && r <= 0xa97f || r >= 0xac00 && r <= 0xd7ff ||
 		r >= 0xf900 && r <= 0xfaff || r >= 0xfe30 && r <= 0xfe4f || r >= 0xff00 && r <= 0xffef ||
 		r >= 0x20000 && r <= 0x3ffff
-}
-
-// latin1EastAsian reports the Latin-1 symbols set in the East Asian
-// typeface ([eastAsianChar]): those Word sets in it under its East Asian
-// hint (MS-OI29500, 2.1.88).
-func latin1EastAsian(r rune) bool {
-	switch r {
-	case 0xa1, 0xa4, 0xa7, 0xa8, 0xaa, 0xad, 0xaf, 0xd7, 0xf7:
-		return true
-	}
-	return r >= 0xb0 && r <= 0xb4 || r >= 0xb6 && r <= 0xba || r >= 0xbc && r <= 0xbf
 }
 
 // quotesEastAsian reports whether a run of language lang sets the curly
@@ -102,20 +91,12 @@ func eastAsianSpan(t string, quotes bool) (bool, int) {
 	ea := eastAsianChar(r, quotes)
 	for n < len(t) {
 		r, k := utf8.DecodeRuneInString(t[n:])
-		if !joinsPrevious(r) && eastAsianChar(r, quotes) != ea {
+		if !text.JoinsPrevious(r) && eastAsianChar(r, quotes) != ea {
 			break
 		}
 		n += k
 	}
 	return ea, n
-}
-
-// joinsPrevious reports a character shaped with the one before it: a
-// combining mark, a joiner or non-joiner, a variation selector or an emoji
-// modifier.
-func joinsPrevious(r rune) bool {
-	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc, unicode.Variation_Selector) ||
-		r == '‌' || r == '‍' || r >= 0x1f3fb && r <= 0x1f3ff
 }
 
 // slotNodes returns the text nodes of t in style st, a run of style rs

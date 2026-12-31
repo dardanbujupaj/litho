@@ -111,3 +111,63 @@ func TestRowIndex_FindsWhatHoldsTheRow(t *testing.T) {
 		t.Errorf("%d rules tried on %d cells, want 2 each", cs.steps, rows)
 	}
 }
+
+// TestConditions_TryTheRulesOfTheColumn tries a rule of one column on the
+// cells of that column alone, in every row, and in the order of the rules
+// where several hold a cell.
+func TestConditions_TryTheRulesOfTheColumn(t *testing.T) {
+	t.Parallel()
+	const rows, cols = 50, 200
+	sh := &Sheet{Name: "S"}
+	holds := []Rule{{Kind: RuleCellIs, Operator: "equal", Values: []Value{{Kind: Number, Number: 1}}, Style: &Style{}}}
+	wide := &Style{Fill: Fill{Color: css.Color{R: 1, A: 1}}}
+	for c := range cols {
+		// The rules of the columns come in no order of theirs.
+		at := (c * 37) % cols
+		sh.Conditional = append(sh.Conditional, Conditional{Ranges: []Range{{FirstColumn: at, LastRow: rows - 1, LastColumn: at}}, Rules: slices.Clone(holds)})
+	}
+	// From row 25 on, a rule of the first ten columns goes first.
+	sh.Conditional = append(sh.Conditional, Conditional{Ranges: []Range{{FirstRow: 25, LastRow: rows - 1, LastColumn: 9}}, Rules: []Rule{{Kind: RuleNoBlanks, Style: wide, Priority: 1}}})
+	cell := Cell{Value: Value{Kind: Number, Number: 1}}
+	doc := &Document{Sheets: []*Sheet{sh}}
+	cs := newConditions(t.Context(), doc, sh)
+	g := &grid{ctx: t.Context(), doc: doc, sh: sh, cond: cs}
+	for r := range rows {
+		for c := range cols {
+			res := cs.evaluate(g, r, c, &cell)
+			if res == nil || (res.style == wide) != (r >= 25 && c < 10) {
+				t.Fatalf("row %d, column %d: %+v", r, c, res)
+			}
+		}
+	}
+	if want := rows*cols + 25*10; cs.steps != want {
+		t.Errorf("%d rules tried on %d cells, want %d", cs.steps, rows*cols, want)
+	}
+}
+
+func BenchmarkConditions(b *testing.B) {
+	const rows, cols = 200, 300
+	for _, shape := range []string{"columns", "whole"} {
+		b.Run(shape, func(b *testing.B) {
+			sh := &Sheet{Name: "S"}
+			for c := range cols {
+				rg := Range{FirstColumn: c, LastRow: rows - 1, LastColumn: c}
+				if shape == "whole" {
+					rg = Range{LastRow: rows - 1, LastColumn: cols - 1}
+				}
+				sh.Conditional = append(sh.Conditional, Conditional{Ranges: []Range{rg}, Rules: []Rule{{Kind: RuleBlanks, Style: &Style{}}}})
+			}
+			doc := &Document{Sheets: []*Sheet{sh}}
+			g := &grid{ctx: b.Context(), doc: doc, sh: sh}
+			cell := Cell{Value: Value{Kind: Number, Number: 1}}
+			for b.Loop() {
+				g.cond = newConditions(b.Context(), doc, sh)
+				for r := range rows {
+					for c := range cols {
+						g.cond.evaluate(g, r, c, &cell)
+					}
+				}
+			}
+		})
+	}
+}

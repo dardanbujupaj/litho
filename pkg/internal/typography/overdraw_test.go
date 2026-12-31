@@ -263,3 +263,22 @@ func TestDropOverdrawnCurvedCopies(t *testing.T) {
 		})
 	}
 }
+
+// TestCopiedInContextReadsNoGlyphBetween pins that two glyphs of one run of the
+// same character are told a copy without reading those drawn between them: the
+// glyphs between show another character here, and the run says otherwise.
+func TestCopiedInContextReadsNoGlyphBetween(t *testing.T) {
+	t.Parallel()
+	els := make([]models.TextElement, 10)
+	for i := range els {
+		els[i] = overdrawText(i, "B", 103, 500)[0]
+	}
+	els[0], els[9] = overdrawText(0, "A", 100, 500)[0], overdrawText(9, "A", 100, 500)[0]
+	piece := overdrawPieceOf(els)
+	if !copiedInContext(els, piece, 0, 0, 9) || !copiedInContext(els, piece, 1, 0, 9) {
+		t.Error("the run was read again")
+	}
+	if copiedInContext(els, piece, 9, 0, 9) {
+		t.Error("a glyph of another run is told a copy")
+	}
+}

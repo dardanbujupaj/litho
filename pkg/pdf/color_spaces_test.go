@@ -3,6 +3,7 @@ package pdf
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -203,5 +204,88 @@ func TestExtractColorSpaces_RejectsBadPage(t *testing.T) {
 	t.Cleanup(func() { _ = r.Close() })
 	if _, err := r.ExtractColorSpaces(ctx, 2); err == nil {
 		t.Error("page 2 of a one-page document: want an error")
+	}
+}
+
+// TestExtractColorSpaces_ReadsEveryLevel pins that a space is reported down to
+// its last base and alternate, however deep they nest, and that one nested in
+// itself ends.
+func TestExtractColorSpaces_ReadsEveryLevel(t *testing.T) {
+	t.Parallel()
+	const tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>"
+	for last, want := range map[string]int{"/DeviceGray": 7, "[/ICCBased 5 0 R]": 7} {
+		data := colorFixturePDF([]string{
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /ColorSpace <<" +
+				" /C [/Pattern [/Indexed [/DeviceN [/Spot] [/ICCBased 5 0 R] " + tint + "] 1 <00FF>]] >> >> >>",
+			colorStream("", "/C cs"),
+			colorStream("/N 1 /Alternate [/ICCBased 6 0 R]", "a profile"),
+			colorStream("/N 1 /Alternate [/ICCBased 7 0 R]", "a profile"),
+			colorStream("/N 1 /Alternate "+last, "a profile"),
+		})
+		r := openLimited(t, data, models.Limits{})
+		defer r.Close()
+		uses, err := r.ExtractColorSpaces(context.Background(), 1)
+		if err != nil || len(uses) != 1 {
+			t.Fatalf("%d uses, %v", len(uses), err)
+		}
+		levels := 0
+		for s := &uses[0]; s != nil && s.Family != ""; s = s.Alternate {
+			levels++
+		}
+		if levels != want {
+			t.Errorf("last alternate %s: %d levels, want %d: %s", last, levels, want, describeSpace(uses[0]))
+		}
+	}
+}
+
+// TestExtractColorSpaces_DeepAlternates covers ISO 32000-1, 8.6.5.5, under
+// which the /Alternate of a profile may be another ICCBased space: a chain of
+// them is described whole or fails the listing.
+func TestExtractColorSpaces_DeepAlternates(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		profiles int
+		wantErr  bool
+	}{{200, false}, {300, true}} {
+		objs := []string{
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /ColorSpace << /CS0 [/ICCBased 5 0 R] >> >> >>",
+			colorStream("", "/CS0 cs"),
+		}
+		for i := range tc.profiles {
+			alternate := fmt.Sprintf("/N 3 /Alternate [/ICCBased %d 0 R]", 6+i)
+			if i == tc.profiles-1 {
+				alternate = "/N 3 /Alternate /DeviceRGB"
+			}
+			objs = append(objs, colorStream(alternate, "profile"))
+		}
+		data := colorFixturePDF(objs)
+		r, err := Open(context.Background(), bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+
+		uses, err := r.ExtractColorSpaces(context.Background(), 1)
+		if tc.wantErr {
+			if !errors.Is(err, ErrMalformedPDF) {
+				t.Errorf("%d profiles: %d uses, %v; want ErrMalformedPDF", tc.profiles, len(uses), err)
+			}
+			continue
+		}
+		if err != nil || len(uses) != 1 {
+			t.Fatalf("%d profiles: %d uses, %v; want 1", tc.profiles, len(uses), err)
+		}
+		last := &uses[0]
+		for last.Alternate != nil {
+			last = last.Alternate
+		}
+		if last.Family != "DeviceRGB" {
+			t.Errorf("%d profiles: the chain ends at %q, want DeviceRGB", tc.profiles, last.Family)
+		}
 	}
 }

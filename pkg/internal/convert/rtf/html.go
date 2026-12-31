@@ -122,12 +122,12 @@ type htmlWriter struct {
 	font string
 }
 
-// webField is an open field: its instructions, and its link once its result
-// started.
+// webField is an open field: its instructions, its link once its result
+// started, and the link its text is in, its own or that of a field around it.
 type webField struct {
-	instr  strings.Builder
-	result bool
-	href   string
+	instr        strings.Builder
+	result       bool
+	href, within string
 }
 
 // noteLabel is the number of note n of the footnotes, 0, or of the
@@ -397,16 +397,12 @@ func (w *htmlWriter) unlink() {
 
 // link opens the a element of the innermost link whose result is written.
 func (w *htmlWriter) link() {
-	if w.linked {
+	n := len(w.fields)
+	if w.linked || n == 0 || w.fields[n-1].within == "" {
 		return
 	}
-	for i := len(w.fields) - 1; i >= 0; i-- {
-		if h := w.fields[i].href; h != "" {
-			w.out.WriteString(`<a href="` + html.EscapeString(h) + `" style="color:inherit;text-decoration:none">`)
-			w.linked = true
-			return
-		}
-	}
+	w.out.WriteString(`<a href="` + html.EscapeString(w.fields[n-1].within) + `" style="color:inherit;text-decoration:none">`)
+	w.linked = true
 }
 
 // run writes a w:r.
@@ -500,12 +496,17 @@ func (w *htmlWriter) fieldMark(kind string) {
 	n := len(w.fields)
 	switch {
 	case kind == "begin":
-		w.fields = append(w.fields, webField{})
+		f := webField{}
+		if n > 0 {
+			f.within = w.fields[n-1].within
+		}
+		w.fields = append(w.fields, f)
 	case n == 0:
 	case kind == "separate":
 		f := &w.fields[n-1]
 		f.result = true
 		if f.href = ooxml.HyperlinkTarget(f.instr.String()); f.href != "" {
+			f.within = f.href
 			w.unlink()
 		}
 	case kind == "end":

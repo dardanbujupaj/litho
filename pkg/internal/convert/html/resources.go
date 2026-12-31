@@ -433,6 +433,7 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 		return nil, err
 	}
 	data := f.data
+	ctx = imagefile.Labelled(ctx, "the image "+shownURL(u))
 	if isSVG(u, data) || f.mediaType == "image/svg+xml" {
 		return r.decodeSVG(ctx, u, data)
 	}
@@ -510,7 +511,7 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 		}
 		return r.encodePicture(ctx, pic, img, format, orient, icc, note)
 	}
-	if format == "jpeg" && orient == 1 && dctModel(cfg.ColorModel) && icc != nil {
+	if format == "jpeg" && orient == 1 && typeset.KeepsJPEG(cfg.ColorModel) && icc != nil {
 		// A JPEG that embeds a colour profile is kept as its bytes, its
 		// colours read through the profile, as the image file import
 		// reads it.
@@ -523,8 +524,8 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 		}
 		return pic, nil
 	}
-	if format == "jpeg" && orient == 1 && dctModel(cfg.ColorModel) {
-		src, err := typeset.JPEGImage(ctx, data)
+	if format == "jpeg" && orient == 1 && typeset.KeepsJPEG(cfg.ColorModel) {
+		src, err := imagefile.JPEGImage(ctx, data)
 		if err != nil {
 			return nil, pictureDataError{fmt.Errorf("reading the JPEG image: %w", err)}
 		}
@@ -648,17 +649,17 @@ func (r *resources) decodeIcon(ctx context.Context, data []byte) (*layout.Pictur
 	}
 }
 
-// dctModel reports a JPEG colour model the backend writes as a DCTDecode
-// stream untouched (ISO 32000-1, 7.4.8): grey, YCbCr and CMYK.
-func dctModel(m color.Model) bool {
-	return m == color.GrayModel || m == color.YCbCrModel || m == color.CMYKModel
-}
-
 // isSVG reports a picture in SVG, by its URL's extension or media type,
 // else by its content as [imagefile.Sniff] tells it, as every route
 // tells an SVG picture.
 func isSVG(u string, data []byte) bool {
-	lu := strings.ToLower(u)
+	// A data: URL with no slash after its scheme has no path, and carries its
+	// payload after the first comma: the payload is not folded.
+	head := u
+	if len(u) > 5 && u[5] != '/' && strings.EqualFold(u[:5], "data:") {
+		head, _, _ = strings.Cut(u, ",")
+	}
+	lu := strings.ToLower(head)
 	if strings.HasPrefix(lu, "data:image/svg") {
 		return true
 	}

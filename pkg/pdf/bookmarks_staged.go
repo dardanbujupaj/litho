@@ -72,14 +72,13 @@ func (w *Writer) stagedHeadings(
 					r, num = insertedReader, next
 				}
 				elements, err := r.ExtractTextElements(ctx, num)
-				if err != nil || elements == nil {
-					// A page that fails to extract costs its headings, not
-					// the outline, as it does in [Reader.GenerateBookmarks].
+				if err != nil {
 					w.reader.logger().Debug("writer: extracting a page's text for bookmarks failed",
 						slog.Int("page", i+1), slog.Any("err", err))
+				} else if elements == nil {
 					continue
 				}
-				if !yield(bookmarks.PageTextElements{PageNum: i + 1, Elements: elements}) {
+				if !yield(bookmarks.PageTextElements{PageNum: i + 1, Elements: elements, Err: err}) {
 					return
 				}
 			}

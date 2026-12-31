@@ -773,7 +773,7 @@ func WithFontFamilies(families ...string) TextOption {
 }
 
 // WithFontSize sets the font size of a text source in points, 10 by
-// default. It must be finite, positive and at most 1000, or the conversion
+// default. It must be finite, positive and at most 1440, or the conversion
 // fails with [ErrInvalidConvertOptions].
 func WithFontSize(size float64) TextOption {
 	return textOption(func(c *convertConfig) { c.fontSize, c.fontSizeSet = size, true })

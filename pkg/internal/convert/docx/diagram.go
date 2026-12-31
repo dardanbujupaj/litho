@@ -72,7 +72,8 @@ func (d *document) diagram(s *story, data *ooxml.Element, st *css.Style, w, h fl
 	return n
 }
 
-// The ids of the two blocks a diagram text is measured in.
+// The ids of the blocks a text is measured in: a diagram's in both, a
+// warped text box's in measureFlow.
 const (
 	measureFlow  = "\x00diagram-flow"
 	measureWords = "\x00diagram-words"
@@ -194,7 +195,7 @@ func (d *document) diagramShapeAt(part string, sp *ooxml.Element, st *css.Style,
 	if draws && (b[2] > 0 || b[3] > 0) {
 		g := ooxml.ParseGeometry(spPr)
 		d.checkGeometry(g)
-		ss := ooxml.ParseShapeStyle(spPr, sp.Child(ooxml.NSDsp, "style"), d.theme)
+		ss := d.shapeStyle(spPr, sp.Child(ooxml.NSDsp, "style"))
 		d.resolveBlip(part, &ss)
 		v := d.vectorShape(st, g, ss, b[2], b[3])
 		_, fh, fv := ooxml.Transform2D(spPr.Child(ooxml.NSA, "xfrm"))

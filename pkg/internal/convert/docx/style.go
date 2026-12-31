@@ -10,12 +10,16 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/officeface"
 	"github.com/gotenberg/litho/pkg/internal/text"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // defaultFamily is the typeface of text whose properties name none: Word
 // and LibreOffice fall back on Times New Roman (ECMA-376 Part 1,
 // 17.7.5.1 leaves the default to the application).
 const defaultFamily = "Times New Roman"
+
+// defaultFamilies is the font family list of such text, never written.
+var defaultFamilies = []string{defaultFamily, fallbackSerif, secondFallback[fallbackSerif]}
 
 // defaultFontSize is the font size of text whose properties set none, 10
 // points (ECMA-376 Part 1, 17.3.2.38: sz absent is 20 half-points).
@@ -72,7 +76,7 @@ func (d *document) blockOf() css.Style {
 	st.Display = css.Block
 	st.WhiteSpace = css.PreWrap
 	st.WrapSpaces = d.settings.wrapSpaces
-	st.FontFamilies = []string{defaultFamily, fallbackSerif, secondFallback[fallbackSerif]}
+	st.FontFamilies = defaultFamilies
 	st.FontSize = defaultFontSize
 	st.TabSize = css.Pts(d.settings.defaultTab)
 	st.OverflowWrap = css.BreakWord
@@ -81,7 +85,7 @@ func (d *document) blockOf() css.Style {
 	// half of adjacent fullwidth punctuation, as CSS text-spacing-trim
 	// does; from Word 2013's mode under its East Asian spacing, on the
 	// justified lines alone, trimming adjacent punctuation only where a
-	// run kerns ([document.runStyle]).
+	// run kerns ([document.applyRun]).
 	legacy := d.settings.compressPunct && d.settings.eastAsianLayout && d.settings.compat < 15
 	st.CompressPunctuation = legacy || d.settings.compressPunct && d.word2013EastAsian()
 	st.NoSpacingTrim = !legacy
@@ -150,7 +154,30 @@ const justifyShrink = 0.22
 //   - libreoffice/docx ooxmlexport/fdo73550.docx: Segoe UI, a roman face
 //     in the font table, prints in a serif where its East Asian Calibri is
 //     installed.
+//
+// The list is made once for the runs of the same typefaces, which share it.
 func (d *document) families(r runProps) []string {
+	key := r.fonts
+	key.hint = ""
+	if out, ok := d.familyLists[key]; ok {
+		return out
+	}
+	out := d.familyList(r.fonts)
+	d.holdNodes(familyListCost)
+	if d.familyLists == nil {
+		d.familyLists = map[fontSpec][]string{}
+	}
+	d.familyLists[key] = out
+	return out
+}
+
+// familyListCost is what a list [document.families] keeps holds: its key, up
+// to eight names and the map's room for them. It is charged with the styles
+// that share the list.
+const familyListCost = 512
+
+// familyList makes the list of [document.families] for the typefaces f.
+func (d *document) familyList(f fontSpec) []string {
 	var out []string
 	add := func(f string) {
 		f = strings.TrimSpace(f)
@@ -159,15 +186,15 @@ func (d *document) families(r runProps) []string {
 		}
 		out = append(out, f)
 	}
-	add(r.fonts.ascii)
-	add(r.fonts.hAnsi)
+	add(f.ascii)
+	add(f.hAnsi)
 	if len(out) > 0 {
 		for _, f := range d.fallbackFor(out[0]) {
 			add(f)
 		}
 	}
-	add(r.fonts.eastAsia)
-	add(r.fonts.cs)
+	add(f.eastAsia)
+	add(f.cs)
 	if len(out) == 0 {
 		add(defaultFamily)
 	}
@@ -178,7 +205,8 @@ func (d *document) families(r runProps) []string {
 		// The alternate name is the source's own, before any stand-in.
 		out[0] = d.fonts.OwnFacesFirst([]string{out[0], alt})[0]
 	}
-	return out
+	// No append of a caller writes past the list its runs share.
+	return slices.Clip(out)
 }
 
 // runLigatures is the font-variant-ligatures of every run: no common
@@ -302,11 +330,30 @@ func wordUnderlineLine(style string) css.OfficeUnderlineLine {
 //     fullwidth commas, quotation marks, ※ and fullwidth Latin letters 16
 //     points apart; d71d-docx-wide-spacing-felayout, under useFELayout
 //     alone, 14.
+//   - probe, docx: cjk-compress-none, -punct and -kana, compatibility
+//     mode 15, MS Mincho 11 points: with w:kern 2 every pair of 。「, 」、,
+//     、（, ）。 and 。【 is 5.5 points narrow under the three settings,
+//     justified or left-aligned, the line's first and last punctuation
+//     whole; with w:kern 0 every pair is full width.
+//   - litho/docx intl-cjk-layout, compatibility mode 15 with w:kern 2 and
+//     Word's East Asian spacing off: every pair full width.
+//   - litho/docx: intl-vertical-text prints in Word, in its tbRl section,
+//     the run "12" of eastAsianLayout vert as one upright character
+//     between 和 and 年, its two digits side by side across the column.
+//   - probe, docx: vert-horizontal-in-vertical-m15 (compatibility mode 15)
+//     prints "2026" under vert and vertCompress alike 22 points wide
+//     across a widened column.
+//   - litho/docx: intl-cjk-layout prints "12" of vert and "34" of vert and
+//     vertCompress in a horizontal line as plain digits.
 func (d *document) applyRun(st *css.Style, r runProps, lineMult float64) {
 	st.FontFamilies = d.families(r)
 	st.FontSize = defaultFontSize
 	if r.size != nil {
 		st.FontSize = *r.size
+	}
+	if st.FontSize > maxFontSize {
+		d.warn(warn.LimitReached, warn.Approximated, text.LargerSize)
+		st.FontSize = maxFontSize
 	}
 	st.FontWeight = 400
 	if boolOf(r.bold) {
@@ -416,19 +463,6 @@ func (d *document) applyRun(st *css.Style, r runProps, lineMult float64) {
 		// Word 2013 trims the blank half of adjacent fullwidth
 		// punctuation in the runs it kerns, under its East Asian
 		// spacing, whatever characterSpacingControl says.
-		//
-		// # Corpus evidence
-		//
-		//   - probe, docx: cjk-compress-none, -punct and -kana,
-		//     compatibility mode 15, MS Mincho 11 points: with w:kern
-		//     2 every pair of 。「, 」、, 、（, ）。 and 。【 is 5.5
-		//     points narrow under the three settings, justified or
-		//     left-aligned, the line's first and last punctuation
-		//     whole; with w:kern 0 every pair is full width.
-		//   - litho/docx intl-cjk-layout, compatibility mode 15 with
-		//     w:kern 2 and Word's East Asian spacing off: every pair
-		//     full width.
-		st.NoSpacingTrim = !kerned
 		st.NoSpacingTrim = !kerned
 	}
 	st.TextScale = 0
@@ -439,18 +473,6 @@ func (d *document) applyRun(st *css.Style, r runProps, lineMult float64) {
 	// the column, at its full width whether or not vertCompress asks to
 	// compress it (text.OrientCombine under Word's metrics); in a
 	// horizontal line it changes nothing.
-	//
-	// # Corpus evidence
-	//
-	//   - litho/docx: intl-vertical-text prints in Word, in its tbRl
-	//     section, the run "12" of eastAsianLayout vert as one upright
-	//     character between 和 and 年, its two digits side by side across
-	//     the column.
-	//   - probe, docx: vert-horizontal-in-vertical-m15 (compatibility mode
-	//     15) prints "2026" under vert and vertCompress alike 22 points
-	//     wide across a widened column.
-	//   - litho/docx: intl-cjk-layout prints "12" of vert and "34" of vert
-	//     and vertCompress in a horizontal line as plain digits.
 	st.TextCombineUpright = css.CombineNone
 	if boolOf(r.combine) {
 		st.TextCombineUpright = css.CombineAll
@@ -611,14 +633,19 @@ func (d *document) proportionalLine(st *css.Style, mult float64) float64 {
 // lineMetrics returns the ascent, descent and line gap of st's first
 // available face as factors of the font size.
 func (d *document) lineMetrics(st *css.Style) (float64, float64, float64) {
-	key := strings.Join(st.FontFamilies, ",")
+	// Looked up for every paragraph and every run: the key stays off the heap.
+	var buf [128]byte
+	key := buf[:0]
+	for _, f := range st.FontFamilies {
+		key = append(append(key, f...), ',')
+	}
 	if st.FontWeight >= 600 {
-		key += ",b"
+		key = append(key, ",b"...)
 	}
 	if st.FontStyle != css.FontNormal {
-		key += ",i"
+		key = append(key, ",i"...)
 	}
-	if f, ok := d.lineFactors[key]; ok {
+	if f, ok := d.lineFactors[string(key)]; ok {
 		return f[0], f[1], f[2]
 	}
 	f := [3]float64{0.9, 0.25, 0}
@@ -635,7 +662,7 @@ func (d *document) lineMetrics(st *css.Style) (float64, float64, float64) {
 			}
 		}
 	}
-	d.lineFactors[key] = f
+	d.lineFactors[string(key)] = f
 	return f[0], f[1], f[2]
 }
 

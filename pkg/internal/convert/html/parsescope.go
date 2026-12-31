@@ -103,7 +103,7 @@ func (o *openFormats) tag(t tag) bool {
 	switch {
 	case len(o.inner) == 0 && (t.end || !scoped[t.name]):
 		switch {
-		case !formattingElements[t.name]:
+		case !isFormatting(t.name):
 			o.structure(t.name, t.end)
 		case t.end:
 			o.end(t.name)
@@ -175,7 +175,7 @@ func (o *openFormats) startInner(t tag) {
 		} else {
 			o.block(t.name, false)
 		}
-	case formattingElements[t.name]:
+	case isFormatting(t.name):
 		n := len(o.list)
 		o.start(t.name, t.raw, parsedNodeCost+t.attrs*parsedAttrCost)
 		e.kept = len(o.list) > n
@@ -217,7 +217,7 @@ func (o *openFormats) endInner(t tag) {
 		if i := o.last(t.name); i >= 0 {
 			o.remove(i)
 		}
-	case !formattingElements[t.name]:
+	case !isFormatting(t.name):
 		o.structure(t.name, true)
 	}
 	o.close(n)

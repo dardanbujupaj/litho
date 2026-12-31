@@ -195,7 +195,7 @@ func TestImageAgreement(t *testing.T) {
 			// The first pass reads the sample bytes the colour quantises to;
 			// the second paints an image of them.
 			probe := agreementDoc(t, c.def, nil)
-			sc, err := image.NewSampleColor(probe.ctx, probe.doc, probe.space(t), probe.page.Resources, probe.page.Dict, icc.RelativeColorimetric)
+			sc, err := image.NewSampleColor(probe.ctx, probe.doc, probe.space(t), probe.page.DrawResources, probe.page.Dict, icc.RelativeColorimetric)
 			if err != nil {
 				t.Fatalf("NewSampleColor: %v", err)
 			}
@@ -203,7 +203,7 @@ func TestImageAgreement(t *testing.T) {
 			sc.Samples(c.comps, samples)
 
 			d := agreementDoc(t, c.def, samples)
-			conv, err := ForObject(d.ctx, d.doc, d.space(t), d.page.Resources, Options{Page: d.page.Dict})
+			conv, err := ForObject(d.ctx, d.doc, d.space(t), d.page.DrawResources, Options{Page: d.page.Dict})
 			if err != nil {
 				t.Fatalf("ForObject: %v", err)
 			}
@@ -232,7 +232,7 @@ type testDoc struct {
 // space returns the definition of the page's /CS colour space resource.
 func (d testDoc) space(t *testing.T) ast.PdfObject {
 	t.Helper()
-	spaces, err := document.ResolveDict(d.ctx, d.doc, d.page.Resources["ColorSpace"])
+	spaces, err := document.ResolveDict(d.ctx, d.doc, d.page.DrawResources["ColorSpace"])
 	if err != nil {
 		t.Fatalf("resolving /ColorSpace: %v", err)
 	}
@@ -262,7 +262,7 @@ func agreementDoc(t testing.TB, def string, samples []byte) testDoc {
 func TestPopplerOracle(t *testing.T) {
 	t.Parallel()
 	ctx, doc, page := buildPDF(t, oracleObjects())
-	spaces, err := document.ResolveDict(ctx, doc, page.Resources["ColorSpace"])
+	spaces, err := document.ResolveDict(ctx, doc, page.DrawResources["ColorSpace"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestPopplerOracle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			conv, err := ForObject(ctx, doc, obj, page.Resources, Options{Page: page.Dict})
+			conv, err := ForObject(ctx, doc, obj, page.DrawResources, Options{Page: page.Dict})
 			if err != nil {
 				t.Fatalf("ForObject: %v", err)
 			}
@@ -336,7 +336,7 @@ func TestHandComputed(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			d := agreementDoc(t, tt.def, nil)
-			conv, err := ForObject(d.ctx, d.doc, d.space(t), d.page.Resources, Options{})
+			conv, err := ForObject(d.ctx, d.doc, d.space(t), d.page.DrawResources, Options{})
 			if err != nil {
 				t.Fatalf("ForObject: %v", err)
 			}

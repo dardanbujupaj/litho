@@ -564,8 +564,8 @@ func propChild(el *Element, key string) *Element {
 	return el.Child(NSStyle, local)
 }
 
-// Inherited returns the first non-empty value along the chain of
-// family:name that get reads from a style, the nearest first: the
+// Inherited returns the first value get reports along the chain of
+// family:name, the nearest style first, "" when it reports none: the
 // attributes of style:style itself (the outline level, the list style,
 // the master page) are inherited too (16.2).
 func (s *Styles) Inherited(scope Scope, family, name string, get func(*Style) (string, bool)) string {

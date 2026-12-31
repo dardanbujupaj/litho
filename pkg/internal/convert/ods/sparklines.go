@@ -54,6 +54,11 @@ func (r *reader) sparklines(ts *tableState, el *odf.Element) {
 	}
 }
 
+// maxSparkLineWeight caps the line width a sparkline group states, in
+// points. Anti-DoS guard, not spec-mandated: 1584 points, 22 inches, is far
+// past any line drawn in a cell.
+const maxSparkLineWeight = 1584
+
 // sparkGroup reads the look of a calcext:sparkline-group: its type,
 // colours (the sRGB attributes, which LibreOffice writes beside the theme
 // colours they resolve to), the points it marks, its value axis and how it
@@ -74,14 +79,14 @@ func sparkGroup(e *odf.Element) *sheet.SparkGroup {
 		g.Empty = sheet.SparkSpan
 	}
 	if v, ok := odf.Length(a("line-width")); ok && v > 0 {
-		g.LineWeight = min(v, 1584)
+		g.LineWeight = min(v, maxSparkLineWeight)
 	}
 	col := func(name string, def typeset.Color) typeset.Color {
 		c, ok := odf.ParseColor(a(name))
 		if !ok {
 			return def
 		}
-		return typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}
+		return typeset.Color(c.CSS())
 	}
 	series := typeset.Color{R: 0x37 / 255.0, G: 0x60 / 255.0, B: 0x92 / 255.0, A: 1}
 	g.Series = col("color-series", series)

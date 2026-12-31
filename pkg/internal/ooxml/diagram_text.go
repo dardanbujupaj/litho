@@ -96,6 +96,8 @@ type sizer struct {
 	// shapes in layout order.
 	members map[*DiagramShape][]member
 	holders []*DiagramShape
+	// bound is the list [sizer.bounding] fills, again at each call.
+	bound []*textSize
 }
 
 // member is a text shape under a shape, depth layout levels down.
@@ -248,7 +250,7 @@ func (e *engine) own(a *DiagramAtom, p *DiagramPoint) ([]DiagramConstraint, []Di
 	if l, ok := e.lists[key]; ok {
 		return l.cons, l.rules
 	}
-	var cons []DiagramConstraint
+	cons := e.cons[:0]
 	var rules []DiagramRule
 	var walk func(a *DiagramAtom)
 	walk = func(a *DiagramAtom) {
@@ -272,6 +274,8 @@ func (e *engine) own(a *DiagramAtom, p *DiagramPoint) ([]DiagramConstraint, []Di
 	if a != nil {
 		walk(a)
 	}
+	e.cons = cons
+	cons = slices.Clone(cons)
 	if !e.hold(len(cons), int64(unsafe.Sizeof(DiagramConstraint{}))) || !e.hold(len(rules), int64(unsafe.Sizeof(DiagramRule{}))) {
 		return nil, nil
 	}
@@ -383,8 +387,9 @@ func (z *sizer) spec(s *DiagramShape) *textSize {
 	}
 	starts(cons, 0)
 	defer func() {
-		// A linear layout that sized shapes from this size bounded it by
-		// its room (engine.fontLengths).
+		// The shapes sized from this size bound it: by the room of a linear
+		// layout (engine.fontLengths), or at the size the text settled at
+		// in an earlier layout (Diagram.LayOut).
 		if c, ok := z.e.fontCaps[fontKey(t.kind, s.Name)]; ok && t.hasStart {
 			t.start = min(t.start, c)
 		}
@@ -414,12 +419,22 @@ func (z *sizer) spec(s *DiagramShape) *textSize {
 			}
 		}
 	}
-	for i, r := range sameAs {
-		switch {
-		case t.hasInset[r.side]:
-			t.insets[i], t.hasInset[i] = float64(t.insets[r.side]*r.factor), true
-		case s.Inset[r.side]:
-			s.Insets[i], s.Inset[i] = trunc(float64(s.Insets[r.side])*r.factor), true
+	// In side order, never the map's, and in as many passes as there are
+	// sides: a margin may refer to one that refers to another.
+	for range t.insets {
+		for i := range t.insets {
+			r, ok := sameAs[i]
+			switch {
+			case !ok:
+				continue
+			case t.hasInset[r.side]:
+				t.insets[i], t.hasInset[i] = float64(t.insets[r.side]*r.factor), true
+			case s.Inset[r.side]:
+				s.Insets[i], s.Inset[i] = trunc(float64(s.Insets[r.side])*r.factor), true
+			default:
+				continue
+			}
+			delete(sameAs, i)
 		}
 	}
 	for i := range t.insets {
@@ -624,9 +639,10 @@ func (z *sizer) solve() {
 }
 
 // bounding returns the shapes a bound of t refers to: those its name
-// names under its holder, outside t's group.
+// names under its holder, outside t's group. The list holds until the next
+// call.
 func (z *sizer) bounding(t *textSize, c sizeCap) []*textSize {
-	var out []*textSize
+	out := z.bound[:0]
 	for _, m := range z.members[c.holder] {
 		if z.step() {
 			break
@@ -635,6 +651,7 @@ func (z *sizer) bounding(t *textSize, c sizeCap) []*textSize {
 			out = append(out, u)
 		}
 	}
+	z.bound = out
 	return out
 }
 
@@ -823,7 +840,7 @@ func firstRunSize(s *DiagramShape) float64 {
 				return 0
 			}
 			n, ok := Int(strings.TrimSpace(v))
-			if !ok || n < 100 || n > maxDiagramFontSize*100 {
+			if !ok || n < minDiagramFontSize*100 || n > maxDiagramFontSize*100 {
 				return 0
 			}
 			return float64(n) / 100

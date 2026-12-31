@@ -29,7 +29,7 @@ func TestWalkFormFields_FieldAAJudgesFormFieldsOnly(t *testing.T) {
 	}
 
 	var results []Violation
-	walkFormFields(context.Background(), nopDoc(), fields, "PDF/A-2b", 2, &results, 0, make(map[int]bool), make(map[int]bool), true)
+	walkFormFields(context.Background(), nopDoc(), fields, "PDF/A-2b", 2, &results, make(map[int]bool))
 
 	t2 := 0
 	for _, v := range results {

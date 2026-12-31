@@ -107,15 +107,16 @@ func (c *WarpCurve) At(u float64) (typeset.Point, typeset.Point) {
 // The bounds of a text warp's paths. A warp evaluates no more.
 const (
 	// maxWarpCommands caps the path commands of a warp read. Anti-DoS guard,
-	// not spec-mandated: a warp preset has two paths of a few commands.
+	// not spec-mandated: a warp preset has at most six paths and a dozen
+	// commands.
 	maxWarpCommands = 1 << 16
 	// maxWarpLanes caps the lanes of a warp. Anti-DoS guard, not
 	// spec-mandated: the presets have at most three, a Fontwork shape a
 	// few.
 	maxWarpLanes = 64
 	// curveSteps is the number of chords a Bézier segment of a warp path
-	// is flattened into: at the size of a slide a chord's sagitta stays
-	// below a hundredth of a point on the presets' quarter arcs.
+	// is flattened into: on a quarter arc of 480 points radius, half a wide
+	// slide, a chord's sagitta is 0.15 point.
 	curveSteps = 32
 	// MaxWarpCurvePoints caps the vertices of the flattened paths of one
 	// warp together, 24 bytes each, 384 KiB in all. Anti-DoS guard, not
@@ -167,6 +168,9 @@ func WarpLanes(w *TextWarp, r typeset.Rect) []WarpLane {
 	lanes, _ := WarpLanesCut(w, r)
 	return lanes
 }
+
+// WarpCut is the warning of a warp whose lanes [WarpLanesCut] cut.
+const WarpCut = "warped text follows the start of a path of too many points or lines"
 
 // WarpLanesCut returns the lanes of [WarpLanes], and reports whether the
 // paths of w pass the bounds of a warp's commands, lanes or vertices, so
@@ -366,7 +370,7 @@ func flatten(ops []typeset.PathOp, limit int) WarpCurve {
 		case typeset.CurveTo:
 			p0, p1, p2, p3 := cur, op.P[0], op.P[1], op.P[2]
 			for k := 1; k <= curveSteps; k++ {
-				if !add(cubicAt(p0, p1, p2, p3, float64(k)/curveSteps)) {
+				if !add(typeset.CubicAt(p0, p1, p2, p3, float64(k)/curveSteps)) {
 					return c
 				}
 			}
@@ -379,16 +383,6 @@ func flatten(ops []typeset.PathOp, limit int) WarpCurve {
 		}
 	}
 	return c
-}
-
-// cubicAt returns the point at parameter t of the cubic Bézier p0..p3.
-func cubicAt(p0, p1, p2, p3 typeset.Point, t float64) typeset.Point {
-	s := 1 - t
-	a, b, c, d := float64(s*s)*s, float64(3*s*s)*t, float64(3*s*t)*t, float64(t*t)*t
-	return typeset.Point{
-		X: float64(a*p0.X) + float64(b*p1.X) + float64(c*p2.X) + float64(d*p3.X),
-		Y: float64(a*p0.Y) + float64(b*p1.Y) + float64(c*p2.Y) + float64(d*p3.Y),
-	}
 }
 
 // squareBox returns the box a warp's geometry is evaluated in: for a

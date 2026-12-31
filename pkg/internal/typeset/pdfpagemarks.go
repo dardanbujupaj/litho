@@ -36,6 +36,11 @@ func withoutMCIDs(ctx context.Context, doc *document.Document, pg *document.Page
 	drop := make([]bool, len(ops))
 	found := false
 	for i, op := range ops {
+		if i%ctxCheckInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		switch op.Operator {
 		case "BMC":
 			open = append(open, false)
@@ -70,14 +75,21 @@ func withoutMCIDs(ctx context.Context, doc *document.Document, pg *document.Page
 }
 
 // pageProperties returns the /Properties resources of pg, nil when it has
-// none.
+// none or they do not resolve.
 func pageProperties(ctx context.Context, doc *document.Document, pg *document.Page) ast.PdfDict {
+	// Properties that do not resolve name no MCID litho can read: the
+	// sequences that use them stay.
 	res, err := document.ResolveDict(ctx, doc, writer.PageResourcesEntry(pg.Dict, pg))
-	if err != nil || res == nil {
+	if err != nil {
+		doc.Logger.Debug("typeset: the resources of an embedded page do not resolve", "error", err)
+		return nil
+	}
+	if res == nil {
 		return nil
 	}
 	props, err := document.ResolveDict(ctx, doc, res["Properties"])
 	if err != nil {
+		doc.Logger.Debug("typeset: the /Properties of an embedded page do not resolve", "error", err)
 		return nil
 	}
 	return props
@@ -96,6 +108,8 @@ func namesMCID(ctx context.Context, doc *document.Document, props ast.PdfDict, o
 		}
 		r, err := document.ResolveDict(ctx, doc, props[v])
 		if err != nil {
+			// As in pageProperties: the sequence stays.
+			doc.Logger.Debug("typeset: a property list of an embedded page does not resolve", "name", v, "error", err)
 			return false
 		}
 		d = r

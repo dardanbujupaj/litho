@@ -132,10 +132,11 @@ func replaced20(role, parent string) string {
 // roleMap returns the /RoleMap of the structure tree root (ISO 32000-1,
 // 14.7.2, Table 322; 14.8.4: every role that is not a standard type maps
 // to one) for the roles a file of version v writes in the default
-// namespace, nil when each is a standard type of v. A PDF 2.0 file writes
-// in the default namespace only the roles neither namespace defines, and
-// that namespace is PDF 1.7's (ISO 32000-2, 14.8.6.1), so their targets
-// are PDF 1.7 types.
+// namespace, nil when each is a standard type there. A PDF 2.0 file writes
+// in the default namespace the roles neither namespace defines and the
+// tables of contents it keeps ([structState.tocKept]). That namespace is
+// PDF 1.7's (ISO 32000-2, 14.8.6.1), so PDF 1.7 decides which of those
+// roles are standard and what the others map to.
 func roleMap(written map[string]bool, v Version) ast.PdfDict {
 	target := v
 	if v == Version20 {

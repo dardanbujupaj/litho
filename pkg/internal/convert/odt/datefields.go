@@ -162,7 +162,7 @@ const serialNudge = 2e-6
 // as days since [nullDate].
 func serial(t time.Time) float64 {
 	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
-	days := math.Round(day.Sub(nullDate).Hours() / 24)
+	days := math.Round(daysSince(day))
 	secs := float64(t.Hour()*3600+t.Minute()*60+t.Second()) + float64(t.Nanosecond())/1e9
 	return days + (secs+serialNudge)/86400
 }

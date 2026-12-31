@@ -38,7 +38,7 @@ func gradientPaths(x, y, w, h float64, g *Gradient) []typeset.Fragment {
 	}
 	stops := make([]typeset.ColorStop, len(g.Stops))
 	for i, s := range g.Stops {
-		stops[i] = typeset.ColorStop{Offset: s.Position, Color: colorOf(s.Color)}
+		stops[i] = typeset.ColorStop{Offset: s.Position, Color: typeset.Color(s.Color)}
 	}
 	unit := typeset.Matrix{A: w, D: h, E: x, F: y}
 	at := func(u, v float64) typeset.Point {
@@ -72,7 +72,7 @@ func gradientPaths(x, y, w, h float64, g *Gradient) []typeset.Fragment {
 		if !numeric.Finite(hi-lo) || hi-lo <= epsilon {
 			return nil
 		}
-		return []typeset.Fragment{shaded(rectOps(x, y, w, h), [2]float64{lo * dx, lo * dy}, [2]float64{hi * dx, hi * dy})}
+		return []typeset.Fragment{shaded(typeset.RectOps(typeset.Rect{X: x, Y: y, Width: w, Height: h}), [2]float64{lo * dx, lo * dy}, [2]float64{hi * dx, hi * dy})}
 	}
 	l, r, t, b := g.Left, g.Right, g.Top, g.Bottom
 	// The top and bottom trapezoids, painted last, reach gradientSeam

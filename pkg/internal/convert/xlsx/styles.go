@@ -147,7 +147,7 @@ func (s *styleSheet) indexed(i int) (css.Color, bool) {
 	case i == indexWindowBack:
 		return css.Color{R: 1, G: 1, B: 1, A: 1}, true
 	case i == indexNoteBack:
-		return rgb(0xFFFFE1), true
+		return ooxml.RGB(0xFFFFE1), true
 	}
 	return css.Color{}, false
 }
@@ -158,10 +158,10 @@ func (s *styleSheet) indexed(i int) (css.Color, bool) {
 func (r *reader) readStyles(main string) error {
 	s := &styleSheet{numFmts: map[int]string{}, resolved: map[int]*sheet.Style{}, tables: map[string]*tableStyle{}, dxfStyles: map[int]*sheet.Style{}}
 	for i, v := range defaultPalette {
-		s.palette[i] = rgb(v)
+		s.palette[i] = ooxml.RGB(v)
 	}
 	r.styles = s
-	name := r.pkg.RelatedPart(r.ctx, main, relStyles)
+	name := r.related(main, relStyles, "the styles part", warn.Approximated, "its styles are left out")
 	if name == "" {
 		return nil
 	}
@@ -190,11 +190,7 @@ func (r *reader) readStyles(main string) error {
 			continue
 		}
 		if id, ok := ooxml.Int(attr(c, "numFmtId")); ok {
-			code := attr(c, "formatCode")
-			if len(code) > maxFormatCode {
-				code = code[:maxFormatCode]
-			}
-			s.numFmts[id] = code
+			s.numFmts[id] = r.formatCode(attr(c, "formatCode"))
 		}
 	}
 	fonts := root.Child(nsMain, "fonts")
@@ -273,15 +269,17 @@ func (r *reader) xfs(table *ooxml.Element, cell bool) []xf {
 // takes the first format, as LibreOffice does.
 func (r *reader) style(i int) *sheet.Style {
 	s := r.styles
+	// A style the workbook lacks is its first one, or none.
+	if i < 0 || i >= len(s.cellXfs) {
+		i = min(len(s.cellXfs), 1) - 1
+	}
 	if st, ok := s.resolved[i]; ok {
 		return st
 	}
 	var x xf
 	switch {
-	case i >= 0 && i < len(s.cellXfs):
+	case i >= 0:
 		x = s.cellXfs[i]
-	case len(s.cellXfs) > 0:
-		x = s.cellXfs[0]
 	default:
 		x = xf{numFmt: -1, font: -1, fill: -1, border: -1, styleXf: s.normalXf}
 	}
@@ -459,7 +457,7 @@ func (r *reader) fontProps(e *ooxml.Element, f *sheet.Font) {
 			}
 		case "sz":
 			if v, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil && v > 0 {
-				f.Size = min(v, maxFontSize)
+				f.Size = v
 			}
 		case "b":
 			f.Bold = ooxml.OnOff(val, has)
@@ -506,7 +504,9 @@ func (r *reader) fontProps(e *ooxml.Element, f *sheet.Font) {
 //   - litho/xlsx: fonts prints its record named Cambria in the major
 //     scheme of a theme whose major font is Calibri in Calibri.
 func (r *reader) schemeFace(scheme string) string {
-	if r.theme == nil {
+	if r.standIn || r.theme == nil {
+		// The record's name is the face its scheme had in the theme the
+		// workbook lacks.
 		return ""
 	}
 	switch scheme {
@@ -517,10 +517,6 @@ func (r *reader) schemeFace(scheme string) string {
 	}
 	return ""
 }
-
-// maxFontSize caps a font size in points. Anti-DoS guard, not
-// spec-mandated: Excel stops at 409 points.
-const maxFontSize = 1000
 
 // underline maps an ST_UnderlineValues (ECMA-376 Part 1, 18.18.85): a u
 // element without val is single, and the accounting kinds print no

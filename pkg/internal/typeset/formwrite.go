@@ -58,9 +58,10 @@ type formState struct {
 // the field's texts, which are charged apart.
 const widgetCost = 2 << 10
 
-// nameUse is the field a name was given to.
+// nameUse is what the fields asking for a name were given.
 type nameUse struct {
-	// group is the radio button group of the name, nil for another field.
+	// group is the group of the radio buttons of the name, nil for none:
+	// it takes a suffix when another field had the name first.
 	group *radioGroup
 	// next is the next suffix tried for another field of the name.
 	next int
@@ -97,11 +98,15 @@ func (fs *formState) fieldName(f *Field) (string, *radioGroup) {
 	if fs.names == nil {
 		fs.names = make(map[string]*nameUse)
 	}
-	if u, ok := fs.names[base]; ok && f.Kind == FieldRadio && u.group != nil {
-		return base, u.group
-	}
 	name := base
-	if u, ok := fs.names[base]; ok {
+	u, ok := fs.names[base]
+	switch {
+	case !ok:
+		u = &nameUse{}
+		fs.names[base] = u
+	case f.Kind == FieldRadio && u.group != nil:
+		return u.group.name, u.group
+	default:
 		// The loop ends within as many tries as the document has fields.
 		if u.next < 2 {
 			u.next = 2
@@ -113,14 +118,14 @@ func (fs *formState) fieldName(f *Field) (string, *radioGroup) {
 				break
 			}
 		}
+		fs.names[name] = &nameUse{}
 	}
-	use := &nameUse{}
-	fs.names[name] = use
-	if f.Kind == FieldRadio {
-		use.group = &radioGroup{name: name, flags: flagRadio | flagNoToggleToOff}
-		fs.groups = append(fs.groups, use.group)
+	if f.Kind != FieldRadio {
+		return name, nil
 	}
-	return name, use.group
+	u.group = &radioGroup{name: name, flags: flagRadio | flagNoToggleToOff}
+	fs.groups = append(fs.groups, u.group)
+	return name, u.group
 }
 
 // fields writes the fields of the page at index page, each a widget
@@ -364,7 +369,7 @@ func (w *docWriter) appearance(ctx context.Context, page int, rect Rect, frags [
 		pw.buf.WriteString("/Tx BMC\nq\n")
 	}
 	if len(frags) > 0 {
-		content := []Fragment{&Group{Transform: Matrix{A: 1, D: 1, E: -rect.X, F: -rect.Y}, Content: frags}}
+		content := []Fragment{&Group{Transform: Translate(-rect.X, -rect.Y), Content: frags}}
 		if err := pw.content(ctx, content); err != nil {
 			return ast.PdfIndirectRef{}, err
 		}

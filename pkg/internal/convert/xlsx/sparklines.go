@@ -55,6 +55,11 @@ func (w *sheetReader) sparklines(root *ooxml.Element) {
 	}
 }
 
+// maxSparkLineWeight caps the width of a sparkline's line in points: a
+// wider one is cut to it. Anti-DoS guard, not spec-mandated: 1584 points
+// is past any line a cell shows.
+const maxSparkLineWeight = 1584
+
 // sparkGroup reads the look of a sparkline group (MS-XLSX, 2.6.90): its
 // type, colours, the points it marks, its value axis and how it shows
 // empty cells; Excel's defaults where the group says nothing.
@@ -73,11 +78,11 @@ func (r *reader) sparkGroup(e *ooxml.Element) *sheet.SparkGroup {
 		g.Empty = sheet.SparkSpan
 	}
 	if v, err := strconv.ParseFloat(attr(e, "lineWeight"), 64); err == nil && v > 0 {
-		g.LineWeight = min(v, 1584)
+		g.LineWeight = min(v, maxSparkLineWeight)
 	}
 	col := func(local string, def typeset.Color) typeset.Color {
 		if c, ok := r.color(e.Child(nsX14, local)); ok {
-			return typesetColor(c)
+			return typeset.Color(c)
 		}
 		return def
 	}

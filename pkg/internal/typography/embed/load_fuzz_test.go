@@ -47,7 +47,11 @@ func FuzzLoad(f *testing.F) {
 		if err := sub.Write(t.Context(), writer.NewObjAllocator(0), nil, nil, ast.PdfIndirectRef{ObjectNum: 1}, ast.PdfIndirectRef{}); err != nil {
 			t.Fatal(err)
 		}
-		font.WriteIdentity(writer.NewObjAllocator(0), nil, ast.PdfIndirectRef{ObjectNum: 1}, []uint16{1})
+		identity := font.NewIdentitySubset()
+		identity.Code(1, "x")
+		if err := identity.Write(t.Context(), writer.NewObjAllocator(0), nil, nil, ast.PdfIndirectRef{ObjectNum: 1}, ast.PdfIndirectRef{}); err != nil {
+			t.Fatal(err)
+		}
 	})
 }
 

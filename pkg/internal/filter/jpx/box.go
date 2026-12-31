@@ -68,9 +68,10 @@ func ReadBoxes(b []byte) ([]Box, error) {
 }
 
 // eachBox yields the boxes of b as [ReadBoxes] splits them, and ends at a
-// malformed box header with its error. The decoder walks with it and keeps no
-// list: a stream of 8-byte boxes compresses to almost nothing, and listed, it
-// takes many times its own size.
+// malformed box header with its error. A box that declares more bytes than
+// remain comes with that error and the bytes it has. The decoder walks with
+// it and keeps no list: a stream of 8-byte boxes compresses to almost nothing,
+// and listed, it takes many times its own size.
 func eachBox(b []byte) iter.Seq2[Box, error] {
 	return func(yield func(Box, error) bool) {
 		// The loop is bounded by len(b): every box header is at least 8
@@ -98,7 +99,11 @@ func eachBox(b []byte) iter.Seq2[Box, error] {
 			// Per T.800, Table I.1, LBox 2 to 7 are reserved and any length
 			// counts the header it sits in.
 			if length < head || length > uint64(len(rest)) {
-				yield(Box{}, fmt.Errorf("%w: box %q at offset %d declares %d bytes, %d remain", ErrMalformed, boxName(kind), off, length, len(rest)))
+				var b Box
+				if length >= head {
+					b = Box{Type: kind, Offset: off, Body: rest[head:]}
+				}
+				yield(b, fmt.Errorf("%w: box %q at offset %d declares %d bytes, %d remain", ErrMalformed, boxName(kind), off, length, len(rest)))
 				return
 			}
 			whole := rest[:length]
@@ -199,8 +204,8 @@ func ReadColourSpec(body []byte) (ColourSpec, error) {
 // components into image channels (T.800, I.5.3).
 type fileHeader struct {
 	// colours holds the Colour Specification boxes whose method this
-	// package knows, in file order.
-	colours []colourSpec
+	// package knows, as [rankColours] orders them.
+	colours []Colour
 	// palette is the Palette box, or nil.
 	palette *palette
 	// mapping is the Component Mapping box, or nil, which maps component i
@@ -217,17 +222,6 @@ const (
 	methodICC        = 2
 	methodAnyICC     = 3
 )
-
-// colourSpec is one Colour Specification box (T.800, I.5.3.3) of a method
-// this package knows. PREC and APPROX, which a JP2 file sets to 0, rank a JPX
-// file's boxes (ISO/IEC 15444-2, M.11.7.2).
-type colourSpec struct {
-	ColourSpec
-	// profile is the ICC profile when Method is methodICC or methodAnyICC.
-	profile []byte
-	// lab holds the EP fields of an enumerated CIELab specification.
-	lab *LabParams
-}
 
 // labEPBytes is the size of the EP fields of an enumerated CIELab
 // specification: RL, OL, RA, OA, RB, OB and IL, four bytes each (ISO/IEC
@@ -268,7 +262,8 @@ type channelDefinition struct {
 
 // readFile finds the codestream in data and the JP2 header describing it.
 // data is either a JP2 file (T.800, Annex I) or a bare codestream (Annex A),
-// in which case the header is nil.
+// in which case the header is nil. cut reports a codestream that its box says
+// runs past the end of data. The boxes after the codestream are not read.
 //
 // ISO 32000-1, 7.4.9 says the filter shall expect a full JPX file structure.
 // A bare codestream is accepted anyway: real documents embed such streams
@@ -279,21 +274,18 @@ type channelDefinition struct {
 //
 //   - All corpora: 3 streams are bare codestreams, and OpenJPEG decodes
 //     them.
-func readFile(data []byte) ([]byte, *fileHeader, error) {
+func readFile(data []byte) (codestream []byte, hdr *fileHeader, cut bool, err error) {
 	if bytes.HasPrefix(data, codestreamStart) {
-		return data, nil, nil
+		return data, nil, false, nil
 	}
-	// Every box header is checked before any box is read.
-	if err := checkBoxes(data); err != nil {
-		return nil, nil, err
-	}
-	var (
-		signed     bool
-		hdr        *fileHeader
-		codestream []byte
-		err        error
-	)
-	for b := range eachBox(data) { //nolint:errcheck // checkBoxes has passed: no error comes.
+	signed := false
+	for b, boxErr := range eachBox(data) {
+		if boxErr != nil {
+			if b.Type != boxCodestream || !signed {
+				return nil, nil, false, boxErr
+			}
+			cut = true
+		}
 		// T.800, I.5.1: the signature box is first, 12 bytes long.
 		if !signed {
 			if b.Type != boxSignature || !bytes.Equal(b.Body, signature) {
@@ -306,10 +298,10 @@ func readFile(data []byte) ([]byte, *fileHeader, error) {
 		case BoxHeader:
 			// T.800, I.5.3: one JP2 Header box, before the codestream.
 			if hdr != nil {
-				return nil, nil, fmt.Errorf("%w: more than one JP2 Header box", ErrMalformed)
+				return nil, nil, false, fmt.Errorf("%w: more than one JP2 Header box", ErrMalformed)
 			}
 			if hdr, err = readHeader(b.Body); err != nil {
-				return nil, nil, err
+				return nil, nil, false, err
 			}
 		case boxCodestream:
 			// T.800, I.2.2 allows several codestreams and a JP2 reader decodes
@@ -323,15 +315,15 @@ func readFile(data []byte) ([]byte, *fileHeader, error) {
 		}
 	}
 	if !signed {
-		return nil, nil, fmt.Errorf("%w: data is neither a JP2 file nor a codestream", ErrMalformed)
+		return nil, nil, false, fmt.Errorf("%w: data is neither a JP2 file nor a codestream", ErrMalformed)
 	}
 	if hdr == nil {
-		return nil, nil, fmt.Errorf("%w: no JP2 Header box before the codestream", ErrMalformed)
+		return nil, nil, false, fmt.Errorf("%w: no JP2 Header box before the codestream", ErrMalformed)
 	}
 	if codestream == nil {
-		return nil, nil, fmt.Errorf("%w: no Contiguous Codestream box", ErrMalformed)
+		return nil, nil, false, fmt.Errorf("%w: no Contiguous Codestream box", ErrMalformed)
 	}
-	return codestream, hdr, nil
+	return codestream, hdr, cut, nil
 }
 
 // readHeader reads the boxes of a JP2 Header box (T.800, I.5.3).
@@ -346,18 +338,11 @@ func readHeader(body []byte) (*fileHeader, error) {
 	}
 	hdr := &fileHeader{}
 	var err error
+	if hdr.colours, err = rankColours(body); err != nil {
+		return nil, err
+	}
 	for b := range eachBox(body) { //nolint:errcheck // checkBoxes has passed: no error comes.
 		switch b.Type {
-		case BoxColour:
-			c, ok, err := readColour(b.Body)
-			if err != nil {
-				return nil, err
-			}
-			// T.800, Table I.9: a reader ignores a box whose method it does
-			// not know.
-			if ok {
-				hdr.colours = append(hdr.colours, c)
-			}
 		case boxPalette:
 			if hdr.palette != nil {
 				return nil, fmt.Errorf("%w: more than one Palette box", ErrMalformed)
@@ -393,28 +378,28 @@ func readHeader(body []byte) (*fileHeader, error) {
 }
 
 // readColour reads a Colour Specification box (T.800, I.5.3.3) and reports
-// whether its method is one this package knows.
-func readColour(body []byte) (colourSpec, bool, error) {
-	spec, err := ReadColourSpec(body)
+// whether its method is one this package knows: a reader ignores a box of
+// another (Table I.9).
+func readColour(body []byte) (ColourSpec, bool, error) {
+	c, err := ReadColourSpec(body)
 	if err != nil {
-		return colourSpec{}, false, err
+		return ColourSpec{}, false, err
 	}
-	c := colourSpec{ColourSpec: spec}
 	switch c.Method {
 	case methodEnumerated:
-		if len(body) < 7 {
-			return colourSpec{}, false, fmt.Errorf("%w: enumerated Colour Specification box of %d bytes", ErrMalformed, len(body))
-		}
-		if c.EnumCS == ColourCIELab {
-			c.lab = readLabEP(body[7:])
+		if len(c.Params) < 4 {
+			return ColourSpec{}, false, fmt.Errorf("%w: enumerated Colour Specification box of %d bytes", ErrMalformed, len(body))
 		}
 	case methodICC, methodAnyICC:
-		c.profile = c.Params
 	default:
-		return colourSpec{}, false, nil
+		return ColourSpec{}, false, nil
 	}
 	return c, true, nil
 }
+
+// noLabEP is what [readLabEP] reads from a box without EP fields, shared by
+// every such box of every image: nothing writes to it.
+var noLabEP = &LabParams{Default: true, Illuminant: IlluminantD50}
 
 // readLabEP reads the EP fields of an enumerated CIELab specification
 // (ISO/IEC 15444-2, M.11.7.4.1). A box without them takes the defaults, whose
@@ -423,7 +408,7 @@ func readColour(body []byte) (colourSpec, bool, error) {
 // states no parameters a reader could apply and is read as holding none.
 func readLabEP(ep []byte) *LabParams {
 	if len(ep) < labEPBytes {
-		return &LabParams{Default: true, Illuminant: IlluminantD50}
+		return noLabEP
 	}
 	u := func(i int) float64 { return float64(binary.BigEndian.Uint32(ep[4*i:])) }
 	return &LabParams{

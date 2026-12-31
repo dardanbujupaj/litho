@@ -88,9 +88,7 @@ func fixNoteNamespace(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 		return nil, nil
 	}
 
-	var elems []structNode
-	visited := map[int]bool{stRef.ObjectNum: true}
-	walkStructElemsWhere(ctx, alloc, doc, stDict["K"], func(ast.PdfDict) bool { return true }, visited, 0, &elems)
+	elems := structElemsWhere(ctx, alloc, doc, stRef, stDict, func(ast.PdfDict) bool { return true })
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("walking the structure tree for Note elements: %w", err)
 	}

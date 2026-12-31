@@ -365,10 +365,10 @@ func (t *localTable) category(v chart.Value) chart.Value {
 // into the SpreadsheetML number format code the chart model carries,
 // through the document's data styles; "" stands for General, as the
 // chart model reads it, and for a name that resolves to no style. A style
-// of another language than English (16.29.2 number:language and
-// number:country) writes its numbers with that locale's separators, as
-// Calc formats a chart's labels: each section of the code takes the
-// locale's tag, [$-40E] for hu-HU.
+// of a locale whose separators are not English's (16.29.2 number:language
+// and number:country) writes its numbers with them, as Calc formats a
+// chart's labels: each section of the code takes the locale's tag, [$-40E]
+// for hu-HU, unless the code already holds a [$ tag.
 func (r *chartReader) numberFormat(name string) string {
 	code := r.formats.Code(ScopeContent, name)
 	if code == "General" {

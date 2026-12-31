@@ -479,7 +479,7 @@ func (w *fontCodeWalk) type3Glyphs(ctx context.Context, entry ast.PdfObject, dep
 		if !ok {
 			continue
 		}
-		data, err := w.doc.DecodeStream(ctx, stream)
+		data, err := w.doc.DecodeContent(ctx, stream)
 		if err != nil {
 			continue
 		}
@@ -517,7 +517,7 @@ func (w *fontCodeWalk) walkStream(ctx context.Context, entry ast.PdfObject, stre
 	if res == nil {
 		return
 	}
-	data, err := w.doc.DecodeStream(ctx, stream)
+	data, err := w.doc.DecodeContent(ctx, stream)
 	if err != nil {
 		w.doc.Logger.Debug("remediation: fonts: cannot decode a content stream to read its codes", "error", err)
 		return

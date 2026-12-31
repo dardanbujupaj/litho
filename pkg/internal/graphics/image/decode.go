@@ -12,9 +12,11 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/filter"
+	"github.com/gotenberg/litho/pkg/internal/graphics/cie"
 	"github.com/gotenberg/litho/pkg/internal/graphics/function"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // Anti-DoS bounds on what an image dictionary may make the decoder allocate
@@ -23,10 +25,9 @@ import (
 // # Corpus evidence
 //
 //   - All corpora: the widest DeviceN image has seven colorants, CMYK plus
-//     three spots, which maxTintColorants leaves room beyond.
+//     three spots, far below maxTintColorants.
 //   - All corpora: the largest DeviceN image is 540x534 over seven colorants,
-//     36.9 million worst-case corner visits, which maxDeviceNWork accepts
-//     with room.
+//     36.9 million grid points at worst, a tenth of maxTintWork.
 //   - All corpora: the worst DeviceN image holds 31,400 distinct tuples, which
 //     maxTintMemo covers.
 const (
@@ -36,21 +37,19 @@ const (
 	// read from the filters. Anti-DoS, not spec-mandated.
 	maxBytesPerPixel = 4
 
-	// maxTintColorants bounds the colorant count of a DeviceN image.
-	// [decodeDeviceN] evaluates the tint transform once per distinct pixel
-	// tuple and the sampled evaluator visits 2^N corners each time, so the
-	// count drives the work exponentially. Twelve leaves room beyond the
-	// widest real images while keeping a single evaluation to 4096 corners.
-	// Anti-DoS, not spec-mandated: ISO 32000-1, 8.6.6.5 puts no limit on
-	// /DeviceN colorants.
-	maxTintColorants = 12
+	// maxTintColorants bounds the colorant count of a DeviceN image: ISO
+	// 32000-1, Annex C, Table C.1 makes 32 the implementation limit, and a
+	// tint transform takes no more ([function.New]).
+	maxTintColorants = maxSampleColorants
 
-	// maxDeviceNWork bounds pixels x 2^colorants, the worst-case corner
-	// visits when every pixel holds a distinct tuple and the memo below never
-	// hits. 1<<28 accepts the largest real DeviceN image with room while
-	// refusing a megapixel image over twelve colorants outright. Anti-DoS,
-	// not spec-mandated.
-	maxDeviceNWork = 1 << 28
+	// maxTintWork bounds the grid points [decodeDeviceN] reads of a sampled
+	// tint transform, [function.Function.GridPoints] for each evaluation, under
+	// the default pixel budget, which scales it ([limits.ScaleImageCap]). The
+	// transform runs once per distinct pixel tuple and reads 2^N points for N
+	// colorants that fall between two, so an image of few pixels can take
+	// hours. 1<<29 holds two million distinct tuples of eight colorants and
+	// takes a few seconds. Anti-DoS, not spec-mandated.
+	maxTintWork = 1 << 29
 
 	// maxTintMemo bounds the tuple cache [decodeDeviceN] keeps. Distinct
 	// tuples are bounded only by the pixel count, so an unbounded map on
@@ -638,17 +637,8 @@ func decodeNoneColorant(
 	if len(data) == 0 {
 		return nil, fmt.Errorf("decoded data holds no sample of the %dx%d image", width, height)
 	}
-	// Up to maxTintColorants samples a pixel, of up to 2 bytes, are held
-	// padded, unpacked and read through /Decode: each is held to the cap
-	// on the decoded samples of every other image, maxBytesPerPixel bytes
-	// a pixel of the pixel budget, which a short stream would otherwise
-	// pass by six times once padded.
-	maxImageBytes := maxBytesPerPixel * doc.Limits().MaxImagePixels
-	_, rowBytes, okRow := packedRow(width, colorants, bitsPerComp)
-	packed, okPacked := intconv.Mul(rowBytes, height)
-	samples, okSamples := intconv.Mul(width, height, colorants)
-	if !okRow || !okPacked || !okSamples || int64(packed) > maxImageBytes || int64(samples) > maxImageBytes {
-		return nil, fmt.Errorf("%w: %dx%d samples of %d colorants at %d bits exceed %d bytes", ErrImageTooLarge, width, height, colorants, bitsPerComp, maxImageBytes)
+	if err := tintSamplesFit(width, height, colorants, bitsPerComp, doc.Limits().MaxImagePixels); err != nil {
+		return nil, err
 	}
 	data, _ = padShortSamples(data, width, height, colorants, bitsPerComp)
 	unpacked, err := unpackSamples(data, width, height, colorants, bitsPerComp, true)
@@ -656,6 +646,22 @@ func decodeNoneColorant(
 		return nil, err
 	}
 	return nil, captureNative(native, unpacked, resolveDecodeArray(ctx, doc, dict, colorants), colorants, width, height)
+}
+
+// tintSamplesFit refuses with [ErrImageTooLarge] an image whose tints, up to
+// maxTintColorants samples a pixel of up to 2 bytes, held padded, unpacked and
+// read through /Decode, pass the cap on the decoded samples of every other
+// image, maxBytesPerPixel bytes a pixel of the pixel budget. A short stream
+// would otherwise pass it sixteen times over once padded.
+func tintSamplesFit(width, height, colorants, bitsPerComp int, maxPixels int64) error {
+	maxImageBytes := maxBytesPerPixel * maxPixels
+	_, rowBytes, okRow := packedRow(width, colorants, bitsPerComp)
+	packed, okPacked := intconv.Mul(rowBytes, height)
+	samples, okSamples := intconv.Mul(width, height, colorants)
+	if !okRow || !okPacked || !okSamples || int64(packed) > maxImageBytes || int64(samples) > maxImageBytes {
+		return fmt.Errorf("%w: %dx%d samples of %d colorants at %d bits exceed %d bytes", ErrImageTooLarge, width, height, colorants, bitsPerComp, maxImageBytes)
+	}
+	return nil
 }
 
 // decodeSeparation builds the image of a Separation colour space by mapping
@@ -777,9 +783,8 @@ func decodeDeviceN(
 		return nil, fmt.Errorf("devicen image declares %d colorants, outside the 1 to %d this decoder evaluates",
 			colorants, maxTintColorants)
 	}
-	if work := int64(width) * int64(height) * int64(1) << uint(colorants); work > maxDeviceNWork {
-		return nil, fmt.Errorf("devicen image of %dx%d over %d colorants needs up to %d tint evaluations, above the %d safety cap",
-			width, height, colorants, work, int64(maxDeviceNWork))
+	if err := tintSamplesFit(width, height, colorants, bitsPerComp, doc.Limits().MaxImagePixels); err != nil {
+		return nil, err
 	}
 
 	alt, ok := resolveTintAlternate(ctx, doc, cs, cc.renderingIntent(ctx, doc, dict), cc)
@@ -813,7 +818,7 @@ func decodeDeviceN(
 	if err != nil {
 		return nil, err
 	}
-	if len(unpacked) < width*height*colorants { // fits int: w*h*colorants <= w*h*2^colorants <= maxDeviceNWork (2^28), int64 check
+	if len(unpacked) < width*height*colorants { // fits int: tintSamplesFit
 		return nil, fmt.Errorf("decoded data too short for devicen image: got %d, want %d",
 			len(unpacked), width*height*colorants)
 	}
@@ -826,6 +831,8 @@ func decodeDeviceN(
 	memo := make(map[string]color.RGBA)
 	inputs := make([]float64, colorants)
 	tuple := make([]byte, colorants)
+	maxPoints := limits.ScaleImageCap(doc.Limits(), maxTintWork)
+	work := int64(0)
 
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	offset := 0
@@ -844,6 +851,9 @@ func decodeDeviceN(
 			if !seen {
 				for c := range colorants {
 					inputs[c] = float64(tuple[c]) / 255
+				}
+				if work += tint.GridPoints(inputs); work > maxPoints {
+					return nil, fmt.Errorf("%w: %dx%d image of %d colorants reads its tint transform at more than %d points", ErrImageTooLarge, width, height, colorants, maxPoints)
 				}
 				out, err := tint.Eval(inputs)
 				if err != nil {
@@ -1134,7 +1144,7 @@ type labParams struct {
 
 // withMatrix returns p with toLinear computed from its white point.
 func (p labParams) withMatrix() labParams {
-	p.toLinear = mul3(xyzToLinearS, adaptToD65([3]float64{p.whiteX, p.whiteY, p.whiteZ}))
+	p.toLinear = cie.Mul(xyzToLinearS, adaptToD65([3]float64{p.whiteX, p.whiteY, p.whiteZ}))
 	return p
 }
 
@@ -1339,7 +1349,7 @@ func resolveLabParams(ctx context.Context, doc *document.Document, obj ast.PdfOb
 // matrix yields negative channels for colours outside the sRGB gamut, which
 // real palettes hold, and a float-to-uint8 conversion outside [0, 255] is not
 // defined to saturate: uint8(-1.0) is 255, so an out-of-gamut entry would
-// come out as its opposite. [encodeSRGB] clamps.
+// come out as its opposite. [cie.EncodeSRGB] clamps.
 //
 // # Corpus evidence
 //
@@ -1347,10 +1357,23 @@ func resolveLabParams(ctx context.Context, doc *document.Document, obj ast.PdfOb
 //     thread_300_300253.pdf: the 5 Lab images of the corpora, direct or
 //     indexed, now lie 7 to 10 levels from PDF.js's approximation.
 func labEntryToRGB(e [4]byte, p labParams) (uint8, uint8, uint8) {
-	decode := func(v byte, lo, hi float64) float64 {
-		return lo + float64(v)*(hi-lo)/255
+	return labSampleToRGB([3]byte(e[:3]), p.defaultDecode(), p)
+}
+
+// defaultDecode returns the /Decode array of an image in p that states none
+// (ISO 32000-1, 8.9.5.2, Table 90).
+func (p labParams) defaultDecode() [6]float64 {
+	return [6]float64{0, 100, p.aMin, p.aMax, p.bMin, p.bMax}
+}
+
+// labSampleToRGB is [labEntryToRGB] for a sample whose components dec maps to the
+// values of the space, a minimum and a maximum for each.
+func labSampleToRGB(s [3]byte, dec [6]float64, p labParams) (uint8, uint8, uint8) {
+	value := func(c int) float64 {
+		lo, hi := dec[2*c], dec[2*c+1]
+		return lo + float64(s[c])*(hi-lo)/255
 	}
-	return labValuesToRGB(decode(e[0], 0, 100), decode(e[1], p.aMin, p.aMax), decode(e[2], p.bMin, p.bMax), p)
+	return labValuesToRGB(value(0), value(1), value(2), p)
 }
 
 // labValuesToRGB converts the L*, a* and b* values of a colour in a Lab space
@@ -1368,19 +1391,8 @@ func labValuesToRGB(lStar, aStar, bStar float64, p labParams) (uint8, uint8, uin
 	aStar = clip(aStar, p.aMin, p.aMax)
 	bStar = clip(bStar, p.bMin, p.bMax)
 
-	g := func(x float64) float64 {
-		if x >= 6.0/29.0 {
-			return x * x * x
-		}
-		return (108.0 / 841.0) * (x - 4.0/29.0)
-	}
-	m := (lStar + 16) / 116
-	x := p.whiteX * g(m+aStar/500)
-	y := p.whiteY * g(m)
-	z := p.whiteZ * g(m-bStar/200)
-
-	rgb := apply3(p.toLinear, [3]float64{x, y, z})
-	return encodeSRGB(rgb[0]), encodeSRGB(rgb[1]), encodeSRGB(rgb[2])
+	rgb := cie.Apply(p.toLinear, cie.LabToXYZ(lStar, aStar, bStar, [3]float64{p.whiteX, p.whiteY, p.whiteZ}))
+	return cie.EncodeSRGB(rgb[0]), cie.EncodeSRGB(rgb[1]), cie.EncodeSRGB(rgb[2])
 }
 
 // decodeIndexed builds the image of an indexed colour space, mapping each
@@ -1464,7 +1476,7 @@ func DecodeImageSamples(ctx context.Context, doc *document.Document, page *docum
 // through the document would miss: it would return the original, and the
 // second edit would silently undo the first.
 func DecodeStreamSamples(ctx context.Context, doc *document.Document, page *document.Page, name ast.PdfName, stream ast.PdfStream) (image.Image, error) {
-	return decodeImagePixels(ctx, doc, name, stream, pageColorContext(page))
+	return decodeImagePixels(ctx, doc, name, stream, pageColorContext(ctx, doc, page))
 }
 
 // NativeSamples are the samples of an image in its own colour space: one byte
@@ -1499,13 +1511,13 @@ func DecodeImageNative(ctx context.Context, doc *document.Document, page *docume
 // already holds, read against page's own resources. See [DecodeStreamSamples]
 // for why a caller needs it.
 func DecodeStreamNative(ctx context.Context, doc *document.Document, page *document.Page, name ast.PdfName, stream ast.PdfStream) (NativeSamples, bool, error) {
-	return decodeNative(ctx, doc, name, stream, pageColorContext(page))
+	return decodeNative(ctx, doc, name, stream, pageColorContext(ctx, doc, page))
 }
 
 // pageColorContext reads an image against the resources and dictionary of the
 // page that paints it.
-func pageColorContext(page *document.Page) colorContext {
-	return colorContext{resources: page.Resources, page: page.Dict}
+func pageColorContext(ctx context.Context, doc *document.Document, page *document.Page) colorContext {
+	return colorContext{resources: page.MergedResources(ctx, doc), page: page.Dict}
 }
 
 func decodeNative(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cc colorContext) (NativeSamples, bool, error) {
@@ -1595,7 +1607,7 @@ func captureNative(native *NativeSamples, data []byte, decode []float64, compone
 
 // lookupImage finds the image stream DecodeImage decodes.
 func lookupImage(ctx context.Context, doc *document.Document, page *document.Page, name ast.PdfName) (ast.PdfStream, colorContext, error) {
-	xobjDict, err := document.ResolveDict(ctx, doc, page.Resources["XObject"])
+	xobjDict, err := document.ResolveDict(ctx, doc, page.MergedResources(ctx, doc)["XObject"])
 	if err != nil {
 		doc.Logger.Debug("resolving the page's /XObject resources", slog.Any("err", err))
 	} else if obj, ok := xobjDict[name]; ok {
@@ -1606,15 +1618,16 @@ func lookupImage(ctx context.Context, doc *document.Document, page *document.Pag
 		if stream.Dict == nil {
 			return ast.PdfStream{}, colorContext{}, fmt.Errorf("image %q is not a stream", string(name))
 		}
-		return stream, pageColorContext(page), nil
+		return stream, pageColorContext(ctx, doc, page), nil
 	}
-	if stream, resources, ok := findImage(ctx, doc, page, string(name)); ok {
-		return stream, colorContext{resources: resources, page: page.Dict}, nil
+	stream, resources, err := findImage(ctx, doc, page, string(name))
+	if err != nil {
+		if err := ctx.Err(); err != nil {
+			return ast.PdfStream{}, colorContext{}, err
+		}
+		return ast.PdfStream{}, colorContext{}, fmt.Errorf("image %q: %w", string(name), err)
 	}
-	if err := ctx.Err(); err != nil {
-		return ast.PdfStream{}, colorContext{}, err
-	}
-	return ast.PdfStream{}, colorContext{}, fmt.Errorf("image %q: %w", string(name), ErrImageNotFound)
+	return stream, colorContext{resources: resources, page: page.Dict}, nil
 }
 
 // decodeImageStream decodes the Image XObject stream that name refers to.
@@ -1623,7 +1636,9 @@ func lookupImage(ctx context.Context, doc *document.Document, page *document.Pag
 // opacity as its alpha and its colour straight: the mask is part of the
 // image's own samples, where an /SMask is an image of its own, which the
 // result leaves out. Premultiplied colour is undone (T.800, Table I.16).
-func decodeImageStream(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cc colorContext) (image.Image, error) {
+func decodeImageStream(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cc colorContext) (_ image.Image, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	cc.dataMask = paintedDataMask(ctx, doc, name, stream)
 	img, err := decodeImagePixels(ctx, doc, name, stream, cc)
 	if err != nil {
@@ -1646,7 +1661,8 @@ func decodeImagePixels(ctx context.Context, doc *document.Document, name ast.Pdf
 // conversion and fills native with the samples of a DeviceGray, DeviceRGB or
 // DeviceCMYK reading, or with the tints of a space that paints nothing,
 // /Decode applied, or reports errNotNative when the samples do not come out
-// that way.
+// that way. What a limit refuses of the image, its colour profile or its
+// colour table among them, fails the decoding ([limits.Whole]).
 //
 // # Corpus evidence
 //
@@ -1669,7 +1685,9 @@ func decodeImagePixels(ctx context.Context, doc *document.Document, name ast.Pdf
 //   - govdocs/pdf: painting the rows short data holds, with the filters keeping
 //     what a truncated stream holds, took the pages PDF.js paints images on
 //     that litho failed to decode from 375 to 3.
-func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cc colorContext, native *NativeSamples) (image.Image, error) {
+func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cc colorContext, native *NativeSamples) (_ image.Image, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	// A default colour space in the painting resources stands in for a device
 	// space, and an /Alternate for an ICCBased space whose profile litho
 	// cannot use, from here on, for every reading of the colour space below.
@@ -1930,6 +1948,10 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 		return img, nil
 	}
 	if isLab {
+		dec := lab.defaultDecode()
+		if stated := resolveDecodeArray(ctx, doc, stream.Dict, 3); stated != nil {
+			dec = [6]float64(stated)
+		}
 		img := image.NewRGBA(image.Rect(0, 0, width, height))
 		for i := range width * height {
 			if i%width == 0 {
@@ -1937,7 +1959,7 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 					return nil, err
 				}
 			}
-			r, g, b := labEntryToRGB([4]byte{decodedData[3*i], decodedData[3*i+1], decodedData[3*i+2]}, lab)
+			r, g, b := labSampleToRGB([3]byte(decodedData[3*i:]), dec, lab)
 			img.SetRGBA(i%width, i/width, color.RGBA{R: r, G: g, B: b, A: 255})
 		}
 		return img, nil
@@ -1956,6 +1978,10 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 	if isCal && calComponents(cal) != components {
 		isCal = false
 	}
+	// A mask holds opacity or coverage, not colour, whatever /ColorSpace it
+	// wrongly states.
+	opacity := bool(isMask) || cc.opacity && components == 1
+	isCal = isCal && !opacity
 
 	if native != nil {
 		return nil, captureNative(native, decodedData, decode, components, width, height)
@@ -1965,10 +1991,9 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 	// An ICCBased image is read through its profile, a JPEG 2000 image with
 	// no /ColorSpace through the profile its own data carries, a DeviceCMYK
 	// one through the document's CMYK profile, and a DeviceRGB or DeviceGray
-	// one through an output intent of its family (see colorTransform). A stencil mask holds coverage, not colour, whatever
-	// /ColorSpace it wrongly states.
+	// one through an output intent of its family (see colorTransform).
 	var conv *converter
-	if !isMask {
+	if !opacity {
 		t := jpxCol.transform
 		if t == nil {
 			t = colorTransform(ctx, doc, stream.Dict["ColorSpace"], colorSpace, components, cc.renderingIntent(ctx, doc, stream.Dict), cc)

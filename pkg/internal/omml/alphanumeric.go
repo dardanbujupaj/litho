@@ -25,7 +25,7 @@ const (
 
 // latinStart is the code point of the capital A of each variant's Latin
 // letters, 26 capitals then 26 small letters; 0 for none.
-var latinStart = [...]rune{
+var latinStart = [monospace + 1]rune{
 	bold: 0x1D400, italic: 0x1D434, boldItalic: 0x1D468, script: 0x1D49C, boldScript: 0x1D4D0,
 	fraktur: 0x1D504, boldFraktur: 0x1D56C, doubleStruck: 0x1D538, sansSerif: 0x1D5A0,
 	sansBold: 0x1D5D4, sansItalic: 0x1D608, sansBoldItalic: 0x1D63C, monospace: 0x1D670,
@@ -33,14 +33,14 @@ var latinStart = [...]rune{
 
 // greekStart is the code point of the capital Alpha of each variant's
 // Greek letters, in the order [greekIndex] gives; 0 for none.
-var greekStart = [...]rune{
+var greekStart = [monospace + 1]rune{
 	bold: 0x1D6A8, italic: 0x1D6E2, boldItalic: 0x1D71C, sansBold: 0x1D756, sansBoldItalic: 0x1D790,
 	boldScript: 0x1D6A8, boldFraktur: 0x1D6A8,
 }
 
 // digitStart is the code point of the digit zero of each variant's
 // digits; 0 for none.
-var digitStart = [...]rune{
+var digitStart = [monospace + 1]rune{
 	bold: 0x1D7CE, boldItalic: 0x1D7CE, boldScript: 0x1D7CE, boldFraktur: 0x1D7CE,
 	doubleStruck: 0x1D7D8, sansSerif: 0x1D7E2, sansItalic: 0x1D7E2, sansBold: 0x1D7EC,
 	sansBoldItalic: 0x1D7EC, monospace: 0x1D7F6,

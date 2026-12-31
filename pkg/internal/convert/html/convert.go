@@ -8,7 +8,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	dom "golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -151,6 +150,7 @@ func convertTree(ctx context.Context, doc *dom.Node, size int, fonts *text.Fonts
 	if p.singleCut(res) {
 		return nil, nil, office.SinglePageTooLarge(p.o.fittedLimit())
 	}
+	p.warnCut(res)
 	out, err := p.assemble(res)
 	if err != nil {
 		return nil, nil, err
@@ -233,13 +233,23 @@ func readCapped(src io.Reader, maxBytes int64) ([]byte, error) {
 // order mark: it reads data in the encoding of a byte order mark, else
 // the one a <meta charset> or <meta http-equiv=Content-Type> in the first
 // 1024 bytes names (HTML Standard, 13.2.3.2, the prescan), else as
-// [DecodeText] reads a text that names none. An invalid sequence reads as
-// U+FFFD. The error is the budget's.
+// [textfile.Decode] reads a text that names none, with its warning: the
+// HTML Standard leaves the encoding of an undeclared document to a guess
+// (13.2.3.2, steps 7 and 9). The output depends on the bytes alone, not on
+// where it runs. An invalid sequence reads as U+FFFD. The error is the
+// budget's.
+//
+// # Corpus evidence
+//
+//   - probe, html: Google Chrome 157 reads an undeclared page of Latin-1
+//     text of one accent or of eight as Windows-1252, and one of UTF-8
+//     text with one Latin-1 byte in it as UTF-8. It reads Russian text in
+//     Windows-1251 right too, which Decode reads as Windows-1252.
 func Decode(ctx context.Context, data []byte) (string, []typeset.Warning, error) {
-	enc, name, certain := charset.DetermineEncoding(data, "")
-	if !certain && name == "windows-1252" && !declaresCharset(data) {
-		// DetermineEncoding's own fallback, not a declaration.
-		return DecodeText(ctx, data)
+	enc, _, certain := charset.DetermineEncoding(data, "")
+	if !certain && !declaresCharset(data) {
+		// DetermineEncoding's own guess, not a declaration.
+		return textfile.Decode(ctx, data, "")
 	}
 	if enc != encoding.Nop && enc != nil {
 		// The decoders replace what they cannot map and never fail on
@@ -248,60 +258,8 @@ func Decode(ctx context.Context, data []byte) (string, []typeset.Warning, error)
 			data = out
 		}
 	}
-	return validText(data), nil, nil
-}
-
-// DecodeText returns the bytes of a text that names no encoding as UTF-8,
-// without a byte order mark: in UTF-8 when most of its characters outside
-// ASCII are written in it, an invalid byte reading as U+FFFD, else as
-// package textfile reads a plain text file, in Windows-1252 with a
-// [warn.EncodingGuessed] warning. The HTML Standard leaves the encoding
-// of an undeclared document to a guess (13.2.3.2, steps 7 and 9). The
-// output depends on the bytes alone, not on where it runs. The error is
-// the budget's.
-//
-// # Corpus evidence
-//
-//   - probe, html: Google Chrome 157 reads an undeclared page of Latin-1
-//     text of one accent or of eight as Windows-1252, and one of UTF-8
-//     text with one Latin-1 byte in it as UTF-8. It reads Russian text in
-//     Windows-1251 right too, which DecodeText reads as Windows-1252.
-func DecodeText(ctx context.Context, data []byte) (string, []typeset.Warning, error) {
-	if utf8.Valid(data) || mostlyUTF8(data) {
-		return validText(data), nil, nil
-	}
-	out, warnings, err := textfile.Decode(ctx, data, "")
-	if err != nil {
-		return "", nil, err
-	}
-	return out, warnings, nil
-}
-
-// validText returns data, UTF-8, without a byte order mark, each invalid
-// sequence replaced by U+FFFD.
-func validText(data []byte) string {
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	if utf8.Valid(data) {
-		return string(data)
-	}
-	return strings.ToValidUTF8(string(data), "\uFFFD")
-}
-
-// mostlyUTF8 reports whether data holds more characters outside ASCII
-// written in UTF-8 than bytes that are not UTF-8.
-func mostlyUTF8(data []byte) bool {
-	more := 0
-	for len(data) > 0 {
-		r, size := utf8.DecodeRune(data)
-		switch {
-		case r == utf8.RuneError && size == 1:
-			more--
-		case size > 1:
-			more++
-		}
-		data = data[size:]
-	}
-	return more > 0
+	return strings.ToValidUTF8(string(data), "\uFFFD"), nil, nil
 }
 
 // declaresCharset reports whether the prescan window names a charset, the
@@ -367,7 +325,7 @@ func (p *prepared) held() int64 {
 	if p == nil || p.b == nil {
 		return 0
 	}
-	n := p.b.held
+	n := p.b.held + p.pages.held
 	for _, s := range p.bands {
 		n += s.held
 	}
@@ -498,7 +456,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 	if o.frame == nil {
 		res.pdf14 = o.Version == typeset.Version14
 	}
-	c := &collector{res: res, base: scan.resourceBase, logger: o.Logger, quirks: o.mode == css.Quirks, noPageRules: o.inset != nil}
+	c := &collector{res: res, base: scan.resourceBase, logger: o.Logger, quirks: o.mode == css.Quirks, svg: scan.svg || bandsDraw(o.Bands), noPageRules: o.inset != nil}
 	if o.part != nil {
 		c.shared, c.noPageMargins = o.part.Shared, o.part.KeepMargins
 	}
@@ -536,7 +494,19 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 
 	media := css.Media{Type: o.Media, Features: o.MediaFeatures}
 	media.Width, media.Height = paperArea(o)
-	resolver := css.NewResolver(media, sheets)
+	computeOpts := css.ComputeOptions{Hints: frameHints(rootHints(scan), scan, o.frame), Lang: scan.lang, BaseURL: scan.resourceBase, ContainerSize: setup.containers.size, PositionOption: setup.options.option, Mode: o.mode, Shadows: o.shadows}
+	if o.AnimationsAtEnd {
+		computeOpts.AnimationTime = css.AnimationsAtEnd
+	}
+	// The @page rules read the custom properties of the root element, which
+	// the media rules may set: each resolver computes them.
+	newResolver := func() (*css.Resolver, error) {
+		return css.NewResolver(media, sheets).ForRoot(ctx, scan.root, computeOpts)
+	}
+	resolver, err := newResolver()
+	if err != nil {
+		return nil, fmt.Errorf("computing the page styles: %w", err)
+	}
 	// The direction that decides whether the first page is a left or a
 	// right one is not known before the cascade: the viewport takes a
 	// left-to-right document's.
@@ -557,11 +527,13 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 	// page sees what its paged print sees (see [singleViewport]).
 	// Evaluate the media rules again when that changes anything.
 	w, h := media.Width*setup.factor, media.Height*setup.factor
-	vw, vh := areaOf(setup.pagedBox(first))
+	vw, vh := setup.pagedBox(first).Area()
 	if w != media.Width || h != media.Height || vw != w || vh != h {
 		media.Width, media.Height = w, h
 		media.ViewportWidth, media.ViewportHeight = vw, vh
-		resolver = css.NewResolver(media, sheets)
+		if resolver, err = newResolver(); err != nil {
+			return nil, fmt.Errorf("computing the page styles: %w", err)
+		}
 	}
 
 	faceSet, fontWarns := loadFontFaces(ctx, resolver.FontFaces(), res, fonts, o.Logger, c.shared)
@@ -572,10 +544,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 			res.formulas.BrowserRules = true
 		}
 	}
-	computeOpts := css.ComputeOptions{Hints: frameHints(rootHints(scan), scan, o.frame), Lang: scan.lang, BaseURL: scan.resourceBase, FontUnits: fontUnits(ctx, fonts, scan.math), ContainerSize: setup.containers.size, PositionOption: setup.options.option, Mode: o.mode, Shadows: o.shadows}
-	if o.AnimationsAtEnd {
-		computeOpts.AnimationTime = css.AnimationsAtEnd
-	}
+	computeOpts.FontUnits = fontUnits(ctx, fonts, scan.math)
 	computed, err := resolver.Compute(ctx, doc, computeOpts)
 	if err != nil {
 		return nil, fmt.Errorf("computing styles: %w", err)
@@ -598,9 +567,11 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		if vw == 0 && vh == 0 {
 			vw, vh = media.Width, media.Height
 		}
-		if nw, nh := areaOf(setup.pagedBox(named)); nw != vw || nh != vh {
+		if nw, nh := setup.pagedBox(named).Area(); nw != vw || nh != vh {
 			media.ViewportWidth, media.ViewportHeight = nw, nh
-			resolver = css.NewResolver(media, sheets)
+			if resolver, err = newResolver(); err != nil {
+				return nil, fmt.Errorf("computing the page styles: %w", err)
+			}
 			if computed, err = resolver.Compute(ctx, doc, computeOpts); err != nil {
 				return nil, fmt.Errorf("computing styles: %w", err)
 			}
@@ -653,6 +624,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		counterStyles: resolver.CounterStyles(), derivedAlt: o.DerivedAltText,
 		frames: o.frames, frameOpts: o, frameSelf: scan.docURL,
 	}
+	b.svgPage = b.newSVGPage(resolver, computeOpts)
 	if o.inset != nil {
 		b.symbols, b.symbolFonts = o.inset.Symbols, fonts
 	}
@@ -874,8 +846,11 @@ type scan struct {
 	// shadowSheets lists those of each shadow tree that has some, in the
 	// order of [css.Shadows.Roots].
 	shadowSheets []treeSheets
-	// ids holds every id attribute and a[name] of the document.
-	ids map[string]bool
+	// ids holds the first element of every id attribute of the document,
+	// and nil for an a[name] no element has as its id.
+	ids map[string]*dom.Node
+	// svg reports an inline SVG drawing in the document.
+	svg bool
 	// defs holds the first SVG clipPath, mask, filter or shape element of
 	// each id, the elements a clip-path, a mask, a filter or an
 	// offset-path names by url() (CSS Masking 1, 5.1 and 6.2; Filter
@@ -906,7 +881,7 @@ type scan struct {
 // stylesheet elements, the ids and the base URL. docURL is the document's
 // URL, see [documentBase].
 func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docURL string) (*scan, error) {
-	s := &scan{ids: map[string]bool{}, defs: map[string]*dom.Node{}, resourceBase: docURL, docURL: docURL}
+	s := &scan{ids: map[string]*dom.Node{}, defs: map[string]*dom.Node{}, resourceBase: docURL, docURL: docURL}
 	if docURL != documentURL {
 		// A document on the network resolves its links against its URL.
 		s.linkBase = docURL
@@ -926,7 +901,9 @@ func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docU
 			}
 		}
 		if id, ok := attr(n, "id"); ok && id != "" {
-			s.ids[id] = true
+			if s.ids[id] == nil {
+				s.ids[id] = n
+			}
 			if _, seen := s.defs[id]; !seen && n.Namespace == "svg" && (n.Data == "clipPath" || n.Data == "mask" || n.Data == "filter" || svgShapes[n.Data]) {
 				s.defs[id] = n
 			}
@@ -934,6 +911,7 @@ func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docU
 		if n.Namespace == "math" {
 			s.math = true
 		}
+		s.svg = s.svg || n.Namespace == "svg"
 		s.scripts += scriptsOf(n)
 		if n.Namespace == "svg" && n.Data == "style" {
 			// An SVG style element of an HTML document is a style sheet of
@@ -952,7 +930,9 @@ func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docU
 			}
 		case atom.A:
 			if name, ok := attr(n, "name"); ok && name != "" {
-				s.ids[name] = true
+				if _, taken := s.ids[name]; !taken {
+					s.ids[name] = nil
+				}
 			}
 		case atom.Template:
 			// A template's content is inert (HTML Standard, 4.12.3).
@@ -989,6 +969,7 @@ func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docU
 			if n.Namespace == "math" {
 				s.math = true
 			}
+			s.svg = s.svg || n.Namespace == "svg"
 			s.scripts += scriptsOf(n)
 			if n.Namespace != "" {
 				return true

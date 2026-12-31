@@ -4,6 +4,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/gotenberg/litho/pkg/internal/css"
 )
 
 // maxLength bounds a length in points: 1,000,000, some 350 metres.
@@ -19,9 +21,9 @@ var unitPoints = map[string]float64{
 
 // Length parses an ODF length, a signed number and a unit (ODF 1.3, Part
 // 3, 18.3.18, length): its value in points and whether it parsed. A
-// number without a unit, the ODF 1.0 producers' habit, reads as
-// centimetres would be a guess and is refused, but for zero, which is
-// zero in every unit; values past [maxLength] are refused.
+// number without a unit, the ODF 1.0 producers' habit, is refused, since
+// reading it as centimetres would be a guess, but for zero, which is zero
+// in every unit; values past [maxLength] are refused.
 //
 // # Corpus evidence
 //
@@ -75,6 +77,11 @@ func Percent(s string) (float64, bool) {
 // Color is an sRGB colour, each channel from 0 to 255.
 type Color struct {
 	R, G, B uint8
+}
+
+// CSS returns c as an opaque style color.
+func (c Color) CSS() css.Color {
+	return css.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}
 }
 
 // ParseColor parses an ODF colour, "#rrggbb" (ODF 1.3, Part 3, 18.3.8,

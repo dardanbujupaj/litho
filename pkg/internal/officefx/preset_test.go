@@ -59,11 +59,11 @@ func TestPresetCopies_MatchPowerPoint(t *testing.T) {
 			if !ok || len(copies) != len(tc.quads) {
 				t.Fatalf("%d copies, ok %v, want %d", len(copies), ok, len(tc.quads))
 			}
-			b := Grow(typeset.Rect{Width: tc.w, Height: tc.h}, 0.5)
+			b := typeset.Rect{Width: tc.w, Height: tc.h}.Grow(0.5)
 			for i, cp := range copies {
 				m := shadowMatrix(&cp, b)
 				for _, c := range [4][2]float64{{0, 0}, {tc.w, 0}, {tc.w, tc.h}, {0, tc.h}} {
-					x, y := apply(m, c[0], c[1])
+					x, y := m.ApplyXY(c[0], c[1])
 					d := math.Inf(1)
 					for _, q := range tc.quads[i] {
 						d = min(d, math.Hypot(x-q[0], y-q[1]))
@@ -182,7 +182,7 @@ func TestPresetUnder_PaintsVectorCopies(t *testing.T) {
 	// shdw20 mirrors about the bottom of the bounds, the line's outer edge
 	// at 31: the fill's top, 10, lands at 52 and its bottom, 30, at 32.
 	for _, c := range [][3]float64{{10, 10, 52}, {50, 30, 32}} {
-		if x, y := apply(g.Transform, c[0], c[1]); math.Abs(x-c[0]) > 1e-9 || math.Abs(y-c[2]) > 1e-9 {
+		if x, y := g.Transform.ApplyXY(c[0], c[1]); math.Abs(x-c[0]) > 1e-9 || math.Abs(y-c[2]) > 1e-9 {
 			t.Errorf("(%v, %v) maps to (%v, %v), want (%v, %v)", c[0], c[1], x, y, c[0], c[2])
 		}
 	}
@@ -218,7 +218,7 @@ func TestPresetMaps(t *testing.T) {
 		t.Fatalf("%d maps, want 1", len(maps))
 	}
 	for _, c := range [][3]float64{{10, 10, 52}, {50, 30, 32}} {
-		if _, y := apply(maps[0], c[0], c[1]); math.Abs(y-c[2]) > 1e-9 {
+		if _, y := maps[0].ApplyXY(c[0], c[1]); math.Abs(y-c[2]) > 1e-9 {
 			t.Errorf("(%g, %g) maps to y %g, want %g", c[0], c[1], y, c[2])
 		}
 	}

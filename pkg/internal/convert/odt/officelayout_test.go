@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -466,11 +468,15 @@ func TestApplyColumnTracks_FillsTheEngineTracks(t *testing.T) {
 
 func TestApplyWritingMode_TurnsTheBox(t *testing.T) {
 	t.Parallel()
-	for mode, want := range map[string]css.WritingMode{"bt-lr": css.SidewaysLR, "tb-rl": css.VerticalRL, "lr-tb": css.HorizontalTB, "": css.HorizontalTB} {
+	for mode, want := range map[string]css.WritingMode{"bt-lr": css.SidewaysLR, "tb-rl": css.VerticalRL, "tb": css.VerticalRL, "lr-tb": css.HorizontalTB, "tb-lr": css.HorizontalTB, "tb-rl90": css.HorizontalTB, "": css.HorizontalTB} {
+		b := newTestBuilder(t, doc{})
 		st := css.Initial()
-		applyWritingMode(st, mode)
+		b.applyWritingMode(st, mode)
 		if st.WritingMode != want {
 			t.Errorf("%q: writing mode %v, want %v", mode, st.WritingMode, want)
+		}
+		if warned := len(b.warnings) > 0; warned != (mode == "tb-lr" || mode == "tb-rl90") {
+			t.Errorf("%q: warnings %q", mode, warnedMessages(b))
 		}
 	}
 }
@@ -1017,6 +1023,28 @@ func TestPageBackground_Area(t *testing.T) {
 	}
 }
 
+// TestPageBackground_Reported reports what a page's fill asks for and is
+// not drawn: the transparency of a colour and of a hatch, and a gradient.
+func TestPageBackground_Reported(t *testing.T) {
+	for props, want := range map[string][]string{
+		`draw:fill="solid" draw:fill-color="#0000ff"`:                                    nil,
+		`draw:fill="solid" draw:fill-color="#0000ff" draw:opacity="100%"`:                nil,
+		`draw:fill="solid" draw:fill-color="#0000ff" draw:opacity="30%"`:                 {"a transparent page background is drawn opaque"},
+		`draw:fill="hatch" draw:fill-hatch-name="h" draw:opacity="30%"`:                  {"a transparent page background is drawn opaque"},
+		`draw:fill="gradient" draw:fill-gradient-name="g" fo:background-color="#0000ff"`: {"the gradient of a page is drawn as a plain colour"},
+	} {
+		b := newTestBuilder(t, doc{
+			autoStyles: `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="10cm" fo:page-height="10cm" ` + props + `/></style:page-layout>`,
+			masters:    `<style:master-page style:name="Standard" style:page-layout-name="pm1"/>`,
+			body:       `<text:p>a</text:p>`,
+		})
+		b.pages.buildGeom(b.styles.Master("Standard"), false, false, false)
+		if got := warnedMessages(b); !slices.Equal(got, want) {
+			t.Errorf("%s: warnings %q, want %q", props, got, want)
+		}
+	}
+}
+
 // TestEmptyParagraphTakesLastSpan locks that an empty paragraph's line
 // is set in the text properties of the last empty span it holds, as
 // Writer sets it.
@@ -1074,6 +1102,34 @@ func TestParaLead(t *testing.T) {
 	for i, l := range got {
 		if !near(l.y, want[i], 0.06) {
 			t.Errorf("%s baseline %.2f, want %.2f", l.text, l.y, want[i])
+		}
+	}
+}
+
+// A linked frame holding text of its own keeps it: the chain ends before
+// the frame.
+func TestScanChains_FilledFrameKeepsItsText(t *testing.T) {
+	frame := func(name, next, x, body string) string {
+		attr := ""
+		if next != "" {
+			attr = ` draw:chain-next-name="` + next + `"`
+		}
+		return `<draw:frame draw:name="` + name + `" text:anchor-type="paragraph" svg:x="` + x + `" svg:y="1cm" svg:width="4cm" svg:height="3cm"><draw:text-box` + attr + `>` + body + `</draw:text-box></draw:frame>`
+	}
+	for name, tc := range map[string]struct {
+		frames string
+		want   map[string]chainLink
+	}{
+		"second": {frame("A", "B", "1cm", "<text:p>HEAD</text:p>") + frame("B", "", "8cm", "<text:p>OWN</text:p>"), map[string]chainLink{}},
+		"third": {frame("A", "B", "1cm", "<text:p>HEAD</text:p>") + frame("B", "C", "8cm", "<text:p/>") + frame("C", "", "14cm", "<text:p>OWN</text:p>"),
+			map[string]chainLink{"A": {"A", 0}, "B": {"A", 1}}},
+	} {
+		d := doc{body: `<text:p>` + tc.frames + `</text:p>`}
+		if got := scanChains(odfBody(newTestBuilder(t, d))); !maps.Equal(got, tc.want) {
+			t.Errorf("%s: chains %v, want %v", name, got, tc.want)
+		}
+		if got := docText(convertDoc(t, d.pack(t), office.Options{})); !strings.Contains(got, "OWN") {
+			t.Errorf("%s: text %q, want the linked frame's own", name, got)
 		}
 	}
 }

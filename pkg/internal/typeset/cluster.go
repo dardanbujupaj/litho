@@ -2,7 +2,6 @@ package typeset
 
 import (
 	"bytes"
-	"fmt"
 	"slices"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -18,6 +17,27 @@ import (
 // cluster, and a shaped cluster spans a few characters (an Indic conjunct
 // with its vowel signs stays under 16).
 const maxClusterRunes = 64
+
+// maxMappedUnits is the most UTF-16 code units the ToUnicode entry of one
+// code names: its destination is a string of up to 512 bytes (ISO 32000-1,
+// 9.10.3). A glyph that stands for more is named whole by an ActualText
+// span.
+const maxMappedUnits = 256
+
+// mappable returns text cut, at a character boundary, to the
+// [maxMappedUnits] a ToUnicode entry names, and whether it is whole.
+func mappable(text string) (string, bool) {
+	if len(text) <= maxMappedUnits {
+		return text, true // no character takes more units than bytes
+	}
+	units := 0
+	for i, r := range text {
+		if units += max(utf16.RuneLen(r), 1); units > maxMappedUnits {
+			return text[:i], false
+		}
+	}
+	return text, true
+}
 
 // glyphTexts is what the content writer writes for the glyphs of a run: the
 // text each glyph's code maps to in the ToUnicode CMap, and the clusters
@@ -69,12 +89,15 @@ type actualSpan struct {
 // cluster's text (ISO 32000-1, 14.9.4), the text a conforming reader
 // extracts in place of the glyphs': the cluster's text is read once, in
 // order. A cluster past [maxClusterRunes] keeps its text on its first
-// glyph, as the model gives it, inside such a span. Glyphs that start a
+// glyph, as the model gives it, inside such a span, and so does a glyph
+// standing for more than its code can map to. Glyphs that start a
 // run without text stand for no character of the model and take what
 // they draw, with no span.
-func clusterTexts(f *embed.Font, t *Text) glyphTexts {
+//
+// The texts are written over buf, in place when it has the room.
+func clusterTexts(f *embed.Font, t *Text, buf []string) glyphTexts {
 	glyphs := t.Glyphs
-	out := glyphTexts{texts: make([]string, len(glyphs))}
+	out := glyphTexts{texts: slices.Grow(buf[:0], len(glyphs))[:len(glyphs)]}
 	for start := 0; start < len(glyphs); {
 		end := start + 1
 		for end < len(glyphs) && glyphs[end].n == 0 {
@@ -87,11 +110,14 @@ func clusterTexts(f *embed.Font, t *Text) glyphTexts {
 				out.texts[i] = drawnText(f, glyphs[i].GID)
 			}
 		case end-start == 1:
-			out.texts[start] = text
+			var whole bool
+			if out.texts[start], whole = mappable(text); !whole {
+				out.spans = append(out.spans, actualSpan{start: start, end: end, text: text})
+			}
 		default:
 			spread, whole := spreadCluster(f, glyphs[start:end], text)
 			if spread == nil {
-				out.texts[start] = text
+				out.texts[start], _ = mappable(text) // the span names the rest
 				for i := start + 1; i < end; i++ {
 					out.texts[i] = drawnText(f, glyphs[i].GID)
 				}
@@ -242,7 +268,13 @@ func drawnText(f *embed.Font, gid uint16) string {
 func writeActualText(buf *bytes.Buffer, text string) {
 	buf.WriteString("/Span <</ActualText <FEFF")
 	for _, u := range utf16.Encode([]rune(text)) {
-		fmt.Fprintf(buf, "%04X", u)
+		buf.Write(appendHex(buf.AvailableBuffer(), u))
 	}
 	buf.WriteString(">>> BDC\n")
+}
+
+// appendHex appends the four hexadecimal digits of v to b.
+func appendHex(b []byte, v uint16) []byte {
+	const digits = "0123456789ABCDEF"
+	return append(b, digits[v>>12], digits[v>>8&15], digits[v>>4&15], digits[v&15])
 }

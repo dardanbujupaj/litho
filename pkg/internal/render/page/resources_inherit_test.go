@@ -30,7 +30,7 @@ func TestRenderResourcesInheritedWhole(t *testing.T) {
 				stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "1 0 0 rg 0 0 100 100 re f"),
 			})
 			doc, pg := open(t, data, models.Limits{})
-			if _, merged := pg.Resources["XObject"]; !merged {
+			if _, merged := pg.MergedResources(context.Background(), doc)["XObject"]; !merged {
 				t.Fatal("the merged resources lost the root's /XObject")
 			}
 			c, _, err := Render(context.Background(), doc, pg, Options{DPI: 72, Background: white})

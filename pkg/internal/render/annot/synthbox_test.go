@@ -1,6 +1,7 @@
 package annot
 
 import (
+	"context"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -19,7 +20,11 @@ func synthBox(t *testing.T, dict string, objs ...string) (geom.Rect, geom.Rect, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return SynthesizedBox(ctx, doc, d, 0)
+	ink, path, ok, err := SynthesizedBox(ctx, doc, d, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ink, path, ok
 }
 
 func rectNear(a geom.Rect, b [4]float64) bool {
@@ -80,7 +85,10 @@ func TestSynthesizedBoxNoRotate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ink, _, ok := SynthesizedBox(ctx, doc, d, rotate)
+		ink, _, ok, err := SynthesizedBox(ctx, doc, d, rotate)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !ok {
 			t.Fatalf("annotation %d: no synthesised box", i)
 		}
@@ -97,8 +105,56 @@ func TestSynthesizedBoxNoRotate(t *testing.T) {
 	if got := box(0, -90); !rectNear(got, [4]float64{-4, 16, 20, 40}) {
 		t.Errorf("text at /Rotate -90: ink %v, want [-4 16 20 40]", got)
 	}
+	// An angle /Rotate may not state turns no page.
+	if got := box(0, 45); !rectNear(got, [4]float64{20, 16, 44, 40}) {
+		t.Errorf("text at /Rotate 45: ink %v, want [20 16 44 40]", got)
+	}
 	// A NoRotate link turns the same way about its own corner.
 	if got := box(1, 90); !rectNear(got, [4]float64{17.5, 37.5, 42.5, 52.5}) {
 		t.Errorf("NoRotate link at /Rotate 90: ink %v, want [17.5 37.5 42.5 52.5]", got)
+	}
+}
+
+// expiringContext is done once Err was asked allowed times.
+type expiringContext struct {
+	context.Context
+	allowed int
+}
+
+func (c *expiringContext) Err() error {
+	if c.allowed--; c.allowed < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestSynthesizedDoneContext cancels at each check in turn: an annotation read
+// in part must not come back as one that draws nothing, or elsewhere.
+func TestSynthesizedDoneContext(t *testing.T) {
+	t.Parallel()
+	ctx, doc, page := firstPage(t, onePage("", "[5 0 R]",
+		"<< /Type /Annot /Subtype /Line /Rect 6 0 R /L 7 0 R /F 8 0 R /BS << /W 9 0 R >> >>",
+		"[0 0 0 0]", "[20 100 180 100]", "16", "2"))
+	annots, err := document.ResolveArray(ctx, doc, page.Dict["Annots"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := document.ResolveDict(ctx, doc, annots[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	const enough = 200
+	for allowed := range enough {
+		ink, _, ok, err := SynthesizedBox(&expiringContext{Context: ctx, allowed: allowed}, doc, d, 90)
+		if err == nil && (!ok || !rectNear(ink, [4]float64{-101, 19, -99, 181})) {
+			t.Errorf("box, done at check %d: ink %v ok %v and no error", allowed, ink, ok)
+		}
+		if err != nil && allowed == enough-1 {
+			t.Errorf("box: %v after %d checks", err, allowed)
+		}
+		app, ok, err := SynthesizedAppearance(&expiringContext{Context: ctx, allowed: allowed}, doc, d)
+		if err == nil && (!ok || app.BBox.Max.X < 180) {
+			t.Errorf("appearance, done at check %d: box %v ok %v and no error", allowed, app.BBox, ok)
+		}
 	}
 }

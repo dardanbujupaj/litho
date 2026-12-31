@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A flow chart of a diagram tool</title>
+<style>
+  body { font: 11px "DejaVu Sans", sans-serif; margin: 2px; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  h2 { font-size: 13px; margin: 12px 0 6px; }
+  .cells { display: flex; flex-wrap: wrap; gap: 8px; }
+  .cells > div { width: 108px; }
+  .cells > div > svg, .host svg { display: block; width: 90px; height: 50px; outline: 1px solid #ccc; }
+
+  :root { --chart-font: "DejaVu Sans", sans-serif; --ink: #1b2a41; --line: #4a6fa5; --node: #e3ecf7; --warn: #fdecc8; --warn-line: #c98a12; }
+  figure { margin: 0; }
+  figcaption { margin-top: 8px; font-style: italic; }
+  .flowchart { width: 100%; display: block; }
+  .dark { --ink: #f3f6fb; --line: #9db8e0; --node: #29456e; --warn: #7a4d00; --warn-line: #ffcf70; background: #14213a; padding: 8px; margin-top: 12px; color: #f3f6fb; }
+  .legend { width: 260px; height: 40px; }
+</style>
+</head>
+<body>
+<h1>A flow chart of a diagram tool</h1>
+<figure>
+<svg id="flow" class="flowchart" role="graphics-document" viewBox="0 0 520 370" style="max-width: 520px"><title>An order is packed and shipped when in stock, else the supplier is asked and the customer told</title>
+  <style>
+    #flow { font-family: var(--chart-font); font-size: 12px; fill: var(--ink); }
+    #flow .node .shape { fill: var(--node); stroke: var(--line); stroke-width: 1px; }
+    #flow .node.warn > * { fill: var(--warn) !important; stroke: var(--warn-line) !important; }
+    #flow .label { color: var(--ink); text-align: center; line-height: 14px; }
+    #flow .label div { display: table-cell; width: 114px; height: 28px; vertical-align: middle; }
+    #flow .edge { fill: none; stroke: var(--line); stroke-width: 1.5px; marker-end: url(#flow-arrow); }
+    #flow .edge.dotted { stroke-dasharray: 3; }
+    #flow .edge.thick { stroke-width: calc(1.5px * 2); }
+    #flow .arrow { fill: var(--line); stroke: none; }
+    #flow .cluster rect { fill: color-mix(in srgb, var(--node) 40%, white); stroke: var(--line); stroke-dasharray: 4 2; }
+    #flow .tag { font-weight: bold; text-anchor: middle; }
+  </style>
+  <marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path class="arrow" d="M0 0L10 5L0 10z"/></marker>
+  <g class="cluster"><rect x="40" y="190" width="160" height="170" rx="6"/><text class="tag" x="68" y="205">Depot</text></g>
+  <g class="edges">
+    <path class="edge" d="M250 62V96"/>
+    <path class="edge dotted" d="M172 130H120V208"/>
+    <path class="edge" d="M328 130H390V208"/>
+    <path class="edge" d="M120 252V298"/>
+    <path class="edge thick" d="M390 252V298"/>
+    <path class="edge dotted" d="M330 320C250 320 250 230 187 230"/>
+  </g>
+  <text class="tag" x="145" y="124">yes</text>
+  <text class="tag" x="355" y="124">no</text>
+  <g class="nodes">
+    <g class="node" id="node-start" transform="translate(250, 40)"><rect class="shape" x="-60" y="-22" width="120" height="44" rx="22"/><g class="label" transform="translate(-52, -14)"><foreignObject width="104" height="28"><div xmlns="http://www.w3.org/1999/xhtml"><span>Order received</span></div></foreignObject></g></g>
+    <g class="node" id="node-stock" transform="translate(250, 130)"><polygon class="shape" points="0,-34 78,0 0,34 -78,0"/><g class="label" transform="translate(-52, -14)"><foreignObject width="104" height="28"><div xmlns="http://www.w3.org/1999/xhtml"><span>In stock?</span></div></foreignObject></g></g>
+    <g class="node" id="node-pack" transform="translate(120, 230)"><rect class="shape" x="-65" y="-22" width="130" height="44"/><g class="label" transform="translate(-57, -14)"><foreignObject width="114" height="28"><div xmlns="http://www.w3.org/1999/xhtml"><span>Pack the order</span></div></foreignObject></g></g>
+    <g class="node warn" id="node-buy" transform="translate(390, 230)"><rect class="shape" x="-75" y="-22" width="150" height="44"/><g class="label" transform="translate(-67, -14)"><foreignObject width="134" height="28"><div xmlns="http://www.w3.org/1999/xhtml"><span>Ask the supplier for more</span></div></foreignObject></g></g>
+    <g class="node" id="node-ship" transform="translate(120, 320)"><rect class="shape" x="-55" y="-22" width="110" height="44"/><g class="label" transform="translate(-47, -14)"><foreignObject width="94" height="28"><div xmlns="http://www.w3.org/1999/xhtml"><span>Ship it</span></div></foreignObject></g></g>
+    <g class="node" id="node-wait" transform="translate(390, 320)"><rect class="shape" x="-60" y="-22" width="120" height="44"/><g class="label" transform="translate(-52, -14)"><foreignObject width="104" height="28"><div xmlns="http://www.w3.org/1999/xhtml"><span>Tell the customer</span></div></foreignObject></g></g>
+  </g>
+</svg>
+<figcaption>What happens to an order. The style element of the drawing takes its colors from the variables of the page.</figcaption>
+</figure>
+<div class="dark">
+  <svg class="legend" viewBox="0 0 260 40"><title>An arrow leads from one step to the next</title>
+    <use href="#legend-node"/>
+    <path d="M100 20H150" style="fill: none; stroke: var(--line); stroke-width: 2; marker-end: url(#flow-arrow)"/>
+    <text x="165" y="24" style="fill: var(--ink)">leads to</text>
+  </svg>
+</div>
+<svg style="display: none"><g id="legend-node"><rect x="5" y="5" width="80" height="30" style="fill: var(--node); stroke: var(--line)"/><text x="45" y="24" text-anchor="middle" style="fill: var(--ink)">A step</text></g></svg>
+</body>
+</html>

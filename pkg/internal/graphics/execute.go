@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
 // emptyBoundingBox represents an uninitialized bounding box. It uses
@@ -389,7 +390,8 @@ func handleInlineImage(_ context.Context, m *Machine, state *State, _ content.Op
 // inHiddenOC reports whether an open marked-content sequence is optional
 // content that is off, whatever [Machine.IgnoreOCVisibility] says.
 func (m *Machine) inHiddenOC() bool {
-	return slices.ContainsFunc(m.MarkedContent, func(mc MarkedContentState) bool { return mc.IsHiddenOC })
+	n := len(m.MarkedContent)
+	return n > 0 && m.MarkedContent[n-1].inHiddenOC
 }
 
 // resolveXObject looks a name up in the current /XObject resources, reporting
@@ -569,8 +571,9 @@ func (m *Machine) UnresolvedXObjects() int {
 }
 
 // UnparsedForm names a form XObject a Do drew whose content the walker that
-// descends into forms could not parse, with the resources it would have
-// painted from: its own, or those it inherits.
+// descends into forms did not read, because it does not parse or nests too
+// deep, with the resources it would have painted from: its own, or those it
+// inherits.
 type UnparsedForm struct {
 	// ObjNum is the form's object number, 0 when its resource entry was not
 	// an indirect reference.
@@ -582,20 +585,24 @@ type UnparsedForm struct {
 	// the form states no usable /BBox, so where it paints is not known.
 	MinX, MinY, MaxX, MaxY float64
 	Unbounded              bool
+	// TooDeep is set when the form nests past [models.Limits.MaxFormDepth],
+	// and not when its content does not parse.
+	TooDeep bool
 }
 
 // NoteUnparsedForm records that the form XObject at objNum, drawn with
-// resources under the current CTM, has content the caller's walk could not
-// parse, when [Machine.RecordImageBoxes] is set. bbox and matrix are the
-// form's /BBox and /Matrix as resolved, nil when absent. The machine never
+// resources under the current CTM, has content the caller's walk did not read,
+// when [Machine.RecordImageBoxes] is set: tooDeep says why (see
+// [UnparsedForm.TooDeep]). bbox and matrix are the form's /BBox and /Matrix as
+// resolved, nil when absent. The machine never
 // descends into a form itself: the walker that does reports here what it
 // could not read, so that [Machine.ImageBoxes] is known to be missing what
 // such a form paints.
-func (m *Machine) NoteUnparsedForm(objNum int, resources ast.PdfDict, bbox, matrix ast.PdfArray) {
+func (m *Machine) NoteUnparsedForm(objNum int, resources ast.PdfDict, bbox, matrix ast.PdfArray, tooDeep bool) {
 	if !m.RecordImageBoxes {
 		return
 	}
-	form := UnparsedForm{ObjNum: objNum, Resources: resources}
+	form := UnparsedForm{ObjNum: objNum, Resources: resources, TooDeep: tooDeep}
 	if !document.UsableBox(bbox) {
 		form.Unbounded = true
 		m.unparsedForms = append(m.unparsedForms, form)
@@ -603,27 +610,16 @@ func (m *Machine) NoteUnparsedForm(objNum int, resources ast.PdfDict, bbox, matr
 	}
 	// The form's space maps to the page through /Matrix then the CTM
 	// (ISO 32000-1, 8.10.1), the identity when /Matrix is absent.
-	fm := [6]float64{1, 0, 0, 1, 0, 0}
-	if len(matrix) == len(fm) {
-		for i, v := range matrix {
-			fm[i] = document.Float(v)
-		}
-	}
-	ctm := m.Current().CTM
-	full := [6]float64{
-		float64(fm[0]*ctm[0]) + float64(fm[1]*ctm[2]),
-		float64(fm[0]*ctm[1]) + float64(fm[1]*ctm[3]),
-		float64(fm[2]*ctm[0]) + float64(fm[3]*ctm[2]),
-		float64(fm[2]*ctm[1]) + float64(fm[3]*ctm[3]),
-		float64(fm[4]*ctm[0]) + float64(fm[5]*ctm[2]) + ctm[4],
-		float64(fm[4]*ctm[1]) + float64(fm[5]*ctm[3]) + ctm[5],
+	full := geom.Matrix(m.Current().CTM)
+	if len(matrix) == len(full) {
+		full = matrixOf(matrix).Mul(full)
 	}
 	x0, y0 := document.Float(bbox[0]), document.Float(bbox[1])
 	x1, y1 := document.Float(bbox[2]), document.Float(bbox[3])
 	first := true
 	for _, corner := range [4][2]float64{{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}} {
-		x := float64(full[0]*corner[0]) + float64(full[2]*corner[1]) + full[4]
-		y := float64(full[1]*corner[0]) + float64(full[3]*corner[1]) + full[5]
+		p := full.Apply(geom.Point{X: corner[0], Y: corner[1]})
+		x, y := p.X, p.Y
 		if first {
 			form.MinX, form.MaxX, form.MinY, form.MaxY = x, x, y, y
 			first = false
@@ -665,21 +661,15 @@ func handleConcatMatrix(_ context.Context, _ *Machine, state *State, op content.
 	if len(op.Operands) != 6 {
 		return
 	}
-	a := document.Float(op.Operands[0])
-	b := document.Float(op.Operands[1])
-	c := document.Float(op.Operands[2])
-	d := document.Float(op.Operands[3])
-	e := document.Float(op.Operands[4])
-	f := document.Float(op.Operands[5])
+	state.CTM = [6]float64(matrixOf(op.Operands).Mul(geom.Matrix(state.CTM)))
+}
 
-	// New CTM = provided matrix × current CTM.
-	ctm := state.CTM
-	state.CTM[0] = float64(a*ctm[0]) + float64(b*ctm[2])
-	state.CTM[1] = float64(a*ctm[1]) + float64(b*ctm[3])
-	state.CTM[2] = float64(c*ctm[0]) + float64(d*ctm[2])
-	state.CTM[3] = float64(c*ctm[1]) + float64(d*ctm[3])
-	state.CTM[4] = float64(e*ctm[0]) + float64(f*ctm[2]) + ctm[4]
-	state.CTM[5] = float64(e*ctm[1]) + float64(f*ctm[3]) + ctm[5]
+// matrixOf returns the matrix of the six numbers of v.
+func matrixOf(v []ast.PdfObject) (m geom.Matrix) {
+	for i := range m {
+		m[i] = document.Float(v[i])
+	}
+	return m
 }
 
 var identityTextMatrix = [6]float64{1, 0, 0, 1, 0, 0}
@@ -1138,7 +1128,7 @@ func handleBDC(ctx context.Context, m *Machine, state *State, op content.Operati
 		state.SkipExtraction = true
 	}
 
-	m.MarkedContent = append(m.MarkedContent, mcState)
+	m.openMarkedContent(mcState)
 	if mcState.HasText {
 		m.PendingActualText = mcState.ActualText
 	}
@@ -1243,7 +1233,20 @@ func handleBMC(_ context.Context, m *Machine, state *State, op content.Operation
 			state.SkipExtraction = true
 		}
 	}
-	m.MarkedContent = append(m.MarkedContent, mcState)
+	m.openMarkedContent(mcState)
+}
+
+// openMarkedContent puts the sequence mc on the marked-content stack, with what
+// it takes from the sequences around it.
+func (m *Machine) openMarkedContent(mc MarkedContentState) {
+	mc.inHiddenOC = mc.IsHiddenOC
+	mc.inSkipped = mc.IsHiddenOC && !m.IgnoreOCVisibility || m.stripsArtifact(mc)
+	if n := len(m.MarkedContent); n > 0 {
+		around := &m.MarkedContent[n-1]
+		mc.inHiddenOC = mc.inHiddenOC || around.inHiddenOC
+		mc.inSkipped = mc.inSkipped || around.inSkipped
+	}
+	m.MarkedContent = append(m.MarkedContent, mc)
 }
 
 // stripsArtifact reports whether the extraction leaves out what the sequence
@@ -1323,16 +1326,8 @@ func (m *Machine) RestoreMarkedContent(snapshot []MarkedContentState) {
 // open. Deriving the flag afresh at every stack movement keeps the two
 // nestings from contaminating each other.
 func syncSkipExtraction(m *Machine, state *State) {
-	skip := false
-	for _, mc := range m.MarkedContent {
-		if mc.IsHiddenOC && !m.IgnoreOCVisibility {
-			skip = true
-		}
-		if m.stripsArtifact(mc) {
-			skip = true
-		}
-	}
-	state.SkipExtraction = skip
+	n := len(m.MarkedContent)
+	state.SkipExtraction = n > 0 && m.MarkedContent[n-1].inSkipped
 }
 
 func handleDesignatedMCPoint(_ context.Context, _ *Machine, _ *State, _ content.Operation) {

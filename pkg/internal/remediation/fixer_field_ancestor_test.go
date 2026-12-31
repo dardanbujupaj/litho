@@ -69,10 +69,10 @@ func TestFieldAncestorWalksClimbPastAnIntermediateField(t *testing.T) {
 	if ft := inheritedFieldType(ctx, doc, widget); ft != "Tx" {
 		t.Errorf("inheritedFieldType = %q, want Tx from the root field two hops up", ft)
 	}
-	if v := fieldValueText(ctx, doc, widget); v != "hello" {
+	if v, _ := fieldValueText(ctx, doc, widget); v != "hello" {
 		t.Errorf("fieldValueText = %q, want hello from the root field two hops up", v)
 	}
-	if f := fieldFlags(ctx, doc, widget); f != 2 {
+	if f, _ := fieldFlags(ctx, doc, widget); f != 2 {
 		t.Errorf("fieldFlags = %d, want 2 from the root field two hops up", f)
 	}
 	if !rendersOwnValue(ctx, doc, widget, "Widget") {
@@ -104,7 +104,7 @@ func TestFieldAncestorWalksStopOnACycle(t *testing.T) {
 	if ft := inheritedFieldType(ctx, doc, widget); ft != "" {
 		t.Errorf("inheritedFieldType = %q, want empty: no field in the cycle states /FT", ft)
 	}
-	if f := fieldFlags(ctx, doc, widget); f != 0 {
+	if f, _ := fieldFlags(ctx, doc, widget); f != 0 {
 		t.Errorf("fieldFlags = %d, want 0: no field in the cycle states /Ff", f)
 	}
 }

@@ -17,8 +17,8 @@ func vec(w, h float64, mods ...func(*Picture)) *Picture {
 	p := &Picture{Width: px(w), Height: px(h), Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 		half := r.Width / 2
 		return []typeset.Fragment{&typeset.Group{Opacity: 1, Content: []typeset.Fragment{
-			&typeset.Path{Ops: rectOps(typeset.Rect{X: r.X, Y: r.Y, Width: half, Height: r.Height}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}},
-			&typeset.Path{Ops: rectOps(typeset.Rect{X: r.X + half, Y: r.Y, Width: half, Height: r.Height}), Fill: &typeset.Fill{Color: typeset.Color{B: 1, A: 1}}},
+			&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X, Y: r.Y, Width: half, Height: r.Height}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}},
+			&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X + half, Y: r.Y, Width: half, Height: r.Height}), Fill: &typeset.Fill{Color: typeset.Color{B: 1, A: 1}}},
 		}}}
 	}}
 	for _, m := range mods {
@@ -230,7 +230,7 @@ func TestLayout_OuterFragmentsKeepTheFragment(t *testing.T) {
 func TestVector_TakesOverTheMakersCharge(t *testing.T) {
 	frags := make([]typeset.Fragment, 10_000)
 	for i := range frags {
-		frags[i] = &typeset.Path{Ops: rectOps(typeset.Rect{X: float64(i % 100), Y: float64(i / 100), Width: 1, Height: 1}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}
+		frags[i] = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: float64(i % 100), Y: float64(i / 100), Width: 1, Height: 1}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}
 	}
 	made := typeset.ContentCost(frags)
 	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
@@ -265,7 +265,7 @@ func TestVector_TakesOverTheMakersCharge(t *testing.T) {
 func TestVector_ChargesItsCopies(t *testing.T) {
 	frags := make([]typeset.Fragment, 10_000)
 	for i := range frags {
-		frags[i] = &typeset.Path{Ops: rectOps(typeset.Rect{X: float64(i % 100), Y: float64(i / 100), Width: 1, Height: 1}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}
+		frags[i] = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: float64(i % 100), Y: float64(i / 100), Width: 1, Height: 1}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}
 	}
 	made := typeset.ContentCost(frags)
 	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
@@ -295,7 +295,7 @@ func TestVector_CopiesALeafOnce(t *testing.T) {
 	const leaves = 10_000
 	frags := make([]typeset.Fragment, leaves)
 	for i := range frags {
-		frags[i] = &typeset.Path{Ops: rectOps(typeset.Rect{X: float64(i % 100), Y: float64(i / 100), Width: 1, Height: 1}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}
+		frags[i] = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: float64(i % 100), Y: float64(i / 100), Width: 1, Height: 1}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}
 	}
 	pic := &Picture{Width: px(100), Height: px(100),
 		Vector: func(context.Context, typeset.Rect) []typeset.Fragment { return frags },

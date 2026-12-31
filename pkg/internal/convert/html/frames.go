@@ -95,7 +95,7 @@ type frameSource struct {
 	// url is where the document came from, after redirects.
 	url string
 	err error
-	// code and effect are the warning's when err is set.
+	// code is the warning's when err is set.
 	code warn.Code
 }
 

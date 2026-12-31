@@ -18,8 +18,8 @@ const (
 )
 
 // function is a function of single values: the fewest and the most arguments
-// it takes, -1 for any number, and what computes it. Inside SUMPRODUCT it
-// reads each of its ranges element by element ([elementwise]).
+// it takes, -1 for any number, and what computes it. Of an array where it takes
+// one value it computes each element ([formulaEval.elementwise]).
 type function struct {
 	least, most int
 	compute     func(a *arguments) fval
@@ -445,6 +445,7 @@ func numberFunctionOf(fn string) function {
 			return numberValue(math.Trunc(x / y))
 		}}
 	case "FACT":
+		// 171! is past the largest float64.
 		return within(func(x float64) bool { return x >= 0 && x < 171 }, func(x float64) float64 {
 			n := 1.0
 			for i := 2.0; i <= x; i++ {

@@ -15,6 +15,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/parser"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // typedValue is one value veraPDF judges once more than the object sweep does,
@@ -173,10 +174,9 @@ func (v typedValue) holds(violation error) bool {
 // a string fails the test once more there. The limits are judged on the value
 // itself and are restated there.
 //
-// The walks are bounded: the outline and the structure tree visit each
-// indirect object once, the structure tree and the inheritance of a box stop
-// at [maxStructTreeWalkDepth] and [document.MaxPageTreeDepth], and the name tree walk
-// is bounded as [document.WalkNameTree] states.
+// The outline and the structure tree visit each indirect object once. The
+// inheritance of a box stops at [document.MaxPageTreeDepth], and the name tree
+// walk is bounded as [document.WalkNameTree] states.
 //
 // # Corpus evidence
 //
@@ -285,9 +285,7 @@ func structureValues(ctx context.Context, vctx *validationCtx, catalogSite prope
 		}
 	}
 
-	w := structValueWalk{doc: doc, seen: make(map[int]bool)}
-	w.children(ctx, rootSite, root, 0)
-	values = append(values, w.values...)
+	values = append(values, structElementValues(ctx, doc, rootSite, root)...)
 	return append(values, structParentLangValues(ctx, vctx, root)...)
 }
 
@@ -300,20 +298,16 @@ func structureValues(ctx context.Context, vctx *validationCtx, catalogSite prope
 // entry holding a /T (PDFormField.getChildFormFields); each once when written
 // as an indirect object. A /Kids array written as an object of its own is read
 // once too ([document.VisitedBefore]): its direct kids can each name it again,
-// and read anew wherever it is reached it fans out 2^depth. The field descent
-// stops at [maxFieldTreeDepth].
+// and read anew wherever it is reached it fans out 2^depth.
 func structParentLangValues(ctx context.Context, vctx *validationCtx, root ast.PdfDict) []typedValue {
 	doc := vctx.doc
 	parents := make(map[int]ast.PdfObject)
-	if tree, ok := root["ParentTree"]; ok {
-		err := document.WalkNumberTree(ctx, doc, tree, func(int) {}, func(key int, value ast.PdfObject) {
-			if _, seen := parents[key]; !seen {
-				parents[key] = value
-			}
-		})
-		if err != nil {
-			doc.Logger.Debug("compliance.file_structure: cannot walk /ParentTree", "error", err)
+	if err := document.WalkNumberTree(ctx, doc, root["ParentTree"], func(int) {}, func(key int, value ast.PdfObject) {
+		if parents[key] == nil {
+			parents[key] = value
 		}
+	}); err != nil {
+		doc.Logger.Debug("compliance: cannot read the whole /ParentTree", "error", err)
 	}
 	if len(parents) == 0 {
 		return nil
@@ -371,113 +365,100 @@ func structParentLangValues(ctx context.Context, vctx *validationCtx, root ast.P
 	clear(seen)
 	acroForm, _ := document.ResolveDict(ctx, doc, vctx.catalog["AcroForm"]) // Best-effort: an unreadable /AcroForm holds no field.
 	fields, _ := document.ResolveArray(ctx, doc, acroForm["Fields"])        // Best-effort: unreadable /Fields hold no field.
-	var visit func(raw ast.PdfObject, depth int)
-	visit = func(raw ast.PdfObject, depth int) {
-		if depth > maxFieldTreeDepth || ctx.Err() != nil {
-			return
-		}
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], raw ast.PdfObject) bool {
 		field, ok := reach(raw, "structure element /Lang of a form field")
-		if !ok {
-			return
-		}
-		// A /Kids array written as an object of its own is read once, as a
-		// field is: its direct kids can each name it again.
-		if document.VisitedBefore(field["Kids"], seen) {
-			return
+		if !ok || document.VisitedBefore(field["Kids"], seen) {
+			return true
 		}
 		kids, _ := document.ResolveArray(ctx, doc, field["Kids"]) // Best-effort: unreadable /Kids hold no field.
 		for _, kid := range kids {
 			if kidDict, err := document.ResolveDict(ctx, doc, kid); err == nil && knownKey(kidDict, "T") {
-				visit(kid, depth+1)
+				s.Push(kid)
 			}
 		}
-	}
-	for _, field := range fields {
-		visit(field, 0)
-	}
+		return true
+	}, fields...)
 	return values
 }
 
-// structValueWalk collects the values [structureValues] returns from the
-// structure elements below one node.
-type structValueWalk struct {
-	doc    *document.Document
-	seen   map[int]bool
-	values []typedValue
-}
-
-// children visits the structure elements the /K of node, whose site is site,
-// names at depth levels below the root: the dictionary /K holds, or each
-// dictionary of the array it holds, that has no /Type or /Type /StructElem
-// (TaggedPDFHelper.getStructChildren).
-func (w *structValueWalk) children(ctx context.Context, site propertyListSite, node ast.PdfDict, depth int) {
-	if depth > maxStructTreeWalkDepth || ctx.Err() != nil {
-		return
+// structElementValues returns the values [structureValues] reads from the
+// structure elements below root, whose site is site: the dictionary a node's /K
+// holds, or each dictionary of the array it holds, that has no /Type or /Type
+// /StructElem (TaggedPDFHelper.getStructChildren), an element before its kids.
+// An element is read once, and so is a /K array written as an object of its
+// own: its direct elements can each name it again as their /K.
+func structElementValues(ctx context.Context, doc *document.Document, site propertyListSite, root ast.PdfDict) []typedValue {
+	type node struct {
+		raw  ast.PdfObject
+		site propertyListSite
 	}
-	raw := node["K"]
-	k, err := document.ResolveObject(ctx, w.doc, raw)
-	if err != nil {
-		return
-	}
-	switch kids := k.(type) {
-	case ast.PdfDict:
-		w.element(ctx, site.child("K", raw), raw, kids, depth)
-	case ast.PdfArray:
-		// An array written as an object of its own is walked once, as an
-		// element is: its direct elements can each name it again as their /K.
-		if document.VisitedBefore(raw, w.seen) {
+	var values []typedValue
+	seen := make(map[int]bool)
+	pushKids := func(s *treewalk.Stack[node], site propertyListSite, elem ast.PdfDict) {
+		raw := elem["K"]
+		k, err := document.ResolveObject(ctx, doc, raw)
+		if err != nil {
 			return
 		}
-		for _, kid := range kids {
-			// An element can list every cell of a large table as its kids,
-			// and a lookup the ended context fails only moves on to the
-			// next one.
-			if ctx.Err() != nil {
+		switch kids := k.(type) {
+		case ast.PdfDict:
+			if _, isRef := raw.(ast.PdfIndirectRef); !isRef && len(site.keys) > 0 && site.keys[len(site.keys)-1] == "K" {
+				// The sites below share the keys, "K" at each level, which
+				// [propertyListSite.child] would copy at each one.
+				s.Push(node{raw, propertyListSite{objNum: site.objNum, keys: append(site.keys, "K")}})
 				return
 			}
-			elem, err := document.ResolveDict(ctx, w.doc, kid)
-			if err != nil || elem == nil {
-				continue
+			s.Push(node{raw, site.child("K", raw)})
+		case ast.PdfArray:
+			if document.VisitedBefore(raw, seen) {
+				return
 			}
-			// A dictionary written in the array has no site the parser
-			// records; see [typedValues].
-			var elemSite propertyListSite
-			if ref, ok := kid.(ast.PdfIndirectRef); ok {
-				elemSite = propertyListSite{objNum: ref.ObjectNum}
+			for _, kid := range kids {
+				// A dictionary written in the array has no site the parser
+				// records; see [typedValues].
+				var kidSite propertyListSite
+				if ref, ok := kid.(ast.PdfIndirectRef); ok {
+					kidSite = propertyListSite{objNum: ref.ObjectNum}
+				}
+				s.Push(node{kid, kidSite})
 			}
-			w.element(ctx, elemSite, kid, elem, depth)
 		}
 	}
-}
-
-// element collects the values of the structure element elem, written as raw
-// at site, and visits its children, unless elem is no structure element or an
-// indirect object already visited.
-func (w *structValueWalk) element(ctx context.Context, site propertyListSite, raw ast.PdfObject, elem ast.PdfDict, depth int) {
-	if typ, _ := document.ResolveName(ctx, w.doc, elem["Type"]); typ != "" && typ != "StructElem" {
-		return
-	}
-	if ref, ok := raw.(ast.PdfIndirectRef); ok {
-		if w.seen[ref.ObjectNum] {
-			return
+	rootRead := false
+	treewalk.Walk(ctx, func(s *treewalk.Stack[node], n node) bool {
+		if !rootRead {
+			rootRead = true
+			pushKids(s, n.site, root)
+			return true
 		}
-		w.seen[ref.ObjectNum] = true
-	}
-	if v, ok := entryValue(ctx, w.doc, site, elem, "S", "structure element /S"); ok {
-		if _, isName := v.value.(ast.PdfName); isName {
-			v.unicodeName = true
-			w.values = append(w.values, v)
+		elem, err := document.ResolveDict(ctx, doc, n.raw)
+		if err != nil || elem == nil {
+			return true
 		}
-	}
-	for _, key := range []ast.PdfName{"Lang", "ActualText", "Alt"} {
-		if v, ok := entryString(ctx, w.doc, site, elem, key, "structure element /"+string(key)); ok {
-			// Only the /Lang is a CosTextString: veraPDF's CosActualText and
-			// CosAlt derive from CosString directly.
-			v.textString = key == "Lang"
-			w.values = append(w.values, v)
+		if typ, _ := document.ResolveName(ctx, doc, elem["Type"]); typ != "" && typ != "StructElem" {
+			return true
 		}
-	}
-	w.children(ctx, site, elem, depth+1)
+		if document.VisitedBefore(n.raw, seen) {
+			return true
+		}
+		if v, ok := entryValue(ctx, doc, n.site, elem, "S", "structure element /S"); ok {
+			if _, isName := v.value.(ast.PdfName); isName {
+				v.unicodeName = true
+				values = append(values, v)
+			}
+		}
+		for _, key := range []ast.PdfName{"Lang", "ActualText", "Alt"} {
+			if v, ok := entryString(ctx, doc, n.site, elem, key, "structure element /"+string(key)); ok {
+				// Only the /Lang is a CosTextString: veraPDF's CosActualText and
+				// CosAlt derive from CosString directly.
+				v.textString = key == "Lang"
+				values = append(values, v)
+			}
+		}
+		pushKids(s, n.site, elem)
+		return true
+	}, node{site: site})
+	return values
 }
 
 // pageBoxes lists the page boundaries of ISO 32000-1, 14.11.2, which veraPDF

@@ -14,12 +14,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/fieldname"
 )
 
-// maxHoistDepth caps how deep [hoistStreams] descends into an appearance
-// built in memory. Anti-DoS guard, not spec-mandated: the appearances litho
-// synthesises nest a transparency group form one level below the appearance,
-// so 16 is far past anything they hold.
-const maxHoistDepth = 16
-
 // AnnotationBake is one annotation [BakeAnnotations] draws into its page.
 type AnnotationBake struct {
 	// Index is the annotation's position in the page's /Annots array.
@@ -191,7 +185,7 @@ func bakedForm(alloc *writer.ObjAllocator, stream ast.PdfStream, ref ast.PdfIndi
 	if ref.ObjectNum == 0 {
 		// An appearance built in memory, which can hold a stream directly
 		// where the file format needs a reference (ISO 32000-1, 7.3.8.1).
-		if dict, ok := hoistStreams(alloc, form.Dict, 0).(ast.PdfDict); ok {
+		if dict, ok := hoistStreams(alloc, form.Dict).(ast.PdfDict); ok {
 			form = ast.NewLazyStream(dict, form.Bytes)
 		}
 	}
@@ -200,22 +194,21 @@ func bakedForm(alloc *writer.ObjAllocator, stream ast.PdfStream, ref ast.PdfIndi
 
 // hoistStreams returns obj with every stream it holds directly, at any depth
 // below obj, replaced by a reference to a new object holding it. obj itself
-// is not replaced.
-func hoistStreams(alloc *writer.ObjAllocator, obj ast.PdfObject, depth int) ast.PdfObject {
-	if depth > maxHoistDepth {
-		return obj
-	}
+// is not replaced. It goes as deep as obj nests directly, which the parser
+// bounds for what comes from a file: a stream left in place could not be read
+// back.
+func hoistStreams(alloc *writer.ObjAllocator, obj ast.PdfObject) ast.PdfObject {
 	switch v := obj.(type) {
 	case ast.PdfDict:
 		out := make(ast.PdfDict, len(v))
 		for _, k := range slices.Sorted(maps.Keys(v)) {
-			out[k] = hoistStreams(alloc, hoistOne(alloc, v[k], depth), depth+1)
+			out[k] = hoistStreams(alloc, hoistOne(alloc, v[k]))
 		}
 		return out
 	case ast.PdfArray:
 		out := make(ast.PdfArray, len(v))
 		for i, e := range v {
-			out[i] = hoistStreams(alloc, hoistOne(alloc, e, depth), depth+1)
+			out[i] = hoistStreams(alloc, hoistOne(alloc, e))
 		}
 		return out
 	}
@@ -225,12 +218,12 @@ func hoistStreams(alloc *writer.ObjAllocator, obj ast.PdfObject, depth int) ast.
 // hoistOne writes obj as its own object when it is a stream, after hoisting
 // what its dictionary holds, and returns the reference; anything else comes
 // back as it is.
-func hoistOne(alloc *writer.ObjAllocator, obj ast.PdfObject, depth int) ast.PdfObject {
+func hoistOne(alloc *writer.ObjAllocator, obj ast.PdfObject) ast.PdfObject {
 	s, ok := obj.(ast.PdfStream)
 	if !ok {
 		return obj
 	}
-	if dict, ok := hoistStreams(alloc, s.Dict, depth+1).(ast.PdfDict); ok {
+	if dict, ok := hoistStreams(alloc, s.Dict).(ast.PdfDict); ok {
 		s = ast.NewLazyStream(dict, s.Bytes)
 	}
 	return alloc.Alloc(s)

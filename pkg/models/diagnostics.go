@@ -23,8 +23,7 @@ type UnreadablePage struct {
 	// ObjectNum is the object number of the kid, 0 for one written directly
 	// in its parent's /Kids array.
 	ObjectNum int `json:"objectNum"`
-	// Reason says, in a stable sentence, what kept the kid from reading:
-	// the damage, or the limit it passes.
+	// Reason says, in a stable sentence, what kept the kid from reading.
 	Reason string `json:"reason"`
 }
 
@@ -39,8 +38,8 @@ type SkippedContent struct {
 	// ObjectNum is the object number of the part, 0 for a stream written
 	// directly in the page's /Contents.
 	ObjectNum int `json:"objectNum"`
-	// Reason says, in a stable sentence, what kept the part from reading:
-	// the damage, or the limit it passes.
+	// Reason says, in a stable sentence, what damage kept the part from
+	// reading.
 	Reason string `json:"reason"`
 }
 

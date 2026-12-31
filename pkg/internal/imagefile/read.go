@@ -36,10 +36,11 @@ type Options struct {
 	// sentence each, omitted set for content left out rather than printed
 	// differently; nil for none.
 	Warn func(msg string, omitted bool)
-	// Skip receives the error of a page of a TIFF file that is left out:
-	// one that does not read, or past the pixel cap, beside others that
-	// read. Such a page fails the file when Skip is nil, when no page reads
-	// and when limits.Stops holds for its error.
+	// Skip receives the error of a page of a TIFF file that is left out: one
+	// that does not read, beside others that read. Such a page fails the file
+	// when Skip is nil, when no page reads and when limits.Stops holds for its
+	// error, as it does for a page past the pixel cap: a page a limit refuses
+	// is never left out.
 	Skip func(err error)
 }
 

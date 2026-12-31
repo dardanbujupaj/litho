@@ -113,8 +113,8 @@
     "why": "The file cut in half: its picture's data ends early, so it does not read as its format."
   },
   "truncated-jp2": {
-    "result": "ErrConvertMalformed",
-    "why": "A JP2 file cut in half: its codestream box declares more bytes than remain."
+    "result": "pdf",
+    "why": "A JP2 file cut in half: its headers read, so the part of the picture that arrived is drawn, with a warning."
   },
   "truncated-jpeg": {
     "result": "pdf",

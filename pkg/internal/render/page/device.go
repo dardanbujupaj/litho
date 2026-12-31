@@ -56,7 +56,8 @@ func region(b models.RenderBox, pg *document.Page) ast.PdfArray {
 // viewer reads it ([document.Page.ViewedBox]) scaled by dpi/72 and its
 // /UserUnit, then turned clockwise by its /Rotate (ISO 32000-1, 7.7.3.3,
 // Table 30). The raster holds the turned box, each side rounded up to whole
-// pixels as pdftoppm rounds it.
+// pixels as pdftoppm rounds it. A dpi that is not positive and finite is
+// [ErrInvalidOptions], and a side past [math.MaxInt32] pixels [ErrTooLarge].
 func PageGeometry(pg *document.Page, dpi float64) (Geometry, error) {
 	return BoxGeometry(pg, models.RenderCropBox, dpi)
 }

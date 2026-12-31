@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gotenberg/litho/pkg/internal/semantics"
+	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -275,7 +275,7 @@ func TestReconstructText_WithBeads(t *testing.T) {
 		{Text: "A", X: 100, Y: 500, Width: 10, FontSize: 12},
 		{Text: "B", X: 100, Y: 480, Width: 10, FontSize: 12},
 	}
-	beads := []semantics.Bead{
+	beads := []document.Bead{
 		{Rect: [4]float64{50, 450, 200, 550}},
 	}
 	got := ReconstructText(context.Background(), in, beads)

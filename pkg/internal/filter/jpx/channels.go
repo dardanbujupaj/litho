@@ -2,6 +2,7 @@ package jpx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -31,7 +32,7 @@ type Colour struct {
 	// aliases the bytes the image was read from.
 	ICC []byte
 	// Lab holds the parameters of an enumerated CIELab specification, and is
-	// nil otherwise.
+	// nil otherwise. Specifications may share it: it must not be modified.
 	Lab *LabParams
 }
 
@@ -70,31 +71,75 @@ func DefaultLab(depths [3]int) LabParams {
 	}
 }
 
-// rankColours returns the colour specifications in the order ISO 32000-1,
+// rankColours reads the Colour Specification boxes of header, the contents of
+// a JP2 Header box whose box headers are sound, in the order ISO 32000-1,
 // 7.4.9 has a PDF reader try them: highest precedence first, then best
 // approximation, 1 being accurate and 4 poor (ISO/IEC 15444-2, M.11.7.2), and
 // file order among equals. A JP2 file sets both fields to 0 (T.800, I.5.3.3),
 // which keeps its boxes in file order, the first being the one a JP2 reader
 // uses (I.3.3).
-func rankColours(specs []colourSpec) []Colour {
-	ranked := slices.Clone(specs)
-	slices.SortStableFunc(ranked, func(a, b colourSpec) int {
-		if a.Precedence != b.Precedence {
-			return b.Precedence - a.Precedence
+//
+// It counts the boxes of each rank, then puts each in its place: a box may
+// take 11 bytes, and a list of them to sort many times that.
+func rankColours(header []byte) ([]Colour, error) {
+	var at [precedences * approximationRanks]int
+	total := 0
+	for b := range eachBox(header) { //nolint:errcheck // The caller has checked the box headers: no error comes.
+		if b.Type != BoxColour {
+			continue
 		}
-		return approximationRank(a.Approximation) - approximationRank(b.Approximation)
-	})
-	colours := make([]Colour, len(ranked))
-	for i, c := range ranked {
-		switch c.Method {
-		case methodEnumerated:
-			colours[i].Enumerated = intconv.Clamp(c.EnumCS)
-			colours[i].Lab = c.lab
-		case methodICC, methodAnyICC:
-			colours[i].ICC = c.profile
+		c, ok, err := readColour(b.Body)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			at[c.rank()]++
+			total++
 		}
 	}
-	return colours
+	if total == 0 {
+		return nil, nil
+	}
+	next := 0
+	for rank, n := range at {
+		at[rank] = next
+		next += n
+	}
+	colours := make([]Colour, total)
+	for b := range eachBox(header) { //nolint:errcheck // As above.
+		if b.Type != BoxColour {
+			continue
+		}
+		c, ok, _ := readColour(b.Body) //nolint:errcheck // Read once already.
+		if !ok {
+			continue
+		}
+		rank := c.rank()
+		colour := &colours[at[rank]]
+		at[rank]++
+		if c.Method != methodEnumerated {
+			colour.ICC = c.Params
+			continue
+		}
+		colour.Enumerated = intconv.Clamp(c.EnumCS)
+		if c.EnumCS == ColourCIELab {
+			colour.Lab = readLabEP(c.Params[4:])
+		}
+	}
+	return colours, nil
+}
+
+// precedences and approximationRanks are the values PREC, a signed byte, and
+// [approximationRank] take.
+const (
+	precedences        = 256
+	approximationRanks = 5
+)
+
+// rank returns the place of c's PREC and APPROX in the order of
+// [rankColours], from 0.
+func (c ColourSpec) rank() int {
+	return (127-c.Precedence)*approximationRanks + approximationRank(c.Approximation) - 1
 }
 
 // approximationRank orders APPROX values best first. The JP2 value 0 and the
@@ -103,7 +148,7 @@ func approximationRank(approx int) int {
 	if approx >= 1 && approx <= 4 {
 		return approx
 	}
-	return 5
+	return approximationRanks
 }
 
 // Channel types, T.800 Table I.16.
@@ -256,7 +301,23 @@ func gcd(a, b int) int {
 // sample is decoded. Channels or data Render cannot decode fail with
 // [ErrMalformed], [ErrUnsupported] or [ErrLimit]. Cancelling ctx stops the
 // decoding with its error.
+//
+// Render says nothing of coded data the image lacks: [Image.RenderChecked]
+// does.
 func (img *Image) Render(ctx context.Context, chs []Channel, conv func(v int32, precision int, signed bool) byte) ([]byte, error) {
+	out, err := img.RenderChecked(ctx, chs, conv)
+	if errors.Is(err, ErrPartial) {
+		return out, nil
+	}
+	return out, err
+}
+
+// RenderChecked is [Image.Render], except that samples decoded without all of
+// their coded data come back with an error wrapping [ErrPartial]: a caller can
+// then tell them from a whole image. A tile's missing packets leave its
+// samples coarser than the image coded them, or at the middle of their range,
+// and a missing tile leaves zero bytes. Any other error comes without samples.
+func (img *Image) RenderChecked(ctx context.Context, chs []Channel, conv func(v int32, precision int, signed bool) byte) ([]byte, error) {
 	if err := img.checkChannels(chs); err != nil {
 		return nil, err
 	}
@@ -276,7 +337,7 @@ func (img *Image) Render(ctx context.Context, chs []Channel, conv func(v int32, 
 			grids[c] = img.grid(c)
 		}
 	}
-	err := img.decodeTiles(ctx, func(c int, tc *tileComponent) error {
+	partial, err := img.decodeTiles(ctx, func(c int, tc *tileComponent) error {
 		if len(mine[c]) == 0 {
 			return nil
 		}
@@ -284,6 +345,9 @@ func (img *Image) Render(ctx context.Context, chs []Channel, conv func(v int32, 
 	})
 	if err != nil {
 		return nil, err
+	}
+	if partial > 0 {
+		return out, fmt.Errorf("%w: %d of %d tiles", ErrPartial, partial, len(img.cs.tiles))
 	}
 	return out, nil
 }

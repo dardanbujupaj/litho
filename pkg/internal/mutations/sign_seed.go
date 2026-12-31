@@ -61,11 +61,6 @@ const (
 // attribute (ETSI EN 319 122-1, 5.2.9) to meet them.
 const maxSeedVersion = 2
 
-// maxLockDepth bounds the field tree [lockFields] walks. Anti-DoS guard, not
-// spec-mandated: ISO 32000-1, 12.7.3.1 makes the fields a tree of a handful of
-// levels in real forms, and the walk also visits each field once.
-const maxLockDepth = 64
-
 // applySeedValues reconciles info with sv, the seed value dictionary of the
 // signature field named field (ISO 32000-1, 12.7.4.5, Table 234): an entry
 // whose /Ff bit is set is a requirement the signature meets or the signing is
@@ -444,14 +439,13 @@ func lockFields(ctx context.Context, alloc *writer.ObjAllocator, doc *document.D
 	}
 
 	// prefix stands for the parent's fully qualified name: where it stands
-	// against the names listed, the place it is built from for a message,
-	// whether it is empty, and the periods it holds.
+	// against the names listed, the place it is built from for a message, and
+	// whether it is empty.
 	type node struct {
 		obj    ast.PdfObject
 		prefix fieldname.Cursor
 		path   *fieldname.Path
 		empty  bool
-		dots   int
 		named  bool // the node or an ancestor is in names
 	}
 	listed, partials := fieldname.NewTargets(names...), fieldname.NewPartials(ctx, doc)
@@ -480,14 +474,11 @@ func lockFields(ctx context.Context, alloc *writer.ObjAllocator, doc *document.D
 			continue
 		}
 		_, hasT := field["T"]
-		name, path, empty, dots := top.prefix, top.path, top.empty, top.dots
+		name, path, empty := top.prefix, top.path, top.empty
 		if hasT {
 			if partial := partials.Of(top.obj, field); partial != "" {
 				name, path = listed.Child(name, partial), path.Child(partial)
-				if !empty {
-					dots++
-				}
-				empty, dots = false, dots+strings.Count(partial, ".")
+				empty = false
 			}
 		}
 		named := top.named || (hasT && listed.Equal(name))
@@ -511,9 +502,6 @@ func lockFields(ctx context.Context, alloc *writer.ObjAllocator, doc *document.D
 			// (ISO 32000-1, 12.7.3.1), and the walk ends there.
 			continue
 		}
-		if dots >= maxLockDepth {
-			continue
-		}
 		kidsObj, ok := field["Kids"]
 		if !ok || document.VisitedBefore(kidsObj, visited) {
 			continue
@@ -523,7 +511,7 @@ func lockFields(ctx context.Context, alloc *writer.ObjAllocator, doc *document.D
 			continue
 		}
 		for _, kid := range slices.Backward(kids) {
-			stack = append(stack, node{obj: kid, prefix: name, path: path, empty: empty, dots: dots, named: named})
+			stack = append(stack, node{obj: kid, prefix: name, path: path, empty: empty, named: named})
 		}
 	}
 

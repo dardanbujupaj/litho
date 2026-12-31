@@ -2,6 +2,10 @@ package odt
 
 import (
 	"context"
+	"encoding/xml"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -9,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/odf"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -351,6 +356,137 @@ func TestConvert_TrackedChangesMoves(t *testing.T) {
 		}
 		if st.TextDecoration != tc.deco || st.TextDecorationStyle != tc.style || st.Color != tc.color {
 			t.Errorf("%q: decoration %v (%v) in %v; want %v (%v) in %v", tc.text, st.TextDecoration, st.TextDecorationStyle, st.Color, tc.deco, tc.style, tc.color)
+		}
+	}
+}
+
+// TestChangeMark_Open keeps the changes open in the order they opened,
+// whatever the order they close in.
+func TestChangeMark_Open(t *testing.T) {
+	t.Parallel()
+	b := &builder{changeMarks: map[string]changeMark{"a": {}, "b": {}, "c": {}}}
+	for _, step := range []struct{ mark, id, last string }{
+		{"change-start", "a", "a"},
+		{"change-start", "b", "b"},
+		{"change-start", "c", "c"},
+		{"change-end", "b", "c"},
+		{"change-end", "c", "a"},
+		{"change-start", "a", "a"},
+		{"change-end", "x", "a"},
+		{"change-end", "a", ""},
+		{"change-end", "a", ""},
+	} {
+		b.changeMark(&odf.Element{Name: xmlName(odf.NSText, step.mark), Attr: []xml.Attr{xmlAttr(odf.NSText, "change-id", step.id)}})
+		last := ""
+		if n := len(b.openChanges); n > 0 {
+			last = b.openChanges[n-1]
+		}
+		if last != step.last {
+			t.Fatalf("after %s of %s: %q is open last, want %q", step.mark, step.id, last, step.last)
+		}
+	}
+}
+
+// allocated returns the bytes f allocates. A test that calls it does not
+// run in parallel, so that the count is f's own.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// TestResolveChanges_CostFollowsTheChanges keeps the views from copying a
+// paragraph, or the body, once a change.
+func TestResolveChanges_CostFollowsTheChanges(t *testing.T) {
+	const n = 4000
+	shapes := []struct {
+		name, kind, content, open, change, close string
+		view                                     models.TrackedChanges
+	}{
+		{"text put back in a paragraph", "deletion", "<text:p>x</text:p>", "<text:p>", `a<text:change text:change-id="ID"/>`, "</text:p>", models.TrackedChangesMarked},
+		{"paragraphs put back", "deletion", "<text:p>x</text:p><text:p>y</text:p>", "<text:p>", `a <text:change text:change-id="ID"/>`, "</text:p>", models.TrackedChangesMarked},
+		{"text cut from a paragraph", "insertion", "", "<text:p>", `a<text:change-start text:change-id="ID"/>b<text:change-end text:change-id="ID"/>`, "</text:p>", models.TrackedChangesRejected},
+		{"paragraph breaks cut", "insertion", "", "", `<text:p>a<text:change-start text:change-id="ID"/>b</text:p><text:p>c<text:change-end text:change-id="ID"/>d</text:p>`, "", models.TrackedChangesRejected},
+	}
+	for _, s := range shapes {
+		var regions, body strings.Builder
+		for i := range n {
+			id := "c" + strconv.Itoa(i)
+			regions.WriteString(region(id, s.kind, "A", s.content))
+			body.WriteString(strings.ReplaceAll(s.change, "ID", id))
+		}
+		b := newTestBuilder(t, doc{body: "<text:tracked-changes>" + regions.String() + "</text:tracked-changes>" + s.open + body.String() + s.close})
+		el := odfBody(b)
+		got := allocated(func() {
+			if _, err := resolveChanges(context.Background(), el, s.view, b.rowTracked); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if got > n*4096 {
+			t.Errorf("%s: %d changes allocate %d bytes", s.name, n, got)
+		}
+	}
+}
+
+// A reference at the start of a paragraph a change cuts stays, though it is
+// no text of its own.
+func TestConvert_ReferenceBeforeACut(t *testing.T) {
+	t.Parallel()
+	body := `<text:tracked-changes>` + region("c1", "deletion", "A", "<text:p>foo</text:p><text:p>bar</text:p>") + `</text:tracked-changes>` +
+		`<text:p><text:bookmark-ref text:ref-name="x">Section 2</text:bookmark-ref><text:change-start text:change-id="c1"/>foo</text:p><text:p>bar<text:change-end text:change-id="c1"/> rest</text:p>`
+	if got, want := docText(convertDoc(t, doc{body: body}.flat(), office.Options{TrackedChanges: models.TrackedChangesAccepted})), "Section 2 rest"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// Text one change inserted and another deleted was not there before them:
+// the rejected view leaves it out and the marked one shows it.
+func TestConvert_InsertedThenDeleted(t *testing.T) {
+	t.Parallel()
+	body := `<text:tracked-changes><text:changed-region text:id="c1"><text:deletion><office:change-info><dc:creator>B</dc:creator></office:change-info><text:p>gone</text:p></text:deletion>` +
+		`<text:insertion><office:change-info><dc:creator>A</dc:creator></office:change-info></text:insertion></text:changed-region></text:tracked-changes>` +
+		`<text:p>x<text:change text:change-id="c1"/>y</text:p>`
+	for view, want := range map[models.TrackedChanges]string{models.TrackedChangesRejected: "xy", models.TrackedChangesMarked: "xgoney"} {
+		if got := docText(convertDoc(t, doc{body: body}.flat(), office.Options{TrackedChanges: view})); got != want {
+			t.Errorf("view %v: %q, want %q", view, got, want)
+		}
+	}
+}
+
+// TestChanges_MarginReported reports the changes a header tracks where the
+// view asks for another text than the header prints.
+func TestChanges_MarginReported(t *testing.T) {
+	tracked := func(kind string) string {
+		return `<text:tracked-changes>` + region("c1", kind, "A", "") + `</text:tracked-changes>`
+	}
+	const span = `<text:p>a<text:change-start text:change-id="c1"/>b<text:change-end text:change-id="c1"/></text:p>`
+	const point = `<text:p>a<text:change text:change-id="c1"/></text:p>`
+	views := []models.TrackedChanges{models.TrackedChangesAccepted, models.TrackedChangesRejected, models.TrackedChangesMarked}
+	for name, tc := range map[string]struct {
+		header string
+		want   [3]bool
+	}{
+		"none":             {`<text:p>a</text:p>`, [3]bool{}},
+		"insertion":        {tracked("insertion") + span, [3]bool{false, true, true}},
+		"deletion":         {tracked("deletion") + point, [3]bool{false, true, true}},
+		"deletion in text": {tracked("deletion") + span, [3]bool{true, true, true}},
+		"format":           {tracked("format-change") + span, [3]bool{false, false, true}},
+	} {
+		d := doc{
+			autoStyles: `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="10cm" fo:page-height="10cm" fo:margin="1cm"/></style:page-layout>`,
+			masters:    `<style:master-page style:name="Standard" style:page-layout-name="pm1"><style:header>` + tc.header + `</style:header></style:master-page>`,
+			body:       `<text:p>x</text:p>`,
+		}
+		for i, view := range views {
+			res := convertDoc(t, d.pack(t), office.Options{TrackedChanges: view})
+			got := slices.ContainsFunc(res.Warnings, func(w typeset.Warning) bool {
+				return w.Message == "the tracked changes of a header or footer are not applied"
+			})
+			if got != tc.want[i] {
+				t.Errorf("%s, view %d: warnings %+v, want the changes reported: %v", name, view, res.Warnings, tc.want[i])
+			}
 		}
 	}
 }

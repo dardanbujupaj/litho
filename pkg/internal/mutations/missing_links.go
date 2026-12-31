@@ -372,32 +372,24 @@ func layoutStructTreeRoot(ctx context.Context, doc *document.Document) ast.PdfDi
 }
 
 // collect walks the structure tree from kids and records each Link element
-// that holds no object reference. Each element is read once, at most
-// [maxStructTreeDepth] deep.
+// that holds no object reference. Each element is read once.
 func (t *linkTags) collect(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, kids ast.PdfObject) {
 	visited := make(map[int]bool)
-	var walk func(obj ast.PdfObject, depth int)
-	walk = func(obj ast.PdfObject, depth int) {
-		if depth > maxStructTreeDepth || ctx.Err() != nil {
-			return
+	// ctx alone ends the walk early, and the caller checks it.
+	_ = document.Descend(ctx, structKidListOnce(ctx, alloc, doc, kids, visited), struct{}{}, func(node ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		if arr, ok := node.(ast.PdfArray); ok {
+			return arr, down, nil
 		}
-		if arr, ok := obj.(ast.PdfArray); ok {
-			for _, kid := range arr {
-				walk(kid, depth+1)
-			}
-			return
+		ref, isRef := node.(ast.PdfIndirectRef)
+		if !isRef || document.VisitedBefore(ref, visited) {
+			return nil, down, nil
 		}
-		ref, isRef := obj.(ast.PdfIndirectRef)
-		if !isRef || visited[ref.ObjectNum] {
-			return
-		}
-		visited[ref.ObjectNum] = true
 		elem, err := resolveDictAllocFirst(ctx, alloc, doc, ref)
 		if err != nil || elem == nil {
-			return
+			return nil, down, nil //nolint:nilerr // An unresolvable kid is null (ISO 32000-1, 7.3.10).
 		}
 		if kind, _ := document.ResolveName(ctx, doc, elem["Type"]); kind != "" && kind != "StructElem" {
-			return
+			return nil, down, nil
 		}
 		if role, _ := document.ResolveName(ctx, doc, elem["S"]); role == "Link" {
 			if key, objr := linkElementKey(ctx, doc, elem); key != "" && !objr {
@@ -406,13 +398,8 @@ func (t *linkTags) collect(ctx context.Context, alloc *writer.ObjAllocator, doc 
 				}
 			}
 		}
-		kids, err := resolveAllocFirst(ctx, alloc, doc, elem["K"])
-		if err != nil {
-			return
-		}
-		walk(kids, depth+1)
-	}
-	walk(kids, 0)
+		return structKidListOnce(ctx, alloc, doc, elem["K"], visited), down, nil
+	})
 }
 
 // linkElementKey returns the key pairing a Link element across documents: the

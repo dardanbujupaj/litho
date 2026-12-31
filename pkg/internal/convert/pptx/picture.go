@@ -75,7 +75,7 @@ func (r *reader) picture(c *shapeCtx, el *ooxml.Element) *slides.Shape {
 	nv := nvProps(el)
 	s := &slides.Shape{Kind: slides.KindPicture, Name: attr(nv, "name"), Href: r.href(c.part, nv.Child(ooxml.NSA, "hlinkClick")), Jump: r.jump(c.part, nv.Child(ooxml.NSA, "hlinkClick"))}
 	s.Alt, s.Decorative = ooxml.Describe(nv)
-	if !place(s, chain) {
+	if !r.place(s, el, chain) {
 		return nil
 	}
 	media := mediaOf(el)
@@ -85,10 +85,7 @@ func (r *reader) picture(c *shapeCtx, el *ooxml.Element) *slides.Shape {
 	ref := ooxml.ParsePicture(asPicture(el))
 	fc := &fillCtx{sc: c.sc, part: c.part, group: c.group}
 	blip := kid(el, "blipFill").Child(ooxml.NSA, "blip")
-	pic := blipEffects(r.ctx, &r.recolored, ooxml.BlipColors(r.ctx, &r.recolored, r.pictureOf(c.part, ref), blip, fc.heldColor), blip, fc.colorChoice)
-	if msg := r.recolored.Cut(); msg != "" {
-		r.warn(warn.LimitReached, warn.Approximated, msg)
-	}
+	pic := r.blipPicture(fc, ref, blip)
 	style := styleRefs(chain)
 	s.Line = r.shapeLine(fc, chain, style)
 	s.Geometry = r.geometryOf(chain)
@@ -194,38 +191,7 @@ func stretched(pic *layout.Picture) *layout.Picture {
 // loadPicture decodes the picture the relationship id of part names, once
 // per target, nil with a warning when it cannot be drawn.
 func (r *reader) loadPicture(part, id string) *layout.Picture {
-	rel, ok := r.pkg.RelationshipByID(r.ctx, part, id)
-	if !ok || rel.External {
-		if ok {
-			r.warn(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
-		}
-		return nil
-	}
-	if pic, ok := r.pictures[rel.Target]; ok {
-		return pic
-	}
-	r.pictures[rel.Target] = nil
-	data, err := r.pkg.Read(r.ctx, rel.Target)
-	if err != nil {
-		if r.stop(err) {
-			return nil
-		}
-		r.warn(warn.PictureMissing, warn.Omitted, fmt.Sprintf("picture %s cannot be read: %v", warn.Shown(rel.Target), err))
-		return nil
-	}
-	pic, note, err := ooxml.DecodePicture(r.ctx, data, r.fonts, rel.Target)
-	if err != nil {
-		if !r.stop(err) {
-			code, fate := ooxml.PictureFault(err)
-			r.warn(code, warn.Omitted, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
-		}
-		return nil
-	}
-	if note != "" {
-		r.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("picture %s is drawn reduced: %s", warn.Shown(rel.Target), note))
-	}
-	r.pictures[rel.Target] = pic
-	return pic
+	return r.pkg.Picture(r.ctx, r.pictures, r.fonts, part, id)
 }
 
 // graphicFrame reads a p:graphicFrame (19.3.1.21): a table, a chart, a
@@ -236,7 +202,7 @@ func (r *reader) graphicFrame(c *shapeCtx, el *ooxml.Element) (*slides.Shape, er
 	nv := nvProps(el)
 	s := &slides.Shape{Name: attr(nv, "name"), Href: r.href(c.part, nv.Child(ooxml.NSA, "hlinkClick")), Jump: r.jump(c.part, nv.Child(ooxml.NSA, "hlinkClick"))}
 	s.Alt, s.Decorative = ooxml.Describe(nv)
-	if !place(s, chain) {
+	if !r.place(s, el, chain) {
 		return nil, nil
 	}
 	data := el.Child(ooxml.NSA, "graphic").Child(ooxml.NSA, "graphicData")
@@ -306,6 +272,10 @@ func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slide
 	var pic *layout.Picture
 	if el := ole.Child(nsP, "pic"); el != nil {
 		ref := ooxml.ParsePicture(asPicture(el))
+		if ref.SVG == "" && ref.Embed == "" && ref.Link == "" {
+			r.warn(warn.ContentUnsupported, warn.Omitted, objectWithoutPicture)
+			return nil
+		}
 		pic = ooxml.Cropped(r.pictureOf(c.part, ref), ref.Crop)
 		fc, chain := &fillCtx{sc: c.sc, part: c.part, group: c.group}, []*ooxml.Element{el}
 		s.Fill, s.Line = r.shapeFill(fc, chain, nil), r.shapeLine(fc, chain, nil)
@@ -314,11 +284,15 @@ func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slide
 		sp, typ := r.vmlShape(part, attr(ole, "spid"))
 		ref := ooxml.VMLPicture(sp.Child(ooxml.NSV, "imagedata"))
 		if ref.Embed == "" {
-			r.warn(warn.ContentUnsupported, warn.Omitted, "an embedded object without a picture of it is left out")
+			r.warn(warn.ContentUnsupported, warn.Omitted, objectWithoutPicture)
 			return nil
 		}
 		pic = ooxml.VMLRecolored(r.ctx, &r.recolored, r.pictureOf(part, ref), sp.Child(ooxml.NSPV, "recolorinfo"), c.sc.resolver(nil))
-		pic = ooxml.Framed(ooxml.Cropped(pic, ref.Crop), nil, ooxml.VMLShapeStyle(sp, typ), 0)
+		ss := ooxml.VMLShapeStyle(sp, typ)
+		if ss.SampledStops() {
+			r.warn(warn.LimitReached, warn.Approximated, typeset.SampledStops)
+		}
+		pic = ooxml.Framed(ooxml.Cropped(pic, ref.Crop), nil, ss, 0)
 		if s.Alt == "" {
 			s.Alt = ooxml.VMLAlt(sp)
 		}
@@ -329,6 +303,9 @@ func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slide
 	s.Kind, s.Picture = slides.KindPicture, pic
 	return s
 }
+
+// objectWithoutPicture warns of an embedded object that no picture shows.
+const objectWithoutPicture = "an embedded object without a picture of it is left out"
 
 // vmlShape returns the shape of the VML drawing part whose shape ID is id
 // and the shape type it names, nil for none. The ID is the o:spid of a

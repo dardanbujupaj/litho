@@ -108,6 +108,10 @@ func TestEncodingCMapUseCMapEntry(t *testing.T) {
 			if got := firesRuleProfile(t, data, models.PDFA2b, "6.2.11.8", 1); got != tc.wantNotdef {
 				t.Errorf("6.2.11.8 t1 fired=%v, want %v", got, tc.wantNotdef)
 			}
+			_, entries := judge(t, data, string(models.PDFA2b))
+			if got, want := len(entries) > 0, len(tc.bases) > maxUseCMapChainDepth; got != want {
+				t.Errorf("unchecked %+v, want a note %v", entries, want)
+			}
 		})
 	}
 }

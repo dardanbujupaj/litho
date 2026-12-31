@@ -20,7 +20,7 @@ func (sp *sheetPlan) contentPages(ctx context.Context, c *cut, room int) ([]page
 	g := sp.g
 	seen := map[pageKey]bool{}
 	var keys []pageKey
-	// mark records the page of bands ri and ci when it prints, false once there are room.
+	// mark records the page of bands ri and ci when it prints, false once keys holds room pages.
 	mark := func(ri, ci int) bool {
 		k := pageKey{ri, ci}
 		if !seen[k] {

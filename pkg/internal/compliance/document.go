@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // checkDocumentGroup validates document-level properties for PDF/A:
@@ -621,8 +622,8 @@ func DocumentOCGs(ctx context.Context, doc *document.Document, ocProps ast.PdfDi
 // OCGsMissingFromOrder returns the OCGs of ocgs that the configuration's
 // /Order array never references, in the order of ocgs. It returns none for a
 // configuration without /Order, or whose /Order is not an array, since neither
-// states the requirement, and none when the depth bound stopped the read of
-// /Order, since a partial read cannot tell an omitted OCG from an unread one.
+// states the requirement, and none when ctx ended the read of /Order, since a
+// partial read cannot tell an omitted OCG from an unread one.
 //
 // [checkOCGOrderCompleteness] and the remediation that completes /Order both
 // read this, so the repair adds exactly what the check reports missing.
@@ -635,13 +636,8 @@ func OCGsMissingFromOrder(ctx context.Context, doc *document.Document, cfg ast.P
 		return nil
 	}
 
-	// Collect OCG refs in the Order array (can be nested). A walk the depth
-	// bound stopped read only part of /Order, and this clause asks whether
-	// /Order names every OCG, which a partial read cannot answer: counting the
-	// OCGs it never reached as unreferenced lets an anti-DoS bound fail a
-	// conforming file. Abstain instead.
-	orderOCGs := make(map[int]bool)
-	if !collectOrderOCGRefs(ctx, doc, orderObj, orderOCGs, make(map[int]bool), 0) {
+	orderOCGs, complete := orderOCGRefs(ctx, doc, orderObj)
+	if !complete {
 		return nil
 	}
 
@@ -654,62 +650,39 @@ func OCGsMissingFromOrder(ctx context.Context, doc *document.Document, cfg ast.P
 	return missing
 }
 
-// maxOCGOrderDepth bounds recursion into the attacker-nested /Order array of
-// an optional-content configuration. Anti-DoS guard, not spec-mandated: real
-// /Order nesting is a handful of levels deep; 20 is far beyond that. Nesting
-// past the bound makes the read incomplete rather than partial-but-trusted, and
-// [checkOCGOrderCompleteness] abstains on an incomplete read: a cap on what
-// litho reads must not decide what litho reports.
-const maxOCGOrderDepth = 20
-
-// collectOrderOCGRefs recursively collects OCG indirect refs from an Order
-// array, reporting whether it read that array whole. A walk stopped by
-// [maxOCGOrderDepth] reports false, and absence from a partial read is not
-// evidence that the file omits an OCG.
+// orderOCGRefs returns the object numbers of the OCGs an /Order array names, at
+// any nesting (ISO 32000-1, 8.11.4.3, Table 101), and whether it read the array
+// whole: it did unless ctx ended the read, and absence from a partial read is
+// not evidence that the file omits an OCG.
 //
 // # Corpus evidence
 //
 //   - pdfjs cmykjpeg.pdf, issue11144_reduced.pdf, transparent.pdf: all write
 //     /Order as "N 0 R", and litho reported an ISO 19005-2 §6.9 t3 violation
 //     on each that veraPDF does not while it read the reference as an OCG.
-func collectOrderOCGRefs(ctx context.Context, doc *document.Document, obj ast.PdfObject, result, visited map[int]bool, depth int) (complete bool) {
-	if depth > maxOCGOrderDepth {
-		return false
-	}
-	// An array first, resolving it: /Order is an array and its nested groupings
-	// are arrays, and ISO 32000-1, 7.3.10 lets any of them be written
-	// indirectly. Reading the reference as an OCG instead recorded the array's
-	// own object number and never descended, so every OCG the file does list
-	// looked absent.
-	if arr, err := document.ResolveArray(ctx, doc, obj); err == nil {
-		// Walk a grouping written indirectly once. ResolveObject's cycle guard
-		// is per-resolution, so a grouping that names itself resolves afresh on
-		// every frame and would otherwise spend the whole depth budget on one
-		// cycle, truncating the read of an /Order that is in fact complete.
-		// Marks persist because result is keyed on object number and is
-		// path-independent: a grouping reached twice contributes the same OCGs
-		// both times, so skipping the repeat loses nothing.
-		if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
-			if visited[ref.ObjectNum] {
-				return true
+func orderOCGRefs(ctx context.Context, doc *document.Document, order ast.PdfObject) (ocgs map[int]bool, complete bool) {
+	ocgs = make(map[int]bool)
+	visited := make(map[int]bool)
+	complete = treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		// An array first, resolving it: /Order is an array and its nested groupings
+		// are arrays, and ISO 32000-1, 7.3.10 lets any of them be written
+		// indirectly. Reading the reference as an OCG instead recorded the array's
+		// own object number and never descended, so every OCG the file does list
+		// looked absent.
+		if arr, err := document.ResolveArray(ctx, doc, obj); err == nil {
+			// A grouping reached twice names the same OCGs both times.
+			if !document.VisitedBefore(obj, visited) {
+				s.Push(arr...)
 			}
-			visited[ref.ObjectNum] = true
+			return true
 		}
-		// Every element is walked even once one has truncated, so the collected
-		// set stays as full as the bound allows.
-		complete = true
-		for _, item := range arr {
-			if !collectOrderOCGRefs(ctx, doc, item, result, visited, depth+1) {
-				complete = false
-			}
+		// Anything else that is a reference is an OCG. A title string, which
+		// ISO 32000-1, 8.11.4.5 allows as the first element of a nested grouping,
+		// is neither and is ignored.
+		if ref, ok := obj.(ast.PdfIndirectRef); ok {
+			ocgs[ref.ObjectNum] = true
 		}
-		return complete
-	}
-	// Anything else that is a reference is an OCG. A title string, which
-	// ISO 32000-1, 8.11.4.5 allows as the first element of a nested grouping,
-	// is neither and is ignored.
-	if ref, ok := obj.(ast.PdfIndirectRef); ok {
-		result[ref.ObjectNum] = true
-	}
-	return true
+		return true
+	}, order)
+	return ocgs, complete
 }

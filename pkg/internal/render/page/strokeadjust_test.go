@@ -52,7 +52,7 @@ func TestAdjustOutlineLeavesUnadjustable(t *testing.T) {
 		"skewed matrix":   {line, geom.Matrix{1, 0.5, 0, 1, 0, 0}},
 		"rotated matrix":  {line, geom.Matrix{0.6, 0.8, -0.8, 0.6, 0, 0}},
 	} {
-		outline, err := stroke.Outline(tt.p.Transform(mustInvert(t, tt.m)), style, tt.m, 0)
+		outline, err := stroke.Outline(nil, tt.p.Transform(mustInvert(t, tt.m)), style, tt.m, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,7 +65,7 @@ func TestAdjustOutlineLeavesUnadjustable(t *testing.T) {
 		}
 	}
 	// A horizontal line on a half pixel moves to whole rows.
-	outline, err := stroke.Outline(line, style, geom.Identity, 0)
+	outline, err := stroke.Outline(nil, line, style, geom.Identity, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func BenchmarkAdjustOutline(b *testing.B) {
 		grid.LineTo(geom.Point{X: v, Y: 400})
 	}
 	style := stroke.Style{Width: 0.5}
-	outline, err := stroke.Outline(grid, style, geom.Identity, 0)
+	outline, err := stroke.Outline(nil, grid, style, geom.Identity, 0)
 	if err != nil {
 		b.Fatal(err)
 	}

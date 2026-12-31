@@ -387,7 +387,8 @@ const maxContentIndirectionDepth = 8
 // A nil alloc reads the document alone, which is what a caller holding no
 // allocator wants. With nothing queued the result matches
 // [content.ParsePageContent], so the fixer and the checker still agree on an
-// untouched page.
+// untouched page: a part the file damages is left out, and one a limit refuses
+// fails the page.
 func resolveContentBytes(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, contentsObj ast.PdfObject) ([]byte, error) {
 	return resolveContentBytesAt(ctx, alloc, doc, contentsObj, 0)
 }
@@ -410,7 +411,7 @@ func resolveContentBytesAt(ctx context.Context, alloc *writer.ObjAllocator, doc 
 
 	switch v := resolved.(type) {
 	case ast.PdfStream:
-		return doc.DecodeStream(ctx, v)
+		return doc.DecodeContent(ctx, v)
 	case ast.PdfArray:
 		var all []byte
 		for _, item := range v {
@@ -418,9 +419,14 @@ func resolveContentBytesAt(ctx context.Context, alloc *writer.ObjAllocator, doc 
 			// of one stream of the array is seen, not just a queued
 			// replacement of the array itself.
 			data, err := resolveContentBytesAt(ctx, alloc, doc, item, depth+1)
+			if limits.Field(err) != "" {
+				// The element is sound: what is written from the content
+				// would lose it.
+				return nil, err
+			}
 			if err != nil {
-				// Tolerate an element that will not resolve, as before: skip it
-				// and keep the rest of the page's content.
+				// An element the file damages is skipped, and the rest of the
+				// page's content kept.
 				continue
 			}
 			all = append(all, data...)

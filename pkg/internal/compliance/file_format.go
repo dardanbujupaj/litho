@@ -1015,7 +1015,7 @@ func checkObjHeaderByteFormat(ctx context.Context, doc *document.Document, profi
 
 		// The separators inside the header, and the EOL around the obj and
 		// endobj keywords, are judged from the same offset.
-		for _, violation := range doc.ValidateObjectHeaderFormat(entry.Offset, objNum) {
+		for _, violation := range doc.ValidateObjectHeaderFormat(ctx, entry.Offset, objNum) {
 			reasons = append(reasons, violation.Error())
 		}
 

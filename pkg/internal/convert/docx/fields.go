@@ -43,14 +43,24 @@ type field struct {
 	// style is the style of the first run of the instruction that holds
 	// text, which a value the converter computes takes.
 	style *css.Style
+	// toc is set for a TOC field (17.16.5.68) once its result is read.
+	toc bool
+	// inHidden and inTOC are what [story.hiding] and [story.inTOC] report
+	// of the fields f lies in, which stay as they are while f is open.
+	inHidden, inTOC bool
 }
+
+// hides reports whether f hides the content being read, in its instruction
+// or in its result.
+func (f *field) hides() bool { return f.inHidden || !f.result && !f.shows || f.computed }
 
 // maxButtonHead caps the instruction read to find the display text of a
 // MACROBUTTON or GOTOBUTTON field, its keyword and its first argument, a
-// macro or bookmark name. It leaves no such name out and keeps a field split
-// over many instrText runs from rescanning a long instruction at each: a
-// macro is named by a project, a module and a procedure, each of at most 255
-// characters (MS-VBAL, 3.3.5.1), and a bookmark by at most 40.
+// macro or bookmark name. Anti-DoS guard, not spec-mandated: it leaves no
+// such name out and keeps a field split over many instrText runs from
+// rescanning a long instruction at each, since a macro is named by a
+// project, a module and a procedure, each of at most 255 characters
+// (MS-VBAL, 3.3.5.1), and a bookmark by at most 40.
 const maxButtonHead = 1024
 
 // buttonText returns the display text of a MACROBUTTON (17.16.5.36) or
@@ -132,12 +142,8 @@ func (f *field) read(s string) string {
 
 // inTOC reports a run inside the result of an open TOC field (17.16.5.68).
 func (s *story) inTOC() bool {
-	for _, f := range s.open {
-		if f.result && strings.EqualFold(firstWord(f.instr.String()), "TOC") {
-			return true
-		}
-	}
-	return false
+	f := s.top()
+	return f != nil && (f.inTOC || f.toc)
 }
 
 // firstWord returns the first space-separated word of s.
@@ -160,19 +166,15 @@ func (s *story) top() *field {
 // being read, past the display text of a button field ([buttonText]), or
 // the cached result of a field the converter computed.
 func (s *story) hiding() bool {
-	for _, f := range s.open {
-		if !f.result && !f.shows || f.computed {
-			return true
-		}
-	}
-	return false
+	f := s.top()
+	return f != nil && f.hides()
 }
 
 // fieldChar handles a w:fldChar (17.16.18): begin opens a field, separate
-// starts its result, end closes it. The page fields of a header or
-// footer are computed; a HYPERLINK makes its result a link; every other
-// field shows its cached result, what Word last rendered. lang is the
-// language the character's run states.
+// starts its result, end closes it. [document.startResult] decides what
+// a result shows: a value the converter computes, or the cached result,
+// what Word last rendered. lang is the language the character's run
+// states.
 func (d *document) fieldChar(s *story, c *ooxml.Element, st *css.Style, lang string, sink *inlineSink) {
 	switch attrOr(c, "fldCharType") {
 	case "begin":
@@ -180,7 +182,10 @@ func (d *document) fieldChar(s *story, c *ooxml.Element, st *css.Style, lang str
 			// A field nested in a button's display text prints in it.
 			f.lead = false
 		}
-		s.open = append(s.open, &field{locked: fieldLocked(c), lang: lang, ff: c.Child(w, "ffData")})
+		s.open = append(s.open, &field{
+			locked: fieldLocked(c), lang: lang, ff: c.Child(w, "ffData"),
+			inHidden: s.hiding(), inTOC: s.inTOC(),
+		})
 	case "separate":
 		if f := s.top(); f != nil && !f.result {
 			d.startResult(s, f, st, sink)
@@ -207,6 +212,7 @@ func (d *document) fieldChar(s *story, c *ooxml.Element, st *css.Style, lang str
 // the converter computes.
 func (d *document) startResult(s *story, f *field, st *css.Style, sink *inlineSink) {
 	f.result = true
+	f.toc = strings.EqualFold(firstWord(f.instr.String()), "TOC")
 	if f.shows {
 		// A button field prints its display text, whatever result it
 		// cached.
@@ -243,7 +249,7 @@ func (d *document) startResult(s *story, f *field, st *css.Style, sink *inlineSi
 	}
 	if href := fieldLink(instr, sink); href != "" {
 		f.link = true
-		sink.openLink(href)
+		d.openFieldLink(sink, href)
 	}
 }
 
@@ -279,7 +285,7 @@ func (d *document) simpleField(s *story, rp resolvedPara, ps *css.Style, lineMul
 		return
 	}
 	if href := fieldLink(instr, sink); href != "" {
-		sink.openLink(href)
+		d.openFieldLink(sink, href)
 		d.inlines(s, rp, ps, lineMult, e, sink, depth+1)
 		sink.closeLink()
 		return
@@ -336,8 +342,10 @@ func (d *document) computeField(s *story, instr, lang string, locked bool) (stri
 		return "", false
 	}
 	v := s.fields
+	name := strings.ToUpper(words[0])
+	v.read = v.read || slices.Contains([]string{"STYLEREF", "PAGE", "NUMPAGES", "SECTIONPAGES"}, name)
 	n, format := v.page, v.format
-	switch strings.ToUpper(words[0]) {
+	switch name {
 	case "STYLEREF":
 		ref, ok := parseStyleRef(instr)
 		if !ok || d.refs == nil || v.sheet == 0 {
@@ -419,6 +427,9 @@ func fieldNumber(n int, format string, words []string) string {
 // Part 1, 17.16.4.3 \* Caps, FirstCap, Lower, Upper), the last one
 // winning.
 func fieldCase(s string, words []string) string {
+	if s == "" {
+		return ""
+	}
 	for i := len(words) - 2; i >= 1; i-- {
 		if words[i] != `\*` {
 			continue

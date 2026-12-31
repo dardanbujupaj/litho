@@ -1248,3 +1248,15 @@ func TestConvert_HeaderAndFooterLinks(t *testing.T) {
 		}
 	}
 }
+
+// TestConvert_NegativeSideMargin prints a document whose left or right margin
+// is negative, which 17.6.11 pgMar does not allow, as one of no margin there.
+func TestConvert_NegativeSideMargin(t *testing.T) {
+	t.Parallel()
+	for _, side := range []string{"left", "right"} {
+		doc := convertBytes(t, docx(t, `<w:p><w:r><w:t>text</w:t></w:r></w:p><w:sectPr><w:pgMar w:`+side+`="-100"/></w:sectPr>`, nil), office.Options{})
+		if got := docText(doc); got != "text" {
+			t.Errorf("%s: %q", side, got)
+		}
+	}
+}

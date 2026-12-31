@@ -2,6 +2,7 @@ package sheet
 
 import (
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"testing"
@@ -9,7 +10,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // TestConvert_SplitChartText locks the text of a chart that crosses a page
@@ -196,7 +199,7 @@ func TestConvert_ShapeTextOnThePagesItShows(t *testing.T) {
 		return []typeset.Fragment{
 			&typeset.Group{
 				Transform: typeset.Identity, Opacity: 1,
-				Clip:    &typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, 100), Fill: &typeset.Fill{}},
+				Clip:    &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X, Y: r.Y, Width: r.Width, Height: 100}), Fill: &typeset.Fill{}},
 				Content: []typeset.Fragment{run("Head", r.X+10, r.Y+50)},
 			},
 			run("Foot", r.X+10, r.Y+r.Height-20),
@@ -242,9 +245,9 @@ func TestConvert_ShapePathsOnThePagesTheyReach(t *testing.T) {
 	red, blue := typeset.Color{R: 1, A: 1}, typeset.Color{B: 1, A: 1}
 	pic := &layout.Picture{Width: 1, Height: 1, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 		return []typeset.Fragment{
-			&typeset.Path{Ops: rectOps(r.X+10, r.Y+10, 20, 20), Fill: &typeset.Fill{Color: red}},
-			&typeset.Path{Ops: rectOps(r.X+10, r.Y+r.Height-30, 20, 20), Fill: &typeset.Fill{Color: blue}},
-			&typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, r.Height), Stroke: &typeset.Stroke{Color: typeset.Black, Width: 1}},
+			&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X + 10, Y: r.Y + 10, Width: 20, Height: 20}), Fill: &typeset.Fill{Color: red}},
+			&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X + 10, Y: r.Y + r.Height - 30, Width: 20, Height: 20}), Fill: &typeset.Fill{Color: blue}},
+			&typeset.Path{Ops: typeset.RectOps(r), Stroke: &typeset.Stroke{Color: typeset.Black, Width: 1}},
 		}
 	}}
 	sh := &Sheet{Name: "S", Drawings: []Drawing{{
@@ -291,7 +294,9 @@ func walkPaths(frags []typeset.Fragment, f func(*typeset.Path)) {
 // whose bounds are not numbers, stays.
 func TestPageCull(t *testing.T) {
 	shown := typeset.Rect{X: 0, Y: 0, Width: 100, Height: 100}
-	sq := func(x, y float64) []typeset.PathOp { return rectOps(x, y, 10, 10) }
+	sq := func(x, y float64) []typeset.PathOp {
+		return typeset.RectOps(typeset.Rect{X: x, Y: y, Width: 10, Height: 10})
+	}
 	fill := &typeset.Fill{Color: typeset.Black}
 	pen := func(w float64, c typeset.LineCap, j typeset.LineJoin, miter float64) *typeset.Stroke {
 		return &typeset.Stroke{Color: typeset.Black, Width: w, Cap: c, Join: j, Miter: miter}
@@ -320,7 +325,7 @@ func TestPageCull(t *testing.T) {
 		{"text outside, kept without text", &typeset.Text{Size: 10, Origin: typeset.Point{X: 500, Y: 500}, Glyphs: []typeset.Glyph{{GID: 1}}}, true},
 		{"group moving a square in", &typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, E: -460}, Content: []typeset.Fragment{&typeset.Path{Ops: sq(500, 40), Fill: fill}}}, true},
 		{"group scaling a square out", &typeset.Group{Transform: typeset.Matrix{A: 20, D: 20}, Content: []typeset.Fragment{&typeset.Path{Ops: sq(6, 0), Fill: fill}}}, false},
-		{"group whose clip misses the region", &typeset.Group{Clip: &typeset.Path{Ops: sq(300, 0)}, Content: []typeset.Fragment{&typeset.Path{Ops: rectOps(0, 0, 400, 100), Fill: fill}}}, false},
+		{"group whose clip misses the region", &typeset.Group{Clip: &typeset.Path{Ops: sq(300, 0)}, Content: []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: 400, Height: 100}), Fill: fill}}}, false},
 		{"group of nothing kept", &typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, E: 900}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -333,7 +338,7 @@ func TestPageCull(t *testing.T) {
 	}
 	t.Run("group kept in part", func(t *testing.T) {
 		in, out := &typeset.Path{Ops: sq(40, 40), Fill: fill}, &typeset.Path{Ops: sq(400, 40), Fill: fill}
-		g := &typeset.Group{Opacity: 0.5, Blend: typeset.BlendMultiply, Clip: &typeset.Path{Ops: rectOps(0, 0, 1000, 1000)}, Content: []typeset.Fragment{in, out}}
+		g := &typeset.Group{Opacity: 0.5, Blend: typeset.BlendMultiply, Clip: &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: 1000, Height: 1000})}, Content: []typeset.Fragment{in, out}}
 		got, culled := pageCull{pad: drawnPad(1)}.part([]typeset.Fragment{g}, typeset.Identity, shown)
 		if !culled || len(got) != 1 {
 			t.Fatalf("got %d fragments, culled %v", len(got), culled)
@@ -394,7 +399,7 @@ func TestPlan_DrawingReach(t *testing.T) {
 			var drawn []typeset.Rect
 			pic := &layout.Picture{Width: 40, Height: 20, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 				drawn = append(drawn, r)
-				return []typeset.Fragment{&typeset.Path{Ops: rectOps(r.X, r.Y+r.Height, r.Width, tc.reach), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}}
+				return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X, Y: r.Y + r.Height, Width: r.Width, Height: tc.reach}), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}}
 			}}
 			sh := &Sheet{Name: "S", Page: a4(), Rows: []Row{{Index: 0, Cells: []Cell{numCell(0, 1, nil)}}}}
 			sh.Page.RowBreaks = []int{16}
@@ -464,5 +469,47 @@ func TestDrawingCells_Reach(t *testing.T) {
 		if r, ok := g.drawingCells(t.Context(), &sh.Drawings[0]); !ok || r.LastRow != 16 {
 			t.Errorf("fitted %t: cells %+v %t, want last row 16", fit, r, ok)
 		}
+	}
+}
+
+// TestDrawingCells_FarDown finds the cells of a drawing wherever it lies on
+// its sheet and whatever the rows it stands over: turned below row 2,500, and
+// over rows that take no room.
+func TestDrawingCells_FarDown(t *testing.T) {
+	reach := func(_ context.Context, box typeset.Rect) []typeset.Rect {
+		return []typeset.Rect{{X: box.X, Y: box.Y, Width: box.Width, Height: box.Height + 20}}
+	}
+	for _, tc := range []struct {
+		name        string
+		d           Drawing
+		hidden      bool
+		first, last int
+	}{
+		{"turned", Drawing{From: Anchor{Row: 2500}, To: &Anchor{Row: 2505, Column: 1}, Shape: true, Reach: reach}, false, 2500, 2506},
+		{"hidden rows", Drawing{Width: 40, Height: 30}, true, 0, 20000},
+	} {
+		sh := &Sheet{Name: "S", Page: a4(), DefaultRowHeight: 15, Drawings: []Drawing{tc.d}}
+		if tc.hidden {
+			sh.UnlistedRowsHidden = true
+			sh.Rows = []Row{{Index: 0, Height: 15}, {Index: 20000, Height: 20}}
+		}
+		doc := newDoc(sh)
+		doc.ExcelRules = true
+		g := newGrid(t.Context(), doc, sh)
+		if r, ok := g.drawingCells(t.Context(), &sh.Drawings[0]); !ok || r.FirstRow != tc.first || r.LastRow != tc.last {
+			t.Errorf("%s: cells %+v %t, want rows %d to %d", tc.name, r, ok, tc.first, tc.last)
+		}
+	}
+}
+
+// TestDrawingCells_ChargesTheRowsAbove charges the positions of the rows above
+// a drawing the file anchors at the end of its sheet.
+func TestDrawingCells_ChargesTheRowsAbove(t *testing.T) {
+	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 4 << 20})
+	defer done()
+	sh := &Sheet{Name: "S", Page: a4(), Drawings: []Drawing{{From: Anchor{Row: maxRows - 1}, Width: 10, Height: 10}}}
+	newGrid(ctx, newDoc(sh), sh).drawingCells(ctx, &sh.Drawings[0])
+	if !errors.Is(mem.Err(), limits.ErrMemoryBudget) {
+		t.Errorf("budget %v, want its refusal", mem.Err())
 	}
 }

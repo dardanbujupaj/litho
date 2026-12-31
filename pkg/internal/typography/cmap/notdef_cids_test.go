@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // TestNotdefCIDs pins the CIDs the notdef mappings of an embedded CMap and of
@@ -18,7 +20,7 @@ func TestNotdefCIDs(t *testing.T) {
 	}
 	m := ParseEmbeddedCIDMapOver(ctx, []byte(unmappedTestHead+
 		"2 beginnotdefrange <0100> <01FF> 9 <0200> <02FF> 5 endnotdefrange\n1 beginnotdefchar <0300> 3 endnotdefchar\n"+unmappedTestTail),
-		Base{Map: base})
+		Base{Map: base}, models.Limits{})
 	if m == nil {
 		t.Fatal("the CMap did not parse")
 	}

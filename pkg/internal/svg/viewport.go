@@ -99,7 +99,7 @@ func viewBoxTransform(vb viewBox, par aspect, w, h float64) (typeset.Matrix, boo
 	}
 	sx, sy := w/vb.w, h/vb.h
 	if par.none {
-		return mul(scale(sx, sy), translate(-vb.x, -vb.y)), true
+		return typeset.Translate(-vb.x, -vb.y).Then(scale(sx, sy)), true
 	}
 	s := min(sx, sy)
 	if par.slice {
@@ -107,7 +107,7 @@ func viewBoxTransform(vb viewBox, par aspect, w, h float64) (typeset.Matrix, boo
 	}
 	tx := (w - float64(vb.w*s)) * float64(par.ax) / 2
 	ty := (h - float64(vb.h*s)) * float64(par.ay) / 2
-	return mul(translate(tx, ty), mul(scale(s, s), translate(-vb.x, -vb.y))), true
+	return typeset.Translate(-vb.x, -vb.y).Then(scale(s, s)).Then(typeset.Translate(tx, ty)), true
 }
 
 // fitRect returns where content of size cw by ch lands in the rectangle

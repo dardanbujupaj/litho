@@ -10,28 +10,6 @@ import (
 // identity is the transform that changes nothing.
 var identity = typeset.Matrix{A: 1, D: 1}
 
-// mul returns the transform that applies b, then a: a∘b. With b mapping an
-// element's coordinates to its parent's and a its parent's to the
-// grandparent's, the result maps the element's to the grandparent's.
-func mul(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.C*b.B),
-		B: float64(a.B*b.A) + float64(a.D*b.B),
-		C: float64(a.A*b.C) + float64(a.C*b.D),
-		D: float64(a.B*b.C) + float64(a.D*b.D),
-		E: float64(a.A*b.E) + float64(a.C*b.F) + a.E,
-		F: float64(a.B*b.E) + float64(a.D*b.F) + a.F,
-	}
-}
-
-// apply maps p through m.
-func apply(m typeset.Matrix, p typeset.Point) typeset.Point {
-	return typeset.Point{X: float64(m.A*p.X) + float64(m.C*p.Y) + m.E, Y: float64(m.B*p.X) + float64(m.D*p.Y) + m.F}
-}
-
-// translate returns the translation by (x, y).
-func translate(x, y float64) typeset.Matrix { return typeset.Matrix{A: 1, D: 1, E: x, F: y} }
-
 // scale returns the scaling by (x, y).
 func scale(x, y float64) typeset.Matrix { return typeset.Matrix{A: x, D: y} }
 
@@ -90,6 +68,17 @@ func (b *bbox) add(p typeset.Point) {
 	}
 	b.x0, b.y0 = min(b.x0, p.X), min(b.y0, p.Y)
 	b.x1, b.y1 = max(b.x1, p.X), max(b.y1, p.Y)
+}
+
+// addRect grows b to hold the rectangle at (x, y) of w by h taken through m;
+// one of a negative or no size adds nothing.
+func (b *bbox) addRect(m typeset.Matrix, x, y, w, h float64) {
+	if !(w > 0) || !(h > 0) {
+		return
+	}
+	for _, p := range [4]typeset.Point{{X: x, Y: y}, {X: x + w, Y: y}, {X: x, Y: y + h}, {X: x + w, Y: y + h}} {
+		b.add(m.Apply(p))
+	}
 }
 
 // opsBBox returns the bounding box of a path, its curves bounded by their
@@ -156,16 +145,4 @@ func quadRoots(a, b, c float64) []float64 {
 	}
 	s := math.Sqrt(d)
 	return []float64{(-b + s) / (2 * a), (-b - s) / (2 * a)}
-}
-
-// transformOps maps every point of ops through m into a new slice.
-func transformOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
-	out := make([]typeset.PathOp, len(ops))
-	for i, op := range ops {
-		out[i].Kind = op.Kind
-		for j := range op.P {
-			out[i].P[j] = apply(m, op.P[j])
-		}
-	}
-	return out
 }

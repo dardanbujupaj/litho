@@ -12,21 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// kappa places the control points of a cubic Bézier that approximates a
-// quarter ellipse.
-const kappa = 0.5522847498
-
-// rectOps returns the path of rectangle r.
-func rectOps(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: r.X, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y + r.Height}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X, Y: r.Y + r.Height}}},
-		{Kind: typeset.ClosePath},
-	}
-}
-
 // radiiOf returns the used border radii of b's border box of size w by h,
 // horizontal then vertical per corner, scaled down so adjacent radii fit
 // their side (CSS Backgrounds 3, 5.5).
@@ -84,7 +69,7 @@ func insetRect(r typeset.Rect, radii [4][2]float64, d [4]float64) (typeset.Rect,
 // each a cubic Bézier.
 func roundedRect(r typeset.Rect, radii [4][2]float64) []typeset.PathOp {
 	if radii == [4][2]float64{} {
-		return rectOps(r)
+		return typeset.RectOps(r)
 	}
 	x0, y0, x1, y1 := r.X, r.Y, r.X+r.Width, r.Y+r.Height
 	tl, tr, br, bl := radii[css.TopLeft], radii[css.TopRight], radii[css.BottomRight], radii[css.BottomLeft]
@@ -98,19 +83,19 @@ func roundedRect(r typeset.Rect, radii [4][2]float64) []typeset.PathOp {
 	}
 	line(x1-tr[0], y0)
 	if tr[0] > 0 {
-		curve(pt(x1-tr[0]+float64(kappa*tr[0]), y0), pt(x1, y0+tr[1]-float64(kappa*tr[1])), pt(x1, y0+tr[1]))
+		curve(pt(x1-tr[0]+float64(typeset.Kappa*tr[0]), y0), pt(x1, y0+tr[1]-float64(typeset.Kappa*tr[1])), pt(x1, y0+tr[1]))
 	}
 	line(x1, y1-br[1])
 	if br[0] > 0 {
-		curve(pt(x1, y1-br[1]+float64(kappa*br[1])), pt(x1-br[0]+float64(kappa*br[0]), y1), pt(x1-br[0], y1))
+		curve(pt(x1, y1-br[1]+float64(typeset.Kappa*br[1])), pt(x1-br[0]+float64(typeset.Kappa*br[0]), y1), pt(x1-br[0], y1))
 	}
 	line(x0+bl[0], y1)
 	if bl[0] > 0 {
-		curve(pt(x0+bl[0]-float64(kappa*bl[0]), y1), pt(x0, y1-bl[1]+float64(kappa*bl[1])), pt(x0, y1-bl[1]))
+		curve(pt(x0+bl[0]-float64(typeset.Kappa*bl[0]), y1), pt(x0, y1-bl[1]+float64(typeset.Kappa*bl[1])), pt(x0, y1-bl[1]))
 	}
 	line(x0, y0+tl[1])
 	if tl[0] > 0 {
-		curve(pt(x0, y0+tl[1]-float64(kappa*tl[1])), pt(x0+tl[0]-float64(kappa*tl[0]), y0), pt(x0+tl[0], y0))
+		curve(pt(x0, y0+tl[1]-float64(typeset.Kappa*tl[1])), pt(x0+tl[0]-float64(typeset.Kappa*tl[0]), y0), pt(x0+tl[0], y0))
 	}
 	return append(ops, typeset.PathOp{Kind: typeset.ClosePath})
 }
@@ -168,9 +153,9 @@ func (p *painter) background(b *box, st *css.Style, r typeset.Rect, radii [4][2]
 			allText, anyText = allText && text, anyText || text
 		}
 	}
-	bg := bgPaint{p: p, b: b}
+	bg := bgPaint{p: p, b: b, r: r}
 	if allText && anyText {
-		tc := p.textClip(b)
+		tc := p.textClip(b, r)
 		if tc == nil {
 			return
 		}
@@ -212,8 +197,10 @@ func (p *painter) background(b *box, st *css.Style, r typeset.Rect, radii [4][2]
 // b into the group into, or into the display list when into is nil. It
 // does not outlive the call that paints them.
 type bgPaint struct {
-	p    *painter
-	b    *box
+	p *painter
+	b *box
+	// r is the border box the background paints on.
+	r    typeset.Rect
 	into *ditem
 	// blend is how each layer composites, indexed as the layers; nil
 	// when nothing blends.
@@ -237,7 +224,7 @@ func (bg *bgPaint) addTo(into, d *ditem) {
 // parent, when b draws glyphs; else at a group that paints nothing.
 func (bg *bgPaint) text(parent *ditem) {
 	if !bg.textDone {
-		bg.tc, bg.textDone = bg.p.textClip(bg.b), true
+		bg.tc, bg.textDone = bg.p.textClip(bg.b, bg.r), true
 	}
 	if bg.tc == nil {
 		bg.into = &ditem{group: true}
@@ -465,9 +452,9 @@ func (p *painter) attachedSlices(b *box, attach css.Attachment, area, clip types
 		first, last = p.mono, p.mono
 	}
 	for k := first; k <= last; k++ {
-		w, _ := areaOf(p.e.box(k))
+		w, _ := p.e.box(k).Area()
 		page := typeset.Rect{Y: p.e.pageTop(k), Width: w, Height: p.e.sliceH(k)}
-		if part, ok := intersect(clip, page); ok {
+		if part, ok := clip.Intersect(page); ok {
 			out = append(out, bgSlice{area: page, clip: part})
 		}
 	}
@@ -511,7 +498,7 @@ func (e *engine) tiles(l *css.BackgroundLayer, pic *Picture, area, clip typeset.
 	if over && pic.Gradient != nil {
 		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient repeated more than %d times was painted with its average colour", maxBackgroundTiles), y)
 		c := gradientAverage(pic.Gradient, rects[0].Width, rects[0].Height)
-		return []tile{{Rect: clip, frag: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{Color: c}}}}
+		return []tile{{Rect: clip, frag: &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{Color: c}}}}
 	}
 	if over {
 		pa := e.patternTiles(l, pic, area, clip, y)
@@ -715,13 +702,7 @@ func blinkScale(c typeset.Color, k float64) typeset.Color {
 //   - probe, html: Chromium's shades take #202020 and #300000 as very
 //     dark, #212121 and #003000 as not.
 func veryDark(c typeset.Color) bool {
-	lin := func(v float64) float64 {
-		v = min(max(v, 0), 1)
-		if v <= 0.04045 {
-			return v / 12.92
-		}
-		return detmath.Pow((v+0.055)/1.055, 2.4)
-	}
+	lin := func(v float64) float64 { return typeset.LinearLight(min(max(v, 0), 1)) }
 	l := float64(0.2126*lin(c.R)) + float64(0.7152*lin(c.G)) + float64(0.0722*lin(c.B))
 	return l <= lin(0x20/255.0)+1e-9
 }
@@ -1284,7 +1265,7 @@ func blinkDashedSide(g *ditem, s css.Side, bs css.BorderStyle, c typeset.Color, 
 		if !horizontal {
 			rc = typeset.Rect{X: c0, Y: a, Width: w, Height: z - a}
 		}
-		g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: rectOps(rc), Fill: &typeset.Fill{Color: c}}})
+		g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: typeset.RectOps(rc), Fill: &typeset.Fill{Color: c}}})
 	}
 	stroke := blinkDashStroke(bs, c, w, l, false)
 	switch {

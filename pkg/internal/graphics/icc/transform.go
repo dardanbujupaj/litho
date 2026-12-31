@@ -5,7 +5,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/graphics/cie"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
@@ -101,7 +101,7 @@ func (i Intent) String() string {
 }
 
 // d50 is the PCS illuminant (ICC.1:2010, 7.2.16).
-var d50 = [3]float64{0.9642, 1.0, 0.8249}
+var d50 = cie.D50
 
 // xyzToSRGB takes PCS XYZ, relative to D50, to linear sRGB: the inverse of the
 // sRGB colorants adapted to D50 by the Bradford transform, which is how an
@@ -377,7 +377,7 @@ func (t *Transform) Size() int {
 		add(p.m...)
 		add(p.b...)
 		if p.clut != nil {
-			size += 8 * len(p.clut.data)
+			size += 8*len(p.clut.data) + len(p.clut.raw)
 		}
 	}
 	return size
@@ -447,29 +447,9 @@ func (p *pipeline) pcs(v []float64) [3]float64 {
 }
 
 // labToXYZ converts CIELAB relative to D50 to XYZ.
-func labToXYZ(l, a, b float64) [3]float64 {
-	fy := (l + 16) / 116
-	fx, fz := fy+a/500, fy-b/200
-	f := func(t float64) float64 {
-		if t > 6.0/29 {
-			return t * t * t
-		}
-		return 3 * (6.0 / 29) * (6.0 / 29) * (t - 4.0/29)
-	}
-	return [3]float64{d50[0] * f(fx), d50[1] * f(fy), d50[2] * f(fz)}
-}
+func labToXYZ(l, a, b float64) [3]float64 { return cie.LabToXYZ(l, a, b, d50) }
 
-// encode applies the sRGB transfer function (IEC 61966-2-1) to a linear value
-// clipped to 0 to 1, and scales it to a byte.
-func encode(v float64) uint8 {
-	v = clamp01(v)
-	if v <= 0.0031308 {
-		v *= 12.92
-	} else {
-		v = float64(1.055*detmath.Pow(v, 1/2.4)) - 0.055
-	}
-	return uint8(math.Round(clamp01(v) * 255))
-}
+func encode(v float64) uint8 { return cie.EncodeSRGB(v) }
 
 // srgbSteps is how many equal steps srgbTable.start divides the linear range
 // into. The transfer function is steepest at 0, where 1/4096 spans 0.8 of a

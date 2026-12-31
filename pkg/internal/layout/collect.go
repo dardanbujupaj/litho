@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -44,6 +45,15 @@ type runInfo struct {
 type posBox struct {
 	pos int
 	box *box
+}
+
+// posFrom returns the boxes of list, one of the lists of an [ifcPara], at
+// character pos and after it: the collector appends to each in position
+// order, so a line of a paragraph reads the boxes it holds, not every box
+// of the paragraph.
+func posFrom(list []posBox, pos int) []posBox {
+	i, _ := slices.BinarySearchFunc(list, pos, func(o posBox, pos int) int { return cmp.Compare(o.pos, pos) })
+	return list[i:]
 }
 
 // ifcPara is one paragraph of an inline formatting context: the inline
@@ -165,6 +175,9 @@ type ifcData struct {
 	// released reports paragraphs whose shaped text [engine.releaseShaped]
 	// gave back: a layout that comes back to them shapes them again.
 	released bool
+	// lineCharge is what the engine charged for the lines of the last layout
+	// ([inlineState.chargeLine]), given back once another replaces them.
+	lineCharge int64
 }
 
 // collector walks an inline formatting context in tree order, applying the

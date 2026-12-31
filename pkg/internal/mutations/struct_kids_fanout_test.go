@@ -102,7 +102,7 @@ func TestStructWalks_SharedKArrayFanOut(t *testing.T) {
 			if err != nil {
 				return fmt.Errorf("resolving the Sect: %w", err)
 			}
-			out.renameElement(ctx, &structSource{}, sect, make(map[int]bool), 0)
+			out.renameElement(ctx, &structSource{}, sect, make(map[int]bool))
 			return nil
 		}},
 	}

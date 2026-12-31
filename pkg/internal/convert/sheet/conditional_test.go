@@ -388,7 +388,7 @@ func TestConvert_ConditionalDrawing(t *testing.T) {
 					if (bars == 1 && !near(x1-x0, (calcPrinted(64)-2*dataBarInset)/4, 1e-6)) || !near(x0, dataBarInset, 1e-6) {
 						t.Errorf("bar %d spans %v..%v", bars, x0, x1)
 					}
-				} else if v.Fill != nil && v.Fill.Color == colorOf(green) {
+				} else if v.Fill != nil && v.Fill.Color == typeset.Color(green) {
 					fills++
 				}
 			case *typeset.Group:
@@ -452,7 +452,7 @@ func TestConvert_ExcelDataBars(t *testing.T) {
 					case p.Fill != nil:
 						d.from = p.Fill.Color
 					}
-					if p.Stroke != nil || (p.Fill != nil && (p.Fill.Shading != nil || p.Fill.Color == colorOf(bar))) {
+					if p.Stroke != nil || (p.Fill != nil && (p.Fill.Shading != nil || p.Fill.Color == typeset.Color(bar))) {
 						got = append(got, d)
 					}
 				case *typeset.Group:
@@ -473,7 +473,7 @@ func TestConvert_ExcelDataBars(t *testing.T) {
 	if b := g[0]; !near(b.x0, 16*px, 1e-6) || !near(b.x1, 16*px+room/2, 1e-6) || !near(b.y0, 16*px, 1e-6) || !near(b.y1, 14.52-16*px, 1e-6) {
 		t.Errorf("bar %+v, want x %v..%v", b, 16*px, 16*px+room/2)
 	}
-	if b := g[0]; b.from != colorOf(bar) || b.to != colorOf(c8(231, 238, 246)) {
+	if b := g[0]; b.from != typeset.Color(bar) || b.to != typeset.Color(c8(231, 238, 246)) {
 		t.Errorf("shaded %v to %v", b.from, b.to)
 	}
 	// Right to left, solid and outlined.
@@ -481,7 +481,7 @@ func TestConvert_ExcelDataBars(t *testing.T) {
 	if len(g) < 2 || !near(max(g[0].x0, g[0].x1), 73.32-8*px, 1e-6) || !near(min(g[0].x0, g[0].x1), 73.32-8*px-room/2, 1e-6) {
 		t.Fatalf("right-to-left bar %+v", g)
 	}
-	if s := g[1].stroke; s == nil || s.Color != colorOf(red) || !near(s.Width, 8*px, 1e-9) {
+	if s := g[1].stroke; s == nil || s.Color != typeset.Color(red) || !near(s.Width, 8*px, 1e-9) {
 		t.Errorf("outline %+v", g[1])
 	}
 	// An automatic axis over -100..100 sits halfway, dashed.

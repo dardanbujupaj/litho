@@ -3,6 +3,7 @@ package docx
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/effect"
@@ -19,20 +20,7 @@ import (
 // effectLst, 20.1.4.2.7 effectRef), nil for none, and warns of the
 // members litho does not draw.
 func (d *document) effectList(spPr, style *ooxml.Element) *css.OfficeEffects {
-	l := ooxml.ParseEffectList(spPr, style, d.theme)
-	for _, n := range l.Undrawn {
-		d.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a drawing's %s is not drawn", n))
-	}
-	if p := l.Effects.Preset; p != nil {
-		if _, _, ok := officefx.PresetCopies(p); !ok {
-			d.warn(warn.ContentUnsupported, warn.Omitted, "a drawing's preset shadow "+p.Name+" is not drawn")
-			l.Effects.Preset = nil
-		}
-	}
-	if l.Effects == (css.OfficeEffects{}) {
-		return nil
-	}
-	return &l.Effects
+	return ooxml.DrawnEffects(spPr, style, d.theme, d.warn)
 }
 
 // withEffects returns the picture pic with the effects fx drawn around
@@ -40,59 +28,59 @@ func (d *document) effectList(spPr, style *ooxml.Element) *css.OfficeEffects {
 // it paints, or its box for a raster picture, then the vector copies of
 // its preset shadow ([officefx.PresetUnder]); a blur, a fill overlay or a
 // soft edge turn it into one bitmap ([officefx.Content]); an inner shadow
-// paints over its fills and under its lines. pic itself when fx is nil.
-func (d *document) withEffects(pic *layout.Picture, fx *css.OfficeEffects) *layout.Picture {
+// paints over its fills and under its lines. fills returns the shape's fills
+// in the box, which pic's content opens with, nil for a pic whose whole
+// content the shadow falls in. withEffects returns pic itself when fx is nil.
+func (d *document) withEffects(pic *layout.Picture, fx *css.OfficeEffects, fills func(typeset.Rect) []typeset.Fragment) *layout.Picture {
 	if fx == nil || pic == nil {
 		return pic
 	}
 	out := &layout.Picture{Width: pic.Width, Height: pic.Height, NoNaturalWidth: pic.NoNaturalWidth, NoNaturalHeight: pic.NoNaturalHeight, NoRatio: pic.NoRatio}
 	out.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
-		var content []typeset.Fragment
-		if pic.Vector != nil {
-			content = pic.Vector(ctx, r)
-		} else if pic.Source != nil {
-			content = []typeset.Fragment{&typeset.Image{Rect: r, Source: pic.Source}}
-		}
+		content := pic.Paint(ctx, r)
 		if len(content) == 0 {
 			return nil
 		}
-		src := &officefx.Source{Paths: silhouette(content, r, pic.Vector == nil), Bounds: r, Content: content}
+		mem := limits.BudgetFrom(ctx)
+		src := &officefx.Source{Paths: silhouette(mem, content, r, pic.Vector == nil), Bounds: r, Content: content}
+		at := firstStroke(content)
+		if src.Fills = src.Paths; fills != nil && fx.InnerShadow != nil {
+			filled := fills(r)
+			// A box drawn thinner than r may have lost some of them.
+			at = min(len(filled), len(content))
+			src.Fills = silhouette(mem, filled, r, false)
+		}
 		d.effectPixels.Bind(ctx)
-		under, notes, err := officefx.Under(ctx, src, fx, &d.effectPixels)
+		out, notes, err := officefx.Under(ctx, src, fx, &d.effectPixels)
 		d.effectFailed(notes, err)
 		if fx.Preset != nil {
 			copies, _ := officefx.PresetUnder(src, fx.Preset)
-			under = append(under, copies...)
+			out = append(out, copies...)
 		}
 		inner, notes, err := officefx.Inner(ctx, src, fx, &d.effectPixels)
 		d.effectFailed(notes, err)
 		whole, notes, err := officefx.Content(ctx, src, fx, &d.effectPixels)
 		d.effectFailed(notes, err)
 		if whole != nil {
-			content = []typeset.Fragment{whole}
+			content, at = []typeset.Fragment{whole}, 1
 		}
 		if inner != nil {
-			content = overFills(content, inner)
+			content = slices.Insert(slices.Clip(content), at, inner)
 		}
-		return append(under, content...)
+		return append(out, content...)
 	}
 	return out
 }
 
-// overFills returns content with f painted over its fills and under its
-// first stroked path, the lines a shape paints after its fills.
-func overFills(content []typeset.Fragment, f typeset.Fragment) []typeset.Fragment {
-	i := len(content)
-	for k, c := range content {
+// firstStroke returns the index in content of its first stroked path, the
+// lines a shape paints after its fills, its length for none.
+func firstStroke(content []typeset.Fragment) int {
+	for i, c := range content {
 		if p, ok := c.(*typeset.Path); ok && p.Stroke != nil {
-			i = k
-			break
+			return i
 		}
 	}
-	out := make([]typeset.Fragment, 0, len(content)+1)
-	out = append(out, content[:i]...)
-	out = append(out, f)
-	return append(out, content[i:]...)
+	return len(content)
 }
 
 // effectFailed settles what drawing a drawing's effects noted and its
@@ -118,9 +106,9 @@ func (d *document) effectFailed(notes officefx.Notes, err error) {
 // points: each filled path by its rule, each stroked one at its width, a
 // group's under its transform; a picture's box r when box is set, the
 // silhouette of a raster picture.
-func silhouette(frags []typeset.Fragment, r typeset.Rect, box bool) []effect.Path {
+func silhouette(mem *limits.Budget, frags []typeset.Fragment, r typeset.Rect, box bool) []effect.Path {
 	if box {
-		return []effect.Path{{Ops: ooxml.RectPath(r).Ops}}
+		return []effect.Path{{Ops: typeset.RectOps(r)}}
 	}
 	var out []effect.Path
 	var walk func(frags []typeset.Fragment, m typeset.Matrix, depth int)
@@ -128,51 +116,20 @@ func silhouette(frags []typeset.Fragment, r typeset.Rect, box bool) []effect.Pat
 		for _, f := range frags {
 			switch v := f.(type) {
 			case *typeset.Path:
-				for _, p := range officefx.Outlines(v) {
-					p.Ops = mapOps(p.Ops, m)
+				for _, p := range officefx.Outlines(mem, v) {
+					p.Ops = typeset.MapOps(p.Ops, m)
 					out = append(out, p)
 				}
 			case *typeset.Image:
-				out = append(out, effect.Path{Ops: mapOps(ooxml.RectPath(v.Rect).Ops, m)})
+				out = append(out, effect.Path{Ops: typeset.MapOps(typeset.RectOps(v.Rect), m)})
 			case *typeset.Group:
 				if depth < layout.MaxVectorDepth {
-					t := v.Transform
-					if t == (typeset.Matrix{}) {
-						t = typeset.Identity
-					}
-					walk(v.Content, compose(m, t), depth+1)
+					t := v.Transform.OrIdentity()
+					walk(v.Content, t.Then(m), depth+1)
 				}
 			}
 		}
 	}
 	walk(frags, typeset.Identity, 0)
 	return out
-}
-
-// mapOps returns ops mapped by m.
-func mapOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
-	if m == typeset.Identity {
-		return ops
-	}
-	out := make([]typeset.PathOp, len(ops))
-	for i, op := range ops {
-		out[i] = op
-		for j := range op.P {
-			p := op.P[j]
-			out[i].P[j] = typeset.Point{X: float64(m.A*p.X) + float64(m.C*p.Y) + m.E, Y: float64(m.B*p.X) + float64(m.D*p.Y) + m.F}
-		}
-	}
-	return out
-}
-
-// compose returns the map that applies b, then a.
-func compose(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.C*b.B),
-		B: float64(a.B*b.A) + float64(a.D*b.B),
-		C: float64(a.A*b.C) + float64(a.C*b.D),
-		D: float64(a.B*b.C) + float64(a.D*b.D),
-		E: float64(a.A*b.E) + float64(a.C*b.F) + a.E,
-		F: float64(a.B*b.E) + float64(a.D*b.F) + a.F,
-	}
 }

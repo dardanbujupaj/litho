@@ -2,19 +2,15 @@ package compliance
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
-)
 
-// maxXMPTreeDepth bounds the element nesting [xmpParseTree] keeps. Anti-DoS
-// guard, not spec-mandated: an XMP property nests a container, an item, a
-// structure and its fields, and an extension schema declaration nests eight
-// levels below rdf:RDF, so 64 keeps every real packet whole while a crafted
-// packet cannot drive the recursive walks below arbitrarily deep.
-const maxXMPTreeDepth = 64
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
+)
 
 // xmpElem is one XML element of a packet, with its character data.
 type xmpElem struct {
@@ -26,15 +22,13 @@ type xmpElem struct {
 
 // xmpParseTree reads packet into an element tree under a synthetic root,
 // repairing what veraPDF repairs first (see [xmpRepairForParse]). A packet that
-// does not parse yields the elements read before the error; elements nested
-// deeper than [maxXMPTreeDepth] are dropped.
+// does not parse yields the elements read before the error.
 func xmpParseTree(packet []byte) *xmpElem {
 	root := &xmpElem{}
 	dec := xml.NewDecoder(bytes.NewReader(xmpRepairForParse(packet)))
 	dec.CharsetReader = xmpPassThroughCharset
 	dec.Strict = false
 	stack := []*xmpElem{root}
-	skipped := 0 // open elements below the depth bound
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -42,26 +36,16 @@ func xmpParseTree(packet []byte) *xmpElem {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if skipped > 0 || len(stack) > maxXMPTreeDepth {
-				skipped++
-				continue
-			}
 			e := &xmpElem{Name: t.Name, attrs: slices.Clone(t.Attr)}
 			parent := stack[len(stack)-1]
 			parent.kids = append(parent.kids, e)
 			stack = append(stack, e)
 		case xml.EndElement:
-			if skipped > 0 {
-				skipped--
-				continue
-			}
 			if len(stack) > 1 {
 				stack = stack[:len(stack)-1]
 			}
 		case xml.CharData:
-			if skipped == 0 {
-				stack[len(stack)-1].text.Write(t)
-			}
+			stack[len(stack)-1].text.Write(t)
 		}
 	}
 }
@@ -122,20 +106,14 @@ func XMPProperties(packet []byte) []*XMPNode {
 // carries, as attributes or elements, in document order.
 func xmpTopLevelNodes(root *xmpElem) []*XMPNode {
 	var out []*XMPNode
-	var walk func(e *xmpElem, depth int)
-	walk = func(e *xmpElem, depth int) {
-		if depth > maxXMPTreeDepth {
-			return
+	treewalk.Walk(context.Background(), func(s *treewalk.Stack[*xmpElem], e *xmpElem) bool {
+		if e.Name.Space == xmpRDFNamespace && e.Name.Local == "Description" {
+			out = append(out, xmpDescriptionFields(e)...)
+			return true
 		}
-		for _, k := range e.kids {
-			if k.Name.Space == xmpRDFNamespace && k.Name.Local == "Description" {
-				out = append(out, xmpDescriptionFields(k)...)
-				continue
-			}
-			walk(k, depth+1)
-		}
-	}
-	walk(root, 0)
+		s.Push(e.kids...)
+		return true
+	}, root.kids...)
 	return out
 }
 
@@ -152,7 +130,7 @@ func xmpDescriptionFields(desc *xmpElem) []*XMPNode {
 		if k.Name.Space == xmpRDFNamespace {
 			continue
 		}
-		out = append(out, xmpPropertyNode(k, 0))
+		out = append(out, xmpPropertyNode(k))
 	}
 	return out
 }
@@ -164,8 +142,40 @@ func xmpDescriptionFields(desc *xmpElem) []*XMPNode {
 // or text. A structure holding rdf:value is the qualified simple value it
 // names. An element holding other elements without saying what they are reads
 // as a structure.
-func xmpPropertyNode(e *xmpElem, depth int) *XMPNode {
+func xmpPropertyNode(e *xmpElem) *XMPNode {
+	r := xmpValueReader{}
+	n := r.node(e)
+	for len(r.left) > 0 {
+		next := r.left[len(r.left)-1]
+		r.left = r.left[:len(r.left)-1]
+		r.read(next.n, next.e)
+	}
+	return n
+}
+
+// xmpValueReader reads the elements of one property into values. left holds
+// the values made and not read yet, each with its element, instead of a call
+// per level a packet nests.
+type xmpValueReader struct {
+	left []xmpUnread
+}
+
+// xmpUnread is a value and the element to be read into it.
+type xmpUnread struct {
+	n *XMPNode
+	e *xmpElem
+}
+
+// node returns the value of the element e, to be read into it later.
+func (r *xmpValueReader) node(e *xmpElem) *XMPNode {
 	n := &XMPNode{NS: e.Name.Space, Name: e.Name.Local}
+	r.left = append(r.left, xmpUnread{n, e})
+	return n
+}
+
+// read fills n with the value of the element e, its fields and items left to
+// be read.
+func (r *xmpValueReader) read(n *XMPNode, e *xmpElem) {
 	if e.Name.Space == xmpRDFNamespace && e.Name.Local == "li" {
 		n.NS, n.Name = "", ""
 	}
@@ -179,27 +189,24 @@ func xmpPropertyNode(e *xmpElem, depth int) *XMPNode {
 			parseResource = a.Value == "Resource"
 		case a.Name.Space == xmpRDFNamespace && a.Name.Local == "resource":
 			n.Value = a.Value
-			return n
+			return
 		case xmpPropertyAttr(a):
 			propAttrs = append(propAttrs, a)
 		}
 	}
-	if depth > maxXMPTreeDepth {
-		return n
-	}
 	if parseResource {
 		n.Kind = XMPStruct
-		xmpStructFields(n, nil, e.kids, depth)
-		return n
+		r.fields(n, nil, e.kids)
+		return
 	}
 	if len(e.kids) == 0 {
 		if len(propAttrs) > 0 {
 			n.Kind = XMPStruct
-			xmpStructFields(n, propAttrs, nil, depth)
-			return n
+			r.fields(n, propAttrs, nil)
+			return
 		}
 		n.Value = e.text.String()
-		return n
+		return
 	}
 	first := e.kids[0]
 	if first.Name.Space == xmpRDFNamespace {
@@ -208,10 +215,10 @@ func xmpPropertyNode(e *xmpElem, depth int) *XMPNode {
 			n.Kind = map[string]XMPNodeKind{"Bag": XMPBag, "Seq": XMPSeq, "Alt": XMPAlt}[first.Name.Local]
 			for _, li := range first.kids {
 				if li.Name.Space == xmpRDFNamespace && li.Name.Local == "li" {
-					n.Children = append(n.Children, xmpPropertyNode(li, depth+1))
+					n.Children = append(n.Children, r.node(li))
 				}
 			}
-			return n
+			return
 		case "Description":
 			n.Kind = XMPStruct
 			var attrs []xml.Attr
@@ -220,18 +227,18 @@ func xmpPropertyNode(e *xmpElem, depth int) *XMPNode {
 					attrs = append(attrs, a)
 				}
 			}
-			xmpStructFields(n, attrs, first.kids, depth)
-			return n
+			r.fields(n, attrs, first.kids)
+			return
 		}
 	}
 	n.Kind = XMPStruct
-	xmpStructFields(n, propAttrs, e.kids, depth)
-	return n
+	r.fields(n, propAttrs, e.kids)
 }
 
-// xmpStructFields fills the structure n with the fields attrs and kids write,
-// or turns it into the qualified simple value an rdf:value field names.
-func xmpStructFields(n *XMPNode, attrs []xml.Attr, kids []*xmpElem, depth int) {
+// fields fills the structure n with the fields attrs and kids write, or turns
+// it into the qualified simple value an rdf:value field names.
+func (r *xmpValueReader) fields(n *XMPNode, attrs []xml.Attr, kids []*xmpElem) {
+	left := len(r.left)
 	for _, a := range attrs {
 		n.Children = append(n.Children, &XMPNode{NS: a.Name.Space, Name: a.Name.Local, Value: a.Value})
 	}
@@ -239,11 +246,12 @@ func xmpStructFields(n *XMPNode, attrs []xml.Attr, kids []*xmpElem, depth int) {
 		if k.Name.Space == xmpRDFNamespace {
 			if k.Name.Local == "value" {
 				n.Kind, n.Value, n.Children = XMPSimple, k.text.String(), nil
+				r.left = r.left[:left]
 				return
 			}
 			continue
 		}
-		n.Children = append(n.Children, xmpPropertyNode(k, depth+1))
+		n.Children = append(n.Children, r.node(k))
 	}
 }
 
@@ -603,13 +611,34 @@ var (
 // ([xpathCompiles]). Text is trimmed before the Boolean, Integer, Real, MIME
 // type and GPS patterns, which veraPDF does not do: reading this looser never
 // reports what veraPDF passes.
-func xmpValueMatches(n *XMPNode, typ string, entry *xmpExtEntry, part, depth int) bool {
-	if depth > maxXMPTreeDepth {
-		return true
+func xmpValueMatches(n *XMPNode, typ string, entry *xmpExtEntry, part int) bool {
+	left := []xmpTypedValue{{n, typ, entry}}
+	for len(left) > 0 {
+		v := left[len(left)-1]
+		left = left[:len(left)-1]
+		held, ok := xmpValueStep(v.n, v.typ, v.entry, part)
+		if !ok {
+			return false
+		}
+		left = append(left, held...)
 	}
+	return true
+}
+
+// xmpTypedValue is a value, the type it is to have and the entry whose
+// declarations give that type.
+type xmpTypedValue struct {
+	n     *XMPNode
+	typ   string
+	entry *xmpExtEntry
+}
+
+// xmpValueStep is [xmpValueMatches] for n alone: when ok, n matches if each
+// value of held, the items or fields n holds, matches its type.
+func xmpValueStep(n *XMPNode, typ string, entry *xmpExtEntry, part int) (held []xmpTypedValue, ok bool) {
 	t := xmpValidatorKey(typ)
 	if t == "any" {
-		return true
+		return nil, true
 	}
 	for _, a := range []struct {
 		prefix string
@@ -620,58 +649,57 @@ func xmpValueMatches(n *XMPNode, typ string, entry *xmpExtEntry, part, depth int
 			continue
 		}
 		if n.Kind != a.kind {
-			return false
+			return nil, false
 		}
 		scope := entry
 		if entry.base != nil {
 			scope = entry.base
 		}
 		for _, c := range n.Children {
-			if !xmpValueMatches(c, item, scope, part, depth+1) {
-				return false
-			}
+			held = append(held, xmpTypedValue{c, item, scope})
 		}
-		return true
+		return held, true
 	}
 	if st, owner, ok := entry.structType(part, t); ok {
 		if n.Kind != XMPStruct {
-			return false
+			return nil, false
 		}
 		for _, c := range n.Children {
 			ft, declared := st.fields[c.Name]
-			if !declared || c.NS != st.NS || !xmpValueMatches(c, ft, owner, part, depth+1) {
-				return false
+			if !declared || c.NS != st.NS {
+				return nil, false
 			}
+			held = append(held, xmpTypedValue{c, ft, owner})
 		}
-		return true
+		return held, true
 	}
 	if entry.textType(t) {
-		return n.Kind == XMPSimple
+		return nil, n.Kind == XMPSimple
 	}
 	switch t {
 	case "lang alt":
 		// LangAltValidator: an alternative array that is alt-text (an item
 		// carries xml:lang, XMPNodeUtils.detectAltText), or has no item.
 		if n.Kind != XMPAlt {
-			return false
+			return nil, false
 		}
-		return len(n.Children) == 0 || slices.ContainsFunc(n.Children, func(c *XMPNode) bool { return c.Lang })
+		return nil, len(n.Children) == 0 || slices.ContainsFunc(n.Children, func(c *XMPNode) bool { return c.Lang })
 	case "text", "propername", "agentname", "rational", "renditionclass", "locale", "uri", "url":
-		return n.Kind == XMPSimple
+		return nil, n.Kind == XMPSimple
 	case "xpath":
-		return n.Kind == XMPSimple && xpathCompiles(n.Value)
+		return nil, n.Kind == XMPSimple && xpathCompiles(n.Value)
 	case "date":
 		v := strings.TrimSpace(n.Value)
-		return n.Kind == XMPSimple && (v == "" || xmpISO8601Loose.MatchString(v))
+		return nil, n.Kind == XMPSimple && (v == "" || xmpISO8601Loose.MatchString(v))
 	case "gpscoordinate":
-		return n.Kind == XMPSimple && xmpGPSCoordinatePattern(part).MatchString(strings.TrimSpace(n.Value))
+		return nil, n.Kind == XMPSimple && xmpGPSCoordinatePattern(part).MatchString(strings.TrimSpace(n.Value))
 	}
 	if re, ok := xmpSimpleTypePatterns[t]; ok {
-		return n.Kind == XMPSimple && re.MatchString(strings.TrimSpace(n.Value))
+		return nil, n.Kind == XMPSimple && re.MatchString(strings.TrimSpace(n.Value))
 	}
 	// veraPDF answers false for a type it does not know; the property is then
 	// undeclared, which [xmpExtEntries] already leaves out.
-	return false
+	return nil, false
 }
 
 // xmpCheckExtensionValueTypes reports every property of packet whose value
@@ -724,7 +752,7 @@ func xmpCheckExtensionValueTypes(packet []byte, part int, inherited map[string]*
 		if typ == "" || stated[key] {
 			continue
 		}
-		if xmpValueMatches(n, typ, entry, part, 0) {
+		if xmpValueMatches(n, typ, entry, part) {
 			continue
 		}
 		stated[key] = true
@@ -757,7 +785,7 @@ func XMPExtensionPropertyChecker(packet, mainPacket []byte, part int) func(ns, n
 				continue
 			}
 			entry, typ := xmpExtResolve(own, inherited, ns, name)
-			if typ == "" || !xmpValueMatches(n, typ, entry, part, 0) {
+			if typ == "" || !xmpValueMatches(n, typ, entry, part) {
 				return false
 			}
 			found = true

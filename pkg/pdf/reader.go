@@ -33,6 +33,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	pdfimage "github.com/gotenberg/litho/pkg/internal/graphics/image"
 	"github.com/gotenberg/litho/pkg/internal/heuristics"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/schematron"
 	"github.com/gotenberg/litho/pkg/internal/semantics"
 	"github.com/gotenberg/litho/pkg/internal/semantics/structure"
@@ -874,6 +875,20 @@ func (r *Reader) fork() *Reader {
 	}
 }
 
+// readerForks holds the fork an operation reads each of its source Readers
+// through ([Reader.fork]), one for a Reader it is given several times.
+type readerForks map[*Reader]*Reader
+
+// of returns the fork of r, which it makes the first time.
+func (f readerForks) of(r *Reader) *Reader {
+	fork := f[r]
+	if fork == nil {
+		fork = r.fork()
+		f[r] = fork
+	}
+	return fork
+}
+
 // keptEncryption returns the security handler an output written from r's
 // document alone keeps: its own when the document is encrypted, the one of
 // the encrypted document a [Pipeline] wrote it from otherwise, nil when there
@@ -988,9 +1003,9 @@ func (r *Reader) derivesFromEncrypted() bool {
 	return r.doc.IsEncrypted || r.encryptedOrigin
 }
 
-// PageCount returns the total number of pages in the document. A kid of the
-// page tree that does not read is left out with its pages:
-// [Reader.UnreadablePages] lists them.
+// PageCount returns the total number of pages in the document. A damaged kid of
+// the page tree is left out with its pages: [Reader.UnreadablePages] lists them.
+// One past a limit fails the call with a [LimitError].
 func (r *Reader) PageCount(ctx context.Context) (_ int, err error) {
 	defer recoverToError(r.logger(), "Reader.PageCount", &err)
 	pages, err := r.resolvePages(ctx)
@@ -1158,9 +1173,10 @@ func WithArtifacts() ExtractTextOption {
 // without its text. The white text that changes what the page shows is kept, a
 // white heading on a coloured bar among it. Text in rendering mode 3 paints
 // nothing and is dropped without a drawing. Text in mode 7 is read: what the
-// page paints next shows through it. A page that cannot be drawn, past
-// [models.Limits.MaxRenderPixels] for one, drops its white text as white on
-// white.
+// page paints next shows through it. A page too damaged to be drawn drops its
+// white text as white on white. One a limit keeps from being drawn fails with a
+// [*LimitError], naming [models.Limits.MaxRenderPixels] for a page too large.
+// [WithInvisibleText] reads it without a drawing.
 //
 // The judgement is cached per page. [Reader.ExtractTextElements],
 // [Reader.ExtractTables] and [Reader.GenerateBookmarks] read it too, so they
@@ -1189,7 +1205,7 @@ func (r *Reader) parsePageOperations(ctx context.Context, page *document.Page) (
 // parse, the page's content parsed afresh when parse is nil. parse never
 // writes the operations it returns, and neither does the extraction.
 func (r *Reader) extractText(ctx context.Context, pageNum int, parse pageOperations, opts ...ExtractTextOption) (_ string, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractText", &err)
 	var o extractTextOpts
 	for _, opt := range opts {
@@ -1277,6 +1293,7 @@ func (r *Reader) textExtraction(page *document.Page, o extractTextOpts) (*graphi
 	// /OCProperties visibility flags. Visibility belongs in the viewer's
 	// viewport; callers asking for textual content should get it without
 	// having to pre-configure OCs.
+	machine.RefuseDeepForms = true
 	machine.IgnoreOCVisibility = true
 	machine.MarkUnvaluedText = o.markUnvalued
 	machine.KeepPagination = o.keepPagination
@@ -1474,7 +1491,12 @@ func (r *Reader) DeclaredPDFAPart(ctx context.Context) (_ int, err error) {
 }
 
 // Bookmarks extracts the hierarchical outline (table of contents) from the document.
+//
+// It returns [ErrMalformedPDF] for an outline whose items nest deeper than
+// 16,384 levels, rather than the items above that alone. [Split] and [Merge]
+// refuse to carry such an outline for the same reason.
 func (r *Reader) Bookmarks(ctx context.Context) (_ []models.Bookmark, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.Bookmarks", &err)
 	return semantics.ResolveOutline(ctx, r.doc)
 }
@@ -1528,6 +1550,7 @@ type BookmarkGenerationOptions struct {
 //
 // It returns [ErrInvalidBookmarkOptions] when a field of opts is out of range.
 func (r *Reader) GenerateBookmarks(ctx context.Context, opts BookmarkGenerationOptions) (_ []models.Bookmark, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.GenerateBookmarks", &err)
 	if err := opts.validate(); err != nil {
 		return nil, err
@@ -1577,11 +1600,7 @@ func (r *Reader) buildBookmarkInput(ctx context.Context) (bookmarks.Input, error
 		Pages: func(yield func(bookmarks.PageTextElements) bool) {
 			for i := range resolvedPages {
 				elements, err := r.ExtractTextElements(ctx, i+1)
-				if err != nil {
-					// Skip pages that fail to extract; don't abort the whole operation.
-					continue
-				}
-				if !yield(bookmarks.PageTextElements{PageNum: i + 1, Elements: elements}) {
+				if !yield(bookmarks.PageTextElements{PageNum: i + 1, Elements: elements, Err: err}) {
 					return
 				}
 			}
@@ -1604,6 +1623,7 @@ func (r *Reader) buildBookmarkInput(ctx context.Context) (bookmarks.Input, error
 // Use [Reader.FormFields] to list every field, including the ones nobody
 // filled in.
 func (r *Reader) FormData(ctx context.Context) (_ map[string]string, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.FormData", &err)
 	fields, err := annotation.ExtractFormData(ctx, r.doc)
 	if err != nil {
@@ -1701,6 +1721,7 @@ func (r *Reader) FormData(ctx context.Context) (_ map[string]string, err error) 
 // Use [Reader.FormData] for the flat name-to-value mapping of the fields that
 // actually carry a value.
 func (r *Reader) FormFields(ctx context.Context) (_ []models.FormField, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.FormFields", &err)
 	return annotation.ExtractFormFields(ctx, r.doc)
 }
@@ -1710,7 +1731,7 @@ func (r *Reader) FormFields(ctx context.Context) (_ []models.FormField, err erro
 // spatially clustering text elements into rows and inferring column boundaries
 // from consistent X-gaps.
 func (r *Reader) ExtractTables(ctx context.Context, pageNum int) (_ []models.Table, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractTables", &err)
 	targetPage, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -1725,6 +1746,7 @@ func (r *Reader) ExtractTables(ctx context.Context, pageNum int) (_ []models.Tab
 
 	// Extract text elements via the graphics state machine.
 	machine := graphics.NewMachine(boxToRect(targetPage.CropBox))
+	machine.RefuseDeepForms = true
 	machine.IgnoreOCVisibility = true
 	machine.RecordWhiteFills = true
 	elements, err := typography.ExtractElements(ctx, r.doc, machine, targetPage, ops)
@@ -1741,7 +1763,7 @@ func (r *Reader) ExtractTables(ctx context.Context, pageNum int) (_ []models.Tab
 	// Extract stroked line segments from the same content stream.
 	lines := graphics.ExtractLines(ops)
 
-	return heuristics.DetectTables(elements, lines)
+	return heuristics.DetectTables(elements, lines, limits.MaxTableCells(r.doc.Limits()))
 }
 
 // HasAcroForm reports whether the document exposes an interactive
@@ -1827,11 +1849,12 @@ func (r *Reader) HasXFAForm(ctx context.Context) (has bool) {
 // /AcroForm lists: a document can present widget fields on its pages with no
 // /AcroForm at all, and the narrower answer reads "no" for it.
 func (r *Reader) HasFormFields(ctx context.Context) (_ bool, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.HasFormFields", &err)
 	if r.HasAcroForm(ctx) {
 		return true, nil
 	}
-	return annotation.HasPageWidgetField(ctx, r.doc), nil
+	return annotation.HasPageWidgetField(ctx, r.doc)
 }
 
 // IsPortfolio reports whether the document is a PDF Portfolio (Collection).
@@ -1855,15 +1878,19 @@ func (r *Reader) IsTagged(ctx context.Context) (_ bool, err error) {
 // name tree plus the files carried by FileAttachment annotations, which readers
 // list alongside them. Each item includes the original filename, MIME type, and
 // a lazy Open accessor. Callers can recursively pass embedded PDFs back into
-// [Open]. A file reached from both places is returned once.
+// [Open]. A file reached from both places is returned once. A stream that cannot
+// be decrypted fails with [ErrMalformedPDF]: the call when it holds objects the
+// list is read from, and Open when it is the file.
 func (r *Reader) EmbeddedFiles(ctx context.Context) (_ []models.EmbeddedFile, err error) {
 	defer recoverToError(r.logger(), "Reader.EmbeddedFiles", &err)
+	ctx, end := document.WholeCopy(ctx)
+	defer end(&err)
 	return semantics.ExtractEmbeddedFiles(ctx, r.doc)
 }
 
 // ExtractAnnotations extracts annotations from the given 1-based page number.
 func (r *Reader) ExtractAnnotations(ctx context.Context, pageNum int) (_ []models.Annotation, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractAnnotations", &err)
 	pages, err := r.resolvePages(ctx)
 	if err != nil {
@@ -1874,8 +1901,7 @@ func (r *Reader) ExtractAnnotations(ctx context.Context, pageNum int) (_ []model
 		return nil, fmt.Errorf("%w: the document has %d pages", ErrInvalidPageNumber, len(pages))
 	}
 
-	pageMap := document.BuildPageMap(pages)
-	return annotation.ExtractAnnotations(ctx, r.doc, pages[pageNum-1], pageMap)
+	return annotation.ExtractAnnotations(ctx, r.doc, pages[pageNum-1], r.pageMap(pages))
 }
 
 // IsLinearized reports whether the document is linearized (optimised
@@ -1930,6 +1956,7 @@ func (r *Reader) LinearizationInfo() *models.LinearizationParams {
 // [Reader.VerifySignatures] validates the signatures this list holds, and
 // fails as it does.
 func (r *Reader) ExtractSignatures(ctx context.Context) (_ []models.Signature, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.ExtractSignatures", &err)
 	return signature.ExtractSignatures(ctx, r.doc)
 }
@@ -1944,6 +1971,7 @@ func (r *Reader) ExtractSignatures(ctx context.Context) (_ []models.Signature, e
 // [ErrFormTooLarge]: a signature may lie below, so "no" cannot be stated. It
 // validates nothing; see [Reader.VerifySignatures].
 func (r *Reader) HasSignatures(ctx context.Context) (_ bool, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.HasSignatures", &err)
 	return signature.HasSignatures(ctx, r.doc)
 }
@@ -2137,7 +2165,7 @@ func (r *Reader) DSSInfo(ctx context.Context) (_ *models.DSSInfo, err error) {
 // the entries those four are derived from, as written, and nil when absent. See
 // [models.Page] for the exact rules.
 func (r *Reader) Page(ctx context.Context, pageNum int) (_ models.Page, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.Page", &err)
 	p, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2201,7 +2229,7 @@ func (r *Reader) Page(ctx context.Context, pageNum int) (_ models.Page, err erro
 // the given 1-based page number. An element's Invisible reports rendering
 // mode 3 or white paint on white, judged as [Reader.ExtractText] judges it.
 func (r *Reader) ExtractTextElements(ctx context.Context, pageNum int) (_ []models.TextElement, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractTextElements", &err)
 	targetPage, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2215,6 +2243,7 @@ func (r *Reader) ExtractTextElements(ctx context.Context, pageNum int) (_ []mode
 	defer release()
 
 	machine := graphics.NewMachine(boxToRect(targetPage.CropBox))
+	machine.RefuseDeepForms = true
 	machine.IgnoreOCVisibility = true
 	machine.RecordWhiteFills = true
 	elements, err := typography.ExtractElements(ctx, r.doc, machine, targetPage, ops)
@@ -2243,13 +2272,16 @@ func (r *Reader) ExtractTextElements(ctx context.Context, pageNum int) (_ []mode
 // does, with the same errors. Two form XObjects may each name an image Im0, so
 // a Filename can repeat on a page: Decode decodes the entry it belongs to.
 func (r *Reader) ExtractImages(ctx context.Context, pageNum int) (_ []models.ImageMeta, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractImages", &err)
 	targetPage, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
 		return nil, err
 	}
-	metas := pdfimage.ExtractImagesRecursive(ctx, r.doc, targetPage)
+	metas, err := pdfimage.ExtractImagesRecursive(ctx, r.doc, targetPage)
+	if err != nil {
+		return nil, err
+	}
 	for i := range metas {
 		metas[i].Decode = r.imageDecoder(pageNum, metas[i].Filename, metas[i].Decode)
 	}
@@ -2261,7 +2293,7 @@ func (r *Reader) ExtractImages(ctx context.Context, pageNum int) (_ []models.Ima
 func (r *Reader) imageDecoder(pageNum int, name string, decode func(context.Context) (image.Image, error)) func(context.Context) (image.Image, error) {
 	return func(ctx context.Context) (_ image.Image, err error) {
 		// Decode runs after ExtractImages returned, so it names its page itself.
-		defer pageError(pageNum, &err)
+		defer r.pageError(pageNum, &err)
 		defer recoverToError(r.logger(), "ImageMeta.Decode", &err)
 		img, err := decode(ctx)
 		if err != nil {
@@ -2294,7 +2326,7 @@ func (r *Reader) imageDecoder(pageNum int, name string, decode func(context.Cont
 // It returns [ErrImageNotFound] when the page shows no image of that name and
 // [ErrImageNotDecodable] when litho cannot decode its samples.
 func (r *Reader) DecodeImage(ctx context.Context, pageNum int, name string) (_ image.Image, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.DecodeImage", &err)
 	targetPage, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2315,7 +2347,7 @@ func imageDecodeError(name string, err error) error {
 		return fmt.Errorf("image %q: %w", name, err)
 	case errors.Is(err, pdfimage.ErrImageNotFound):
 		return fmt.Errorf("image %q: %w", name, ErrImageNotFound)
-	case errors.Is(err, ErrImageTooLarge) || errors.Is(err, ErrStreamTooLarge) || errors.Is(err, ErrDamagedStream) || errors.Is(err, ErrInternalPanic):
+	case limits.Field(err) != "" || errors.Is(err, ErrDamagedStream) || errors.Is(err, ErrInternalPanic):
 		// A budget the caller can raise ([models.Limits]), or
 		// [WithStrictStreams], refused the image, or a decoding worker
 		// panicked, and its sentinel is public, so the cause is wrapped
@@ -2330,7 +2362,7 @@ func imageDecodeError(name string, err error) error {
 // ExtractLines extracts stroked line segments from the content stream of
 // the given 1-based page number.
 func (r *Reader) ExtractLines(ctx context.Context, pageNum int) (_ []models.Line, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractLines", &err)
 	targetPage, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2352,7 +2384,7 @@ func (r *Reader) ExtractLines(ctx context.Context, pageNum int) (_ []models.Line
 // map PDF coordinates to GPS (latitude/longitude). Returns nil when the
 // page declares no geospatial data.
 func (r *Reader) ExtractGeoData(ctx context.Context, pageNum int) (_ []models.GeoData, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractGeoData", &err)
 	page, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2367,7 +2399,7 @@ func (r *Reader) ExtractGeoData(ctx context.Context, pageNum int) (_ []models.Ge
 // /Subtype /RL, returning scale axes that map PDF coordinates to
 // real-world units.
 func (r *Reader) ExtractMeasurements(ctx context.Context, pageNum int) (_ []models.Measurement, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractMeasurements", &err)
 	page, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2381,7 +2413,7 @@ func (r *Reader) ExtractMeasurements(ctx context.Context, pageNum int) (_ []mode
 // a lazy Open accessor; the stream data is not decoded until the caller
 // invokes Open. The caller must close the reader returned by Open.
 func (r *Reader) Extract3DModels(ctx context.Context, pageNum int) (_ []models.Model3D, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.Extract3DModels", &err)
 	page, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2453,7 +2485,12 @@ func (r *Reader) ExtractRedactedText(ctx context.Context, pageNum int) (_ []mode
 // past its first scan, or one of those five filters chained after an image
 // codec, is decoded. A refused stream whose image data also fails decoding,
 // damaged or past a decoding limit, is listed all the same.
+//
+// An object the file damages is left out. One past
+// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes] is sound and
+// may be a stream to list, so it fails the call with a [LimitError].
 func (r *Reader) UndecodableStreams(ctx context.Context) (_ []models.StreamDiagnostic, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.UndecodableStreams", &err)
 	diags, err := r.doc.UndecodableStreams(ctx)
 	if err != nil {
@@ -2483,7 +2520,12 @@ func (r *Reader) UndecodableStreams(ctx context.Context) (_ []models.StreamDiagn
 // filters in front of its images, but no image itself. A cross-reference or
 // object stream is listed too, although [WithStrictStreams] does not refuse
 // it.
+//
+// An object the file damages is left out. One past
+// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes] is sound and
+// may be a stream to list, so it fails the call with a [LimitError].
 func (r *Reader) SalvagedStreams(ctx context.Context) (_ []models.StreamDiagnostic, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.SalvagedStreams", &err)
 	diags, err := r.doc.SalvagedStreams(ctx)
 	if err != nil {
@@ -2496,11 +2538,14 @@ func (r *Reader) SalvagedStreams(ctx context.Context) (_ []models.StreamDiagnost
 	return out, nil
 }
 
-// UnreadablePages reports the kids of the page tree the reader left out,
-// damaged or past the page tree depth limit, in the order the tree lists
-// them. The pages below them are missing from [Reader.PageCount], [Merge] and
-// [Split], and from every page-numbered read. Returns an empty slice when the
-// whole tree reads.
+// UnreadablePages reports the damaged kids of the page tree the reader left
+// out, in the order the tree lists them. The pages below them are missing from
+// [Reader.PageCount], [Merge] and [Split], and from every page-numbered read.
+// Returns an empty slice when the whole tree reads. A kid too large to read
+// under the reader's limits is sound and left out of nothing: it fails this
+// call and those, with a [LimitError], and so does a tree nested deeper than
+// 256 levels, with [ErrMalformedPDF]. A kid in a stream that cannot be
+// decrypted is listed, and fails [Merge] and [Split] ([ErrMalformedPDF]).
 //
 // The walk is the one every page read shares, run once. The slice is the
 // caller's. Safe for concurrent use.
@@ -2517,7 +2562,8 @@ func (r *Reader) UnreadablePages(ctx context.Context) (_ []models.UnreadablePage
 // as a viewer leaves them out: a /Contents element that does not resolve or
 // is no stream, and a stream whose data does not decode. They are listed in
 // page order, then in the order the page's /Contents lists them. A page whose
-// content does not read at all is not listed: its reads fail. Returns an empty
+// content does not read at all, or holds a part past a limit, is not listed:
+// its reads fail. Returns an empty
 // slice when every part reads.
 //
 // The call decodes the content of every page. The slice is the caller's.
@@ -2553,6 +2599,8 @@ type resolvedPages struct {
 	pages  []*document.Page
 	pruned []models.UnreadablePage
 	err    error
+	// pageMap is [document.BuildPageMap] of pages, built when first asked for.
+	pageMap func() map[ast.PdfIndirectRef]int
 }
 
 // resolvePages retrieves the catalog and resolves all pages. The result of
@@ -2577,11 +2625,22 @@ func (r *Reader) resolvePages(ctx context.Context) ([]*document.Page, error) {
 	} else {
 		found.pages, found.pruned, found.err = document.ResolvePagesPruned(ctx, r.doc, catalog)
 	}
+	nameLimit(&found.err, r)
 	if found.err != nil && ctx.Err() != nil {
 		return nil, found.err
 	}
+	found.pageMap = sync.OnceValue(func() map[ast.PdfIndirectRef]int { return document.BuildPageMap(found.pages) })
 	r.pages.Store(&found)
 	return found.pages, found.err
+}
+
+// pageMap returns [document.BuildPageMap] of pages, which resolvePages
+// returned, for reading only: the calls that read one page each share it.
+func (r *Reader) pageMap(pages []*document.Page) map[ast.PdfIndirectRef]int {
+	if found := r.pages.Load(); found != nil {
+		return found.pageMap()
+	}
+	return document.BuildPageMap(pages)
 }
 
 // resolvePage resolves the page tree and returns the page at the given

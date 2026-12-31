@@ -107,8 +107,7 @@ func fixImageXObjects(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 			continue
 		}
 
-		subtype, _ := xobjStream.Dict["Subtype"].(ast.PdfName)
-		if subtype != "Image" {
+		if nameOf(ctx, doc, xobjStream.Dict["Subtype"]) != "Image" {
 			continue
 		}
 
@@ -118,7 +117,7 @@ func fixImageXObjects(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 
 		// Set /Interpolate to false if true (clause 6.2.4).
 		if interpObj, ok := newDict["Interpolate"]; ok {
-			if b, ok := interpObj.(ast.PdfBool); ok && bool(b) {
+			if b, ok := liveValue(ctx, alloc, doc, interpObj).(ast.PdfBool); ok && bool(b) {
 				newDict["Interpolate"] = ast.PdfBool(false)
 				modified = true
 				notes = append(notes, fmt.Sprintf("set /Interpolate to false in image %s", string(name)))

@@ -12,7 +12,7 @@ import (
 )
 
 // PDFStampOptions describes a single PDF-page overlay applied by
-// [StampPDF]. It is the internal form of the public PDFStamp API.
+// [EditRun.StampPDF]. It is the internal form of the public PDFStamp API.
 type PDFStampOptions struct {
 	// SourceDoc is the PDF document the stamp page is copied from. The
 	// caller keeps ownership and is responsible for keeping it valid
@@ -39,10 +39,53 @@ type PDFStampOptions struct {
 	Rotation float64
 }
 
+// stampSource is what the PDF stamps of a run hold of a document they draw
+// pages of: the copies of its objects, and the form drawing each page.
+type stampSource struct {
+	copies *sourceCopies
+	forms  map[*document.Page]ast.PdfIndirectRef
+}
+
+// stampSource returns what the run holds of doc.
+func (r *EditRun) stampSource(doc *document.Document) *stampSource {
+	src := r.stamped[doc]
+	if src == nil {
+		src = &stampSource{copies: newSourceCopies(doc), forms: make(map[*document.Page]ast.PdfIndirectRef)}
+		r.stamped[doc] = src
+	}
+	return src
+}
+
+// form returns the form XObject drawing page (see [pageToFormXObject]), written
+// by the first stamp that draws the page. A form takes the resources an earlier
+// one brought in, but for what one place owns: a form XObject carrying
+// /StructParents is referenced once (ISO 14289-1, 7.20).
+func (s *stampSource) form(ctx context.Context, alloc *writer.ObjAllocator, page *document.Page) (ast.PdfIndirectRef, error) {
+	if ref, drawn := s.forms[page]; drawn {
+		return ref, nil
+	}
+	copier := writer.NewCopier(s.copies.doc, alloc)
+	if !s.copies.empty() {
+		walk := newShareWalk()
+		walk.follow(writer.PageResourcesEntry(page.Dict, page), 0)
+		if err := s.copies.share(ctx, copier, walk, nil); err != nil {
+			return ast.PdfIndirectRef{}, err
+		}
+	}
+	ref, err := pageToFormXObject(ctx, s.copies.doc, page, copier, alloc)
+	if err != nil {
+		return ast.PdfIndirectRef{}, err
+	}
+	s.copies.record(copier)
+	s.forms[page] = ref
+	return ref, nil
+}
+
 // StampPDF draws a page from another PDF document as a stamp on each
 // selected target page. The stamp page is converted to a Form XObject via
-// [pageToFormXObject] and then referenced just like an image stamp.
-func StampPDF(
+// [pageToFormXObject] and then referenced just like an image stamp. The stamps
+// of a run share the forms and what the forms draw with (see [stampSource]).
+func (r *EditRun) StampPDF(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
 	doc *document.Document,
@@ -74,8 +117,7 @@ func StampPDF(
 	}
 
 	srcPage := opts.SourcePages[pageIdx]
-	copier := writer.NewCopier(opts.SourceDoc, alloc)
-	formRef, err := pageToFormXObject(ctx, opts.SourceDoc, srcPage, copier, alloc)
+	formRef, err := r.stampSource(opts.SourceDoc).form(ctx, alloc, srcPage)
 	if err != nil {
 		return fmt.Errorf("converting source page to form xobject: %w", err)
 	}
@@ -113,7 +155,7 @@ func StampPDF(
 		})
 	}
 
-	return applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
+	return r.applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
 }
 
 // pageToFormXObject converts a PDF page into a Form XObject stream in the
@@ -180,6 +222,17 @@ func fieldParentAllocFirst(ctx context.Context, alloc *writer.ObjAllocator, doc 
 	return document.ResolveFieldParentWith(dict, seen, func(obj ast.PdfObject) (ast.PdfDict, error) {
 		return resolveDictAllocFirst(ctx, alloc, doc, obj)
 	})
+}
+
+// nameAllocFirst returns the name obj resolves to as [resolveAllocFirst] reads
+// it, "" when it is no name or does not resolve.
+func nameAllocFirst(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject) ast.PdfName {
+	resolved, err := resolveAllocFirst(ctx, alloc, doc, obj)
+	if err != nil {
+		return ""
+	}
+	name, _ := resolved.(ast.PdfName)
+	return name
 }
 
 // resolveArrayAllocFirst resolves obj to an array as [document.ResolveArray]

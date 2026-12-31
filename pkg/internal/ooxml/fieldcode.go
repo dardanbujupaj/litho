@@ -1,13 +1,16 @@
 package ooxml
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // HyperlinkTarget returns the target of a HYPERLINK field instruction
-// (ECMA-376
-// Part 1, 17.16.5.25): its URL, "#" and its bookmark for a \l switch, "" for
-// another field.
+// (ECMA-376 Part 1, 17.16.5.25): its URL, "#" and its bookmark for a \l
+// switch, "" for another field.
 func HyperlinkTarget(instr string) string {
-	args := FieldArgs(instr)
+	var buf [4]string // no allocation for up to four arguments
+	args := appendFieldArgs(buf[:0], instr)
 	if len(args) == 0 || !strings.EqualFold(args[0], "HYPERLINK") {
 		return ""
 	}
@@ -41,7 +44,13 @@ func HyperlinkTarget(instr string) string {
 // FieldArgs splits a field instruction into its arguments, a quoted one
 // unquoted (ECMA-376 Part 1, 17.16.1).
 func FieldArgs(instr string) []string {
-	var out []string
+	var buf [4]string // most fields fit: one allocation, of their size
+	return slices.Clone(appendFieldArgs(buf[:0], instr))
+}
+
+// appendFieldArgs appends the arguments of instr to out, as [FieldArgs]
+// splits them.
+func appendFieldArgs(out []string, instr string) []string {
 	for i := 0; i < len(instr); {
 		switch instr[i] {
 		case ' ', '\t':

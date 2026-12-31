@@ -49,6 +49,10 @@ func (r *reader) diagram(c *shapeCtx, data *ooxml.Element, s *slides.Shape) (*sl
 			}
 		}
 	}
+	if parts.data == "" {
+		r.warn(warn.ContentUnsupported, warn.Omitted, "a SmartArt diagram without its data is left out")
+		return nil, nil
+	}
 	dataRoot, err := r.diagramPart(parts.data)
 	if err != nil {
 		return nil, err
@@ -158,8 +162,7 @@ func (r *reader) diagramCamera(d *ooxml.Diagram, s *slides.Shape) {
 			continue
 		}
 		cx, cy := k.Box.X+float64(k.Box.Width/2), k.Box.Y+float64(k.Box.Height/2)
-		nx := float64(m.A*cx) + float64(m.C*cy) + m.E
-		ny := float64(m.B*cx) + float64(m.D*cy) + m.F
+		nx, ny := m.ApplyXY(cx, cy)
 		k.Box.X += nx - cx
 		k.Box.Y += ny - cy
 		if k.Scene == nil {
@@ -319,7 +322,8 @@ func (r *reader) diagramDrawing(c *shapeCtx, d *ooxml.Diagram) string {
 func (r *reader) diagramShapes(out *[]*slides.Shape, c *shapeCtx, ds *ooxml.DiagramShape, ox, oy int64) {
 	x, y := ox+ds.X, oy+ds.Y
 	if !ds.Group {
-		if !r.model.Take(1, slides.ShapeSize, "shapes") {
+		// A refusal and an ended context stop the conversion, which reports it.
+		if r.ctx.Err() != nil || !r.model.Take(1, slides.ShapeSize, "shapes") {
 			return
 		}
 		if s := r.diagramShape(c, ds, ds.Preset(), x, y); s != nil {

@@ -69,6 +69,10 @@ func RecolorsCut() string {
 	return fmt.Sprintf("pictures recoloured past %d pixels a document are drawn in their own colours", MaxDocumentPixels)
 }
 
+// RecolorsUnread is the warning of a conversion that drew a picture in its own
+// colors because it did not decode or its copy did not encode.
+const RecolorsUnread = "a picture that does not decode is drawn in its own colours, without its effects"
+
 // Resolution is the pixel grid [Plan] chooses for one effect: Scale
 // pixels a point, W by H pixels. Reduced reports that the surface cap
 // lowered the scale under the rule's.

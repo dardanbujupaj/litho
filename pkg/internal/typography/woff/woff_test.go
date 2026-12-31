@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"testing"
+	"testing/iotest"
 
 	"github.com/gotenberg/litho/pkg/internal/typography/truetype"
 )
@@ -59,7 +62,7 @@ func TestDecode_RebuildsAhem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"Ahem.woff", "Ahem.woff2", "Ahem-hmtx.woff2"} {
+	for _, name := range []string{"Ahem.woff", "Ahem.woff2", "Ahem-hmtx.woff2", "Ahem-overlap.woff2"} {
 		t.Run(name, func(t *testing.T) {
 			got, err := Decode(t.Context(), readFile(t, "testdata/"+name))
 			if err != nil {
@@ -152,7 +155,7 @@ func TestSniff_Formats(t *testing.T) {
 }
 
 func TestDecode_TruncatedFails(t *testing.T) {
-	for _, name := range []string{"Ahem.woff", "Ahem.woff2", "Ahem-hmtx.woff2"} {
+	for _, name := range []string{"Ahem.woff", "Ahem.woff2", "Ahem-hmtx.woff2", "Ahem-overlap.woff2"} {
 		data := readFile(t, "testdata/"+name)
 		for _, n := range []int{5, 43, 47, 60, len(data) / 2, len(data) - 1} {
 			cut := data[:n]
@@ -289,7 +292,7 @@ func TestReconstructGlyf_SimpleAndComposite(t *testing.T) {
 		bbox = binary.BigEndian.AppendUint16(bbox, uint16(v)) //nolint:gosec // test values fit
 	}
 	instr := []byte{0xB0, 0x01}
-	data := transformedGlyf(3, 0, [7][]byte{nContour, nPoints, flags, glyph, composite, bbox, instr}, 1, []byte{0x40, 0, 0, 0})
+	data := transformedGlyf(3, 0, [7][]byte{nContour, nPoints, flags, glyph, composite, bbox, instr}, 1, []byte{0x40})
 	res, err := reconstructGlyf(data)
 	if err != nil {
 		t.Fatalf("reconstructGlyf: %v", err)
@@ -338,6 +341,102 @@ func TestReconstructGlyf_SimpleAndComposite(t *testing.T) {
 	for i := range p1.Pts {
 		if gx, gy := p2.Pts[i].X-p1.Pts[i].X, p2.Pts[i].Y-p1.Pts[i].Y; gx != dx || gy != dy || dx == 0 || dy == 0 {
 			t.Fatalf("point %d moved by (%v, %v), the first by (%v, %v)", i, gx, gy, dx, dy)
+		}
+	}
+}
+
+// overlapFlagOf reports OVERLAP_SIMPLE on the first flag of the simple glyph
+// whose bytes are g.
+func overlapFlagOf(g []byte) bool {
+	flags := 10 + 2*int(binary.BigEndian.Uint16(g)) // the header and endPtsOfContours
+	flags += 2 + int(binary.BigEndian.Uint16(g[flags:]))
+	return g[flags]&flagOverlapSimpl != 0
+}
+
+// TestDecode_KeepsOverlapFlags decodes a file fontTools wrote. Its 278
+// glyphs take an overlap bitmap of 35 bytes, not a multiple of four, and its
+// simple glyphs whose index is a multiple of three carry OVERLAP_SIMPLE.
+func TestDecode_KeepsOverlapFlags(t *testing.T) {
+	program, err := Decode(t.Context(), readFile(t, "testdata/Ahem-overlap.woff2"))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	tables := tablesOf(t, program)
+	glyf, loca := tables["glyf"], tables["loca"]
+	if format := binary.BigEndian.Uint16(tables["head"][50:]); format != 0 {
+		t.Fatalf("loca format %d, 0 expected", format)
+	}
+	off := func(i int) int { return 2 * int(binary.BigEndian.Uint16(loca[2*i:])) }
+	simple := 0
+	for gid := range len(loca)/2 - 1 {
+		g := glyf[off(gid):off(gid+1)]
+		if len(g) == 0 {
+			continue
+		}
+		simple++
+		if got, want := overlapFlagOf(g), gid%3 == 0; got != want {
+			t.Errorf("glyph %d: OVERLAP_SIMPLE %v, want %v", gid, got, want)
+		}
+	}
+	if simple != 262 {
+		t.Errorf("%d simple glyphs, want 262", simple)
+	}
+}
+
+// TestReconstructGlyf_OverlapBitmapLength checks that the overlap bitmap
+// takes one bit a glyph in whole bytes, that a byte less is refused, and
+// that its bits reach simple glyphs alone.
+func TestReconstructGlyf_OverlapBitmapLength(t *testing.T) {
+	component := []byte{0, 0x02, 0, 0, 5, 6} // glyph 0 moved by (5, 6)
+	for _, n := range []int{1, 7, 8, 9, 24, 25, 32, 33, 501} {
+		var s [7][]byte
+		boxBits, overlap := make([]byte, 4*((n+31)/32)), make([]byte, (n+7)/8)
+		var boxes []byte
+		for g := range n {
+			switch g % 4 {
+			case 0, 1: // one point, flagged when g%4 is 0
+				s[0] = append(s[0], 0, 1)
+				s[1] = append(s[1], 1)
+				s[2] = append(s[2], 11)
+				s[3] = append(s[3], 10, 0)
+			case 2: // composite, flagged
+				s[0] = append(s[0], 0xFF, 0xFF)
+				s[4] = append(s[4], component...)
+				boxBits[g/8] |= 0x80 >> (g % 8)
+				boxes = append(boxes, 0, 15, 0, 6, 0, 15, 0, 6)
+			case 3: // empty, flagged
+				s[0] = append(s[0], 0, 0)
+			}
+			if g%4 != 1 {
+				overlap[g/8] |= 0x80 >> (g % 8)
+			}
+		}
+		s[5] = append(boxBits, boxes...)
+		data := transformedGlyf(uint16(n), 1, s, 1, overlap) //nolint:gosec // test counts are small
+		res, err := reconstructGlyf(data)
+		if err != nil {
+			t.Errorf("%d glyphs: %v", n, err)
+			continue
+		}
+		for g := range n {
+			b := res.glyf[binary.BigEndian.Uint32(res.loca[4*g:]):binary.BigEndian.Uint32(res.loca[4*g+4:])]
+			switch g % 4 {
+			case 0, 1:
+				if got, want := overlapFlagOf(b), g%4 == 0; got != want {
+					t.Errorf("%d glyphs: glyph %d: OVERLAP_SIMPLE %v, want %v", n, g, got, want)
+				}
+			case 2:
+				if !bytes.Equal(b[10:10+len(component)], component) {
+					t.Errorf("%d glyphs: composite glyph %d changed: % x", n, g, b)
+				}
+			case 3:
+				if len(b) != 0 {
+					t.Errorf("%d glyphs: empty glyph %d holds % x", n, g, b)
+				}
+			}
+		}
+		if _, err := reconstructGlyf(data[:len(data)-1]); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%d glyphs, an overlap bitmap a byte short: %v, want ErrInvalid", n, err)
 		}
 	}
 }
@@ -467,5 +566,16 @@ func TestDecode_StopsOnCancel(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: Decode on a cancelled context = %v, want context.Canceled alone", name, err)
 		}
+	}
+}
+
+// TestReadExactly_KeepsAFailedRead checks that a read that fails with an
+// error that wraps io.EOF fails, however many bytes came before it.
+func TestReadExactly_KeepsAFailedRead(t *testing.T) {
+	t.Parallel()
+	failed := fmt.Errorf("the disk went away: %w", io.EOF)
+	r := io.MultiReader(bytes.NewReader([]byte("abc")), iotest.ErrReader(failed))
+	if got, err := readExactly(t.Context(), r, 3); !errors.Is(err, failed) {
+		t.Errorf("read %q, error %v, want %v", got, err, failed)
 	}
 }

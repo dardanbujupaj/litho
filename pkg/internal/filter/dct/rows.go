@@ -17,6 +17,10 @@ type RowDecoder struct {
 	// Width and Height are the frame's size, its lines bounded by the
 	// height the image states as [Decode] bounds them.
 	Width, Height int
+	// RefusePartial has Decode fail with [ErrPartial], once it has emitted
+	// every row, when the image lacks part of its coded data. Decode reads
+	// such an image without a word otherwise.
+	RefusePartial bool
 
 	d              *decoder
 	colorTransform int
@@ -32,14 +36,8 @@ type RowDecoder struct {
 // by 32 pixels, bounds what the decoder holds.
 func NewRowDecoder(ctx context.Context, data []byte, colorTransform, statedHeight int) (*RowDecoder, error) {
 	d := &decoder{data: data, statedHeight: statedHeight, checkOnly: true, rows: func(int) error { return nil }}
-	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-		return nil, fmt.Errorf("%w: no start-of-image marker", ErrMalformed)
-	}
-	if err := d.decodeSegments(ctx); err != nil {
+	if err := d.decodeImage(ctx); err != nil {
 		return nil, err
-	}
-	if !d.sawScan {
-		return nil, fmt.Errorf("%w: no scan", ErrMalformed)
 	}
 	return &RowDecoder{
 		Components: len(d.comps), Width: d.width, Height: d.height, colorTransform: colorTransform,
@@ -54,7 +52,8 @@ func NewRowDecoder(ctx context.Context, data []byte, colorTransform, statedHeigh
 // what follows that scan does not fail the call.
 //
 // An error of emit ends the decode and is returned. A done ctx ends it with
-// the context's error.
+// the context's error, and [RowDecoder.RefusePartial] says when a partial image
+// fails.
 func (r *RowDecoder) Decode(ctx context.Context, emit func(y int, row []byte) error) error {
 	d := r.d
 	var planes [][]byte
@@ -78,7 +77,13 @@ func (r *RowDecoder) Decode(ctx context.Context, emit func(y int, row []byte) er
 		}
 		return ctx.Err()
 	}
-	return d.decodeSegments(ctx)
+	if err := d.decodeSegments(ctx); err != nil {
+		return err
+	}
+	if d.partial && r.RefusePartial {
+		return ErrPartial
+	}
+	return nil
 }
 
 // rowFrame allocates the coefficients of one row of MCUs, once the frame has

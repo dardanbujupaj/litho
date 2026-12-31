@@ -16,15 +16,17 @@ import (
 // package's caps. It returns nil or the first fault found, wrapping one of
 // the package's sentinel errors: [ErrNoPages], [ErrInvalidPage],
 // [ErrInvalidFragment], [ErrInvalidText], [ErrInvalidImage],
-// [ErrInvalidPath], [ErrInvalidShading], [ErrInvalidGroup], [ErrInvalidLink], [ErrInvalidField], [ErrInvalidDest],
-// [ErrInvalidColor], [ErrDetachedElement], [ErrInvalidElement],
-// [ErrNotATree] or [ErrLimitExceeded].
+// [ErrInvalidPath], [ErrInvalidShading], [ErrInvalidGroup],
+// [ErrInvalidLink], [ErrInvalidField], [ErrInvalidComment],
+// [ErrInvalidDest], [ErrInvalidColor], [ErrDetachedElement],
+// [ErrInvalidElement], [ErrNotATree], [ErrInvalidFile] or
+// [ErrLimitExceeded].
 //
 // Validate reads d and never mutates it. It reads the header of each JPEG
-// and the size of each picture, decompresses no samples, and loads no font: a face whose program
-// does not load fails [Write], not Validate. ctx's error stops it, checked
-// per page and every [validateCheck] fragments, elements or outline
-// entries.
+// and the size of each picture, decompresses no samples, and loads no font:
+// a face whose program does not load fails [Write], not Validate. ctx's
+// error stops it, checked per page and every [validateCheck] fragments,
+// elements or outline entries.
 func (d *Document) Validate(ctx context.Context) error {
 	return d.validate(ctx, "", MaxStructElems, false)
 }
@@ -86,9 +88,11 @@ type validator struct {
 	// images is every source already checked, so a shared source is
 	// decoded once.
 	images map[*ImageSource]bool
-	// steps counts the fragments checked, for the context checks.
+	// steps counts the fragments and outline entries checked, for the
+	// context checks.
 	steps int
-	// masks counts the soft masks whose content is being checked.
+	// masks counts the soft masks and tiling patterns whose content is
+	// being checked.
 	masks int
 }
 
@@ -156,7 +160,7 @@ func (v *validator) fragment(ctx context.Context, f Fragment, depth int) error {
 		if f == nil {
 			return ErrInvalidFragment
 		}
-		return v.image(f)
+		return v.image(ctx, f)
 	case *Path:
 		if f == nil {
 			return ErrInvalidFragment
@@ -236,7 +240,7 @@ func (v *validator) text(t *Text) error {
 	return v.parent(t.Parent)
 }
 
-func (v *validator) image(img *Image) error {
+func (v *validator) image(ctx context.Context, img *Image) error {
 	if !finiteRect(img.Rect) {
 		return fmt.Errorf("%w: rectangle %v", ErrInvalidImage, img.Rect)
 	}
@@ -245,7 +249,7 @@ func (v *validator) image(img *Image) error {
 		return fmt.Errorf("%w: nil source", ErrInvalidImage)
 	}
 	if !v.images[src] {
-		if err := checkSource(src); err != nil {
+		if err := checkSource(ctx, src); err != nil {
 			return err
 		}
 		v.images[src] = true
@@ -256,7 +260,7 @@ func (v *validator) image(img *Image) error {
 // checkSource checks that src holds one picture, a JPEG whose header
 // matches its size or compressed samples, or an embedded PDF page, with
 // pixels and within [maxImagePixels].
-func checkSource(src *ImageSource) error {
+func checkSource(ctx context.Context, src *ImageSource) error {
 	if err := checkPixels(src.Width, src.Height); err != nil {
 		return err
 	}
@@ -270,7 +274,7 @@ func checkSource(src *ImageSource) error {
 		if src.Gray {
 			return fmt.Errorf("%w: gray source with a layout", ErrInvalidImage)
 		}
-		return checkLayoutSource(src)
+		return checkLayoutSource(ctx, src)
 	}
 	if src.IsJPEG() {
 		if src.hasSamples() || src.hasAlpha() || src.Gray {
@@ -341,7 +345,7 @@ func (v *validator) tiling(ctx context.Context, t *Tiling, depth int) error {
 			return fmt.Errorf("%w: tiling cell %v by %v, steps %v and %v", ErrInvalidPath, t.Width, t.Height, t.XStep, t.YStep)
 		}
 	}
-	m := tilingMatrix(t)
+	m := t.Transform.OrIdentity()
 	for _, c := range []float64{m.A, m.B, m.C, m.D, m.E, m.F} {
 		if !numeric.Finite(c) {
 			return fmt.Errorf("%w: tiling transform %v", ErrInvalidPath, m)
@@ -362,15 +366,6 @@ func (v *validator) tiling(ctx context.Context, t *Tiling, depth int) error {
 	return nil
 }
 
-// tilingMatrix returns the transform of t, the zero value read as
-// [Identity].
-func tilingMatrix(t *Tiling) Matrix {
-	if t.Transform == (Matrix{}) {
-		return Identity
-	}
-	return t.Transform
-}
-
 // checkOps checks a path's construction operators. ISO 32000-1, 8.5.2.1
 // begins every path with m (or re), so a first operator that is not a
 // MoveTo would leave l, c and h without a current point.
@@ -379,17 +374,10 @@ func checkOps(ops []PathOp) error {
 		if i == 0 && op.Kind != MoveTo {
 			return fmt.Errorf("%w: first operator is not a MoveTo", ErrInvalidPath)
 		}
-		n := 0
-		switch op.Kind {
-		case MoveTo, LineTo:
-			n = 1
-		case CurveTo:
-			n = 3
-		case ClosePath:
-		default:
+		if op.Kind > ClosePath {
 			return fmt.Errorf("%w: operator %d has kind %d", ErrInvalidPath, i, op.Kind)
 		}
-		for _, pt := range op.P[:n] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			if !numeric.Finite(pt.X) || !numeric.Finite(pt.Y) {
 				return fmt.Errorf("%w: operator %d at (%v, %v)", ErrInvalidPath, i, pt.X, pt.Y)
 			}
@@ -409,7 +397,7 @@ func checkShading(sh *Shading) error {
 	if sh.Kind > Conic {
 		return fmt.Errorf("%w: kind %d", ErrInvalidShading, sh.Kind)
 	}
-	m := shadingMatrix(sh)
+	m := sh.Transform.OrIdentity()
 	for _, c := range []float64{sh.From.X, sh.From.Y, sh.To.X, sh.To.Y, sh.FromRadius, sh.ToRadius, m.A, m.B, m.C, m.D, m.E, m.F} {
 		if !numeric.Finite(c) {
 			return fmt.Errorf("%w: coordinates or transform not finite", ErrInvalidShading)
@@ -459,15 +447,6 @@ func checkShading(sh *Shading) error {
 		return fmt.Errorf("%w: every stop is fully transparent", ErrInvalidShading)
 	}
 	return nil
-}
-
-// shadingMatrix returns sh's transform after the model's zero-means-
-// identity rule.
-func shadingMatrix(sh *Shading) Matrix {
-	if sh.Transform == (Matrix{}) {
-		return Identity
-	}
-	return sh.Transform
 }
 
 // checkStroke checks the line parameters against ISO 32000-1, 8.4.3: a
@@ -583,10 +562,9 @@ func (v *validator) dest(d Dest) error {
 	return nil
 }
 
-// outline checks entries and their kids. path holds
-// the Kids slices on the way down, so an entry whose kids alias an
-// ancestor's slice, a cycle Go values can build, is caught before the walk
-// loops.
+// outline checks entries and their kids. path holds the entries above
+// them, fewer than [maxTreeDepth], so an entry that is its own descendant,
+// a cycle Go values can build, is refused before the walk loops.
 func (v *validator) outline(ctx context.Context, entries []Outline, depth int, path []*Outline) error {
 	if len(entries) == 0 {
 		return nil
@@ -598,6 +576,12 @@ func (v *validator) outline(ctx context.Context, entries []Outline, depth int, p
 		return err
 	}
 	for i := range entries {
+		v.steps++
+		if v.steps%validateCheck == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 		e := &entries[i]
 		if slices.Contains(path, e) {
 			return fmt.Errorf("%w: outline entry %q contains itself", ErrNotATree, e.Title)

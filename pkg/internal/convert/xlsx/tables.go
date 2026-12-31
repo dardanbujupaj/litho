@@ -2,8 +2,6 @@ package xlsx
 
 import (
 	"fmt"
-	"slices"
-	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -39,21 +37,22 @@ func (w *sheetReader) tables(parts *ooxml.Element) error {
 			continue
 		}
 		id, _ := tp.AttrNS(ooxml.NSR, "id")
-		rel, ok := r.pkg.RelationshipByID(w.r.ctx, w.part, id)
-		if !ok || rel.External || rel.Type != relTable || read[rel.Target] || !r.pkg.Has(rel.Target) {
+		part := r.partOf(w.part, id, relTable, fmt.Sprintf("a table of sheet %q whose part is missing is left out: its cells print without its style", warn.Shown(w.sh.Name)))
+		if part == "" || read[part] {
 			continue
 		}
-		read[rel.Target] = true
-		root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
+		read[part] = true
+		root, err := r.pkg.ParseXML(r.ctx, part, understood)
 		if err != nil {
 			if isMalformed(err) {
-				r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("table %s does not parse: %v", warn.Shown(rel.Target), err))
+				r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("table %s does not parse: %v", warn.Shown(part), err))
 				continue
 			}
 			return err
 		}
 		rg, ok := rangeRef(attr(root, "ref"))
 		if !ok {
+			r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("table %s names no range of cells", warn.Shown(part)))
 			continue
 		}
 		w.filter(root.Child(nsMain, "autoFilter"))
@@ -135,25 +134,15 @@ func (w *sheetReader) row(row int) *sheet.Row {
 	if at, ok := w.rowAt[row]; ok {
 		return &sh.Rows[at]
 	}
-	at := sort.Search(len(sh.Rows), func(i int) bool { return sh.Rows[i].Index > row })
-	sh.Rows = slices.Insert(sh.Rows, at, sheet.Row{Index: row})
-	for i := at; i < len(sh.Rows); i++ {
-		w.rowAt[sh.Rows[i].Index] = i
-	}
-	return &sh.Rows[at]
+	w.addRows([]sheet.Row{{Index: row}})
+	return &sh.Rows[w.rowAt[row]]
 }
 
 // setEmptyText gives the cell at row and col the text s when it holds no
 // value, adding the cell and the row when the sheet lacks them.
 func (w *sheetReader) setEmptyText(row, col int, s string) {
-	rw := w.row(row)
-	for i := range rw.Cells {
-		if rw.Cells[i].Column == col {
-			if rw.Cells[i].Value.Kind == sheet.Empty {
-				rw.Cells[i].Value = sheet.Value{Kind: sheet.Text, Text: s}
-			}
-			return
-		}
+	c := w.cellRef(row, col)
+	if c.Value.Kind == sheet.Empty {
+		c.Value = sheet.Value{Kind: sheet.Text, Text: s}
 	}
-	rw.Cells = dedupCells(append(rw.Cells, sheet.Cell{Column: col, Value: sheet.Value{Kind: sheet.Text, Text: s}}))
 }

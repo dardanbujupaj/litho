@@ -205,15 +205,14 @@ var objectBudgetLimits = []OpenOption{WithLimits(models.Limits{MaxStreamBytes: 6
 // gigabytes for how one object, or the set of cached ones, is written.
 var objectBudgetCases = map[string]objectBudgetCase{
 	// One field of a million direct kids, a 33 MB file holding 406 MiB
-	// parsed, past the bound on one object: the listing skips it as a
-	// damaged field.
+	// parsed, past the bound on one object: the listing refuses it.
 	"million direct kids, FormFields": {
 		build: func() []byte {
 			return objectBudgetPDF("/AcroForm << /Fields [4 0 R] >>", "", []string{directKids(1_000_000)}, nil)
 		},
-		call: formFieldsCall,
-		want: "0 fields",
-		race: true,
+		call:    formFieldsCall,
+		refused: true,
+		race:    true,
 	},
 	// The same object inside an object stream of a 2.3 MB file, decoded to
 	// 33 MB.
@@ -221,9 +220,9 @@ var objectBudgetCases = map[string]objectBudgetCase{
 		build: func() []byte {
 			return objectBudgetPDF("/AcroForm << /Fields [4 0 R] >>", "", nil, []string{directKids(1_000_000)})
 		},
-		call: formFieldsCall,
-		want: "0 fields",
-		race: true,
+		call:    formFieldsCall,
+		refused: true,
+		race:    true,
 	},
 	// A page tree root of a million direct kids, a 41 MB file: no page tree
 	// is reachable.
@@ -265,8 +264,10 @@ var objectBudgetCases = map[string]objectBudgetCase{
 	// four, and twenty passed 1.4 GiB. The record keeps the first of each
 	// class for the document and counts the rest, so the report's count is
 	// exact. Four objects and more hold 43 MB parsed each in the object
-	// cache, up to its 256 MiB, which their bounds allow for, beside a file
-	// of 15 or 76 MB.
+	// cache, up to its 256 MiB, beside a file of 15 or 76 MB, and the one
+	// being parsed. Four hold 215 to 250 MiB at once, which the garbage
+	// collector lets double before it runs: their peak is 355 to 471 MiB over
+	// 78 runs, and their bound leaves room above it.
 	"one object of odd hex strings, ValidatePDFA": {
 		build: func() []byte { return oddHexStrings(1) },
 		call:  oddHexCount,

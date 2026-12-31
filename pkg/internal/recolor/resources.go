@@ -249,7 +249,7 @@ func (s *session) rewriteGroup(ctx context.Context, obj ast.PdfObject, page bool
 			return out, true, nil
 		}
 		p := s.planDefinition(ctx, d["CS"], nil)
-		if s.t.n != 1 && (page || s.isolated(ctx, d)) && s.greyBlendingSpace(ctx, d["CS"], 0) {
+		if s.t.n != 1 && (page || s.isolated(ctx, d)) && s.greyBlendingSpace(ctx, d["CS"]) {
 			// A grey group keeps its space under a colour target (see
 			// above): every colour painted into it reads as grey.
 			return nil, false, nil
@@ -269,20 +269,12 @@ func (s *session) rewriteGroup(ctx context.Context, obj ast.PdfObject, page bool
 	})
 }
 
-// maxGreySpaceDepth bounds the /Alternate chain [session.greyBlendingSpace]
-// follows. Anti-DoS guard, not spec-mandated: ISO 32000-1, 8.6.5.5 gives an
-// ICCBased space one alternate, and no real file chains unusable ICCBased
-// spaces through more than one or two of them.
-const maxGreySpaceDepth = 8
-
 // greyBlendingSpace reports whether a transparency group whose /CS is cs
 // blends in grey as litho's renderer reads it: DeviceGray, CalGray, or a
 // one-component ICCBased space, through its /Alternate when its profile is
 // unusable (ISO 32000-1, 8.6.5.5, Table 66; [pdfimage.SubstituteICCAlternate]).
-func (s *session) greyBlendingSpace(ctx context.Context, cs ast.PdfObject, depth int) bool {
-	if depth > maxGreySpaceDepth {
-		return false
-	}
+func (s *session) greyBlendingSpace(ctx context.Context, cs ast.PdfObject) bool {
+	cs, _ = pdfimage.SubstituteICCAlternate(ctx, s.doc, cs, icc.RelativeColorimetric, pdfimage.RoleSpace)
 	v, err := s.resolve(ctx, cs)
 	if err != nil {
 		return false
@@ -302,9 +294,6 @@ func (s *session) greyBlendingSpace(ctx context.Context, cs ast.PdfObject, depth
 		case ast.PdfName(graphics.FamilyCalGray):
 			return true
 		case ast.PdfName(graphics.FamilyICCBased):
-			if alt, ok := pdfimage.SubstituteICCAlternate(ctx, s.doc, v, icc.RelativeColorimetric, pdfimage.RoleSpace); ok {
-				return s.greyBlendingSpace(ctx, alt, depth+1)
-			}
 			stream, err := s.resolve(ctx, v[1])
 			st, isStream := stream.(ast.PdfStream)
 			if err != nil || !isStream {

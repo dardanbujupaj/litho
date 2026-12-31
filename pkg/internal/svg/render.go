@@ -47,8 +47,8 @@ type sink struct {
 
 // with returns the sink of a child whose transform is local.
 func (s sink) with(local typeset.Matrix) sink {
-	s.pending = mul(s.pending, local)
-	s.ctm = mul(s.ctm, local)
+	s.pending = local.Then(s.pending)
+	s.ctm = local.Then(s.ctm)
 	return s
 }
 
@@ -72,7 +72,9 @@ type renderer struct {
 	// looked at the context, and passing what the budget holds until the
 	// rendering ends.
 	depth, count, ticks int
-	passing             int64
+	// settled is how many of count [renderer.settleVisits] settled.
+	settled int64
+	passing int64
 	// outlines holds the glyph outlines of each face by key, nil for a
 	// face whose outlines cannot be read.
 	outlines map[string]*outlineFont
@@ -87,6 +89,12 @@ type renderer struct {
 	patterning map[*html.Node]bool
 	// gradients holds the gradients the shapes drawn refer to, by id.
 	gradients map[string]*gradient
+	// contents holds what markers, patterns and masks drew of their
+	// children, and looped reports a reference left out since it was last
+	// cleared because it leads back to an element being drawn, or nests past
+	// a cap ([renderer.contentOf]).
+	contents map[contentKey]*content
+	looped   bool
 	// filterPixels counts the pixels of the filtered elements drawn.
 	filterPixels effect.Page
 	// host maps the root's user space to the host coordinate space, the
@@ -105,27 +113,31 @@ func newRenderer(ctx context.Context, d *Document, vw, vh float64, host typeset.
 	return &renderer{ctx: ctx, d: d, vw: vw, vh: vh, active: map[*html.Node]bool{}, boxing: map[*html.Node]bool{}, host: host, depth: 1}
 }
 
-// styleOf is [Document.styleOf], and counts the rules it matches.
+// styleOf is [Document.styleOf].
 func (r *renderer) styleOf(n *html.Node) *style {
-	r.tick(1 + len(r.d.rules))
-	return r.d.styleOf(n, 0)
+	r.tick(1)
+	return r.d.styleOf(r.ctx, n)
 }
 
-// computeStyle is [Document.computeStyle], and counts the rules it matches.
+// computeStyle is [Document.computeStyle], what the budget holds for it given
+// back once the drawing ends: the elements under it take its custom
+// properties.
 func (r *renderer) computeStyle(n *html.Node, parent *style) *style {
-	r.tick(1 + len(r.d.rules))
-	return r.d.computeStyle(n, parent)
+	r.tick(1)
+	st, held := r.d.computeStyle(r.ctx, n, parent)
+	r.passing += held
+	return st
 }
 
 // lc returns the length context of an element styled st.
 func (r *renderer) lc(st *style) lengthCtx {
-	return lengthCtx{fontSize: st.fontSize, vw: r.vw, vh: r.vh}
+	return st.lc(r.vw, r.vh)
 }
 
 // length reads the length key of n in user units, its geometry property
 // or its attribute, def when it is absent or invalid.
 func (r *renderer) length(n *html.Node, key string, st *style, a axis, def float64) float64 {
-	l, ok := parseLength(r.d.geometryOf(n, key))
+	l, ok := parseCSSLength(geometryOf(n, st, key))
 	if !ok {
 		return def
 	}
@@ -135,7 +147,7 @@ func (r *renderer) length(n *html.Node, key string, st *style, a axis, def float
 // root draws the root element and returns its fragments in user units.
 func (r *renderer) root() []typeset.Fragment {
 	c := &container{}
-	st := r.computeStyle(r.d.root, initialStyle(r.d.opts.Context))
+	st := r.styleOf(r.d.root)
 	if !st.displayed {
 		return nil
 	}
@@ -155,7 +167,7 @@ func (r *renderer) root() []typeset.Fragment {
 // context is done, or the budget refused what the drawing holds.
 func (r *renderer) stop() bool {
 	if r.count++; r.count%256 == 0 {
-		r.pass(256, stepCost)
+		r.full = !r.settleVisits() || r.ctx.Err() != nil
 	}
 	return r.full
 }
@@ -215,27 +227,16 @@ func (r *renderer) element(n *html.Node, parent *style, s sink) {
 		return
 	}
 	r.unsupportedProps(st)
-	local := identity
-	if t, ok := attrOK(n, "transform"); ok {
-		if m, good := parseTransform(t); good {
-			local = m
-		}
-	}
-	s = s.with(local)
+	s = s.with(r.transformOf(n, st))
 	switch {
 	case name == "svg":
-		r.nestedSVG(n, st, s)
+		r.viewport(r.viewportOf(n, st, nil, nil), s)
 	case name == "use":
 		r.use(n, st, s)
 	case name == "switch":
 		inner, done := r.open(s, n, st, nil)
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			// A foreign object that cannot be drawn fails, so that the
-			// fallback after it draws (SVG 2, 5.7.1 and 5.9).
-			if c.Type == html.ElementNode && c.Namespace == "svg" && passes(c) && (c.Data != "foreignObject" || r.d.opts.Foreign != nil) {
-				r.element(c, st, inner)
-				break
-			}
+		if c := r.switched(n); c != nil {
+			r.element(c, st, inner)
 		}
 		done()
 	case name == "a":
@@ -262,6 +263,18 @@ func (r *renderer) element(n *html.Node, parent *style, s sink) {
 	case name == "foreignObject":
 		r.foreign(n, st, s)
 	}
+}
+
+// switched returns the child the switch element n draws, the first that
+// passes, nil for none. A foreign object that cannot be drawn fails, so that
+// the fallback after it draws (SVG 2, 5.7.1 and 5.9).
+func (r *renderer) switched(n *html.Node) *html.Node {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Namespace == "svg" && passes(c) && (c.Data != "foreignObject" || r.d.opts.Foreign != nil) {
+			return c
+		}
+	}
+	return nil
 }
 
 // unsupportedProps warns of the properties of st the renderer does not
@@ -322,14 +335,25 @@ func passes(n *html.Node) bool {
 // opacity, its clip-path, its mask, its blend mode and its isolation, and
 // returns the sink of its content and the function that closes the group.
 // Without any of them it opens nothing. The bounding box, for an
-// objectBoundingBox clip or mask, comes from box when given, else from
-// the element's geometry.
+// objectBoundingBox clip or mask or a filter, comes from box when given,
+// else from the element's geometry, read once, where one of them asks it.
 func (r *renderer) open(s sink, n *html.Node, st *style, box *bbox) (sink, func()) {
 	op := st.opacity
+	if op >= 1 && st.clipPath == "" && !st.grouped() {
+		return s, func() {}
+	}
+	known := box
+	boxOf := func() bbox {
+		if known == nil {
+			b := r.bboxOf(n, st, identity)
+			known = &b
+		}
+		return *known
+	}
 	var regions []clipRegion
 	if st.clipPath != "" {
 		var empty bool
-		regions, empty = r.clipPath(n, st.clipPath, box, nil)
+		regions, empty = r.clipPath(st.clipPath, boxOf, nil)
 		if empty {
 			// An empty clip path clips everything away (SVG 1.1, 14.3.5).
 			op = 0
@@ -337,7 +361,7 @@ func (r *renderer) open(s sink, n *html.Node, st *style, box *bbox) (sink, func(
 	}
 	fx := effects{blend: st.blend, isolate: st.isolate}
 	if st.mask != "" && op > 0 {
-		m, found := r.mask(n, st, st.mask, box)
+		m, found := r.mask(st.mask, boxOf)
 		switch {
 		case !found:
 			// CSS Masking 1, 6.1 makes a mask that names no mask element
@@ -387,7 +411,7 @@ func (r *renderer) open(s sink, n *html.Node, st *style, box *bbox) (sink, func(
 		outer, closeOuter := inner, done
 		inner = sink{c: fc, pending: identity, nest: outer.nest, alpha: outer.alpha, ctm: outer.ctm}
 		done = func() {
-			outer.c.out = append(outer.c.out, r.filtered(n, st, id, box, fc.out)...)
+			outer.c.out = append(outer.c.out, r.filtered(id, boxOf(), fc.out)...)
 			outer.c.last = nil
 			closeOuter()
 		}
@@ -472,7 +496,8 @@ func (r *renderer) openGroup(s sink, op float64, clip *typeset.Path, fx effects)
 	c := &container{}
 	inner := sink{c: c, pending: identity, nest: s.nest + 1, alpha: s.alpha, ctm: s.ctm}
 	return inner, func() {
-		if len(c.out) == 0 {
+		// A transform that collapses the group leaves nothing of it to see.
+		if len(c.out) == 0 || !invertible(g.Transform) {
 			return
 		}
 		r.hold(1, groupHeld(clip))
@@ -491,44 +516,10 @@ func (r *renderer) openGroup(s sink, op float64, clip *typeset.Path, fx effects)
 // under its own alpha and blend mode and costs no form XObject.
 func composite(g *typeset.Group, fx effects) *typeset.Group {
 	g.Blend = fx.blend
-	if fx.isolate || fx.mask != nil || (g.Opacity < 1 || g.Blend != typeset.BlendNormal) && !oneObject(g.Content) {
+	if fx.isolate || fx.mask != nil || (g.Opacity < 1 || g.Blend != typeset.BlendNormal) && !typeset.OneObject(g.Content) {
 		g.Transparency = &typeset.TransparencyGroup{Isolated: true, Mask: fx.mask}
 	}
 	return g
-}
-
-// oneObject reports content that paints one object: a path that fills or
-// strokes, or an image, alone or in groups that move or clip it and
-// composite it plainly. Constant alpha applied to it equals that alpha
-// applied to a group of it. A path filled and stroked paints its stroke
-// over its fill, and the glyphs of a text run can overlap: viewers
-// composite each on its own.
-//
-// # Corpus evidence
-//
-//   - probe, html: poppler shows the overlap of the fill and the stroke of
-//     one B operator at alpha 0.5 as (127, 63, 191), blue over red over
-//     white, and two overlapping glyphs of one text object at alpha 0.5
-//     as (63, 63, 255): neither as one object.
-func oneObject(content []typeset.Fragment) bool {
-	// TODO: one copy with oneObject in pkg/internal/layout/layout.go; typeset could hold it.
-	for len(content) == 1 {
-		g, ok := content[0].(*typeset.Group)
-		if !ok {
-			switch v := content[0].(type) {
-			case *typeset.Path:
-				return v.Fill == nil || v.Stroke == nil
-			case *typeset.Image:
-				return true
-			}
-			return false
-		}
-		if g.Transparency != nil || g.Blend != typeset.BlendNormal {
-			return false
-		}
-		content = g.Content
-	}
-	return false
 }
 
 // emit adds a leaf fragment to the sink in its container's coordinates:
@@ -572,7 +563,7 @@ func transformLeaf(f typeset.Fragment, m typeset.Matrix) (typeset.Fragment, bool
 	switch v := f.(type) {
 	case *typeset.Group:
 		g := *v
-		g.Transform = mul(m, v.Transform)
+		g.Transform = v.Transform.Then(m)
 		return &g, true
 	case *typeset.Path:
 		p := *v
@@ -595,18 +586,18 @@ func transformLeaf(f typeset.Fragment, m typeset.Matrix) (typeset.Fragment, bool
 		if v.Fill != nil && v.Fill.Shading != nil {
 			fl := *v.Fill
 			sh := *fl.Shading
-			sh.Transform = mul(m, sh.Transform)
+			sh.Transform = sh.Transform.Then(m)
 			fl.Shading = &sh
 			p.Fill = &fl
 		}
 		if v.Fill != nil && v.Fill.Tiling != nil {
 			fl := *v.Fill
 			t := *fl.Tiling
-			t.Transform = mul(m, t.Transform)
+			t.Transform = t.Transform.Then(m)
 			fl.Tiling = &t
 			p.Fill = &fl
 		}
-		p.Ops = transformOps(v.Ops, m)
+		p.Ops = typeset.MapOps(v.Ops, m)
 		return &p, true
 	case *typeset.Image:
 		if m.B != 0 || m.C != 0 || !numeric.Positive(m.A) || !numeric.Positive(m.D) {
@@ -623,7 +614,7 @@ func transformLeaf(f typeset.Fragment, m typeset.Matrix) (typeset.Fragment, bool
 		t := *v
 		t.Size *= k
 		t.Stroke *= k
-		t.Origin = apply(m, v.Origin)
+		t.Origin = m.Apply(v.Origin)
 		t.CloneGlyphs()
 		for i := range t.Glyphs {
 			t.Glyphs[i].X *= k
@@ -647,53 +638,72 @@ func similarity(m typeset.Matrix) (float64, bool) {
 	return k, rot || refl
 }
 
-// nestedSVG draws an svg element inside the drawing (SVG 1.1, 7.9): a new
-// viewport at x, y of width by height, 100% by default, its viewBox mapped
-// onto it, its content clipped to it unless overflow is visible.
-func (r *renderer) nestedSVG(n *html.Node, st *style, s sink) {
-	x := r.length(n, "x", st, axisX, 0)
-	y := r.length(n, "y", st, axisY, 0)
-	w := r.length(n, "width", st, axisX, r.vw)
-	h := r.length(n, "height", st, axisY, r.vh)
-	r.viewport(n, st, s, x, y, w, h, n)
+// viewport is a viewport inside the drawing (SVG 1.1, 7.9): the svg or
+// symbol element whose children it shows, styled st, at (x, y) of w by h.
+type viewport struct {
+	n          *html.Node
+	st         *style
+	x, y, w, h float64
 }
 
-// viewport draws the content of the element content inside a new
-// viewport at (x, y) of w by h, with the viewBox and preserveAspectRatio
-// of vbOf: a nested svg, or a symbol a use instantiates.
-func (r *renderer) viewport(n *html.Node, st *style, s sink, x, y, w, h float64, vbOf *html.Node) {
-	if !numeric.Positive(w) || !numeric.Positive(h) {
-		// A zero width or height disables rendering (SVG 1.1, 7.9).
+// viewportOf returns the viewport of the svg or symbol element n styled st,
+// 100% wide and high by default. The width and height of use, the use
+// element styled us that instantiates n, nil for none, replace those n
+// states (SVG 2, 5.5).
+//
+// # Corpus evidence
+//
+//   - probe, svg: Chromium 156 places a symbol at its own x and y, sizes it
+//     by its own width and height where the use states none, and resolves
+//     the percentages in it against that size, whether or not it has a
+//     viewBox.
+func (r *renderer) viewportOf(n *html.Node, st *style, use *html.Node, us *style) viewport {
+	v := viewport{n: n, st: st, x: r.length(n, "x", st, axisX, 0), y: r.length(n, "y", st, axisY, 0)}
+	v.w, v.h = r.length(n, "width", st, axisX, r.vw), r.length(n, "height", st, axisY, r.vh)
+	if use != nil {
+		v.w, v.h = r.length(use, "width", us, axisX, v.w), r.length(use, "height", us, axisY, v.h)
+	}
+	return v
+}
+
+// enterViewport makes v the viewport percentages resolve against, and
+// returns the transform of its viewBox and the function that restores the
+// outer viewport. It reports false, changing nothing, for a viewport that
+// shows nothing: a zero width or height disables rendering (SVG 1.1, 7.9).
+func (r *renderer) enterViewport(v viewport) (typeset.Matrix, func(), bool) {
+	if !numeric.Positive(v.w) || !numeric.Positive(v.h) {
+		return identity, nil, false
+	}
+	m, vw, vh := identity, v.w, v.h
+	if vb := parseViewBox(attrOf(v.n, "viewBox")); vb.ok {
+		var ok bool
+		if m, ok = viewBoxTransform(vb, parseAspect(attrOf(v.n, "preserveAspectRatio")), v.w, v.h); !ok {
+			return identity, nil, false
+		}
+		vw, vh = vb.w, vb.h
+	}
+	ovw, ovh := r.vw, r.vh
+	r.vw, r.vh = vw, vh
+	return m, func() { r.vw, r.vh = ovw, ovh }, true
+}
+
+// viewport draws v, its content clipped to it unless overflow is visible.
+func (r *renderer) viewport(v viewport, s sink) {
+	if !numeric.Positive(v.w) || !numeric.Positive(v.h) {
 		return
 	}
-	cs := st
-	if vbOf != n {
-		cs = r.computeStyle(vbOf, st)
-		if !cs.displayed {
-			return
-		}
-	}
 	var clip *typeset.Path
-	if !cs.overflowOK {
-		clip = &typeset.Path{Ops: rectOps(x, y, w, h), Fill: &typeset.Fill{}}
+	if !v.st.overflowOK {
+		clip = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: v.x, Y: v.y, Width: v.w, Height: v.h}), Fill: &typeset.Fill{}}
 	}
-	inner, done := r.openClip(s, n, st, clip)
-	inner = inner.with(translate(x, y))
-	ovw, ovh := r.vw, r.vh
-	if vb := parseViewBox(attrOf(vbOf, "viewBox")); vb.ok {
-		m, ok := viewBoxTransform(vb, parseAspect(attrOf(vbOf, "preserveAspectRatio")), w, h)
-		if !ok {
-			done()
-			return
-		}
-		inner = inner.with(m)
-		r.vw, r.vh = vb.w, vb.h
-	} else {
-		r.vw, r.vh = w, h
+	inner, done := r.openClip(s, v.n, v.st, clip)
+	defer done()
+	m, leave, ok := r.enterViewport(v)
+	if !ok {
+		return
 	}
-	r.children(vbOf, cs, inner)
-	r.vw, r.vh = ovw, ovh
-	done()
+	defer leave()
+	r.children(v.n, v.st, inner.with(typeset.Translate(v.x, v.y)).with(m))
 }
 
 // openClip opens the group of an element that clips to a viewport, with
@@ -713,16 +723,25 @@ const useOutside = "a use element was left out: the document it references is no
 
 // use draws the element a use references (SVG 1.1, 5.6), translated by x
 // and y and styled as the use's child. A symbol, or an svg, becomes a
-// viewport of the use's width and height, 100% by default. A reference
-// that does not resolve, or that leads back to itself, draws nothing.
+// viewport of the use's width and height, 100% by default, under its own
+// transform (SVG 2, 5.5; SVG 1.1 gives a symbol none). A reference that does
+// not resolve, or that leads back to itself, draws nothing.
+//
+// # Corpus evidence
+//
+//   - probe, svg: Chromium 159 applies the transform of a symbol after the x
+//     and y of the use and before the symbol's own x, y, clip and viewBox. Its
+//     percentages and its origin are those of the viewport around the use.
+//   - resvg/svg: structure/symbol/with-transform.svg expects the transform
+//     ignored, as SVG 1.1 has it.
 func (r *renderer) use(n *html.Node, st *style, s sink) {
 	id, ok := strings.CutPrefix(strings.TrimSpace(href(n)), "#")
 	if !ok {
 		r.hrefOutside(n, warn.Omitted, useOutside)
 		return
 	}
-	target := r.d.ids[id]
-	if target == nil || r.active[target] || isAncestor(target, n) {
+	target := r.d.byID(id)
+	if target == nil || r.loops(r.active[target]) || isAncestor(target, n) {
 		return
 	}
 	r.active[target] = true
@@ -731,62 +750,29 @@ func (r *renderer) use(n *html.Node, st *style, s sink) {
 	y := r.length(n, "y", st, axisY, 0)
 	inner, done := r.open(s, n, st, nil)
 	defer done()
-	if target.Data == "symbol" || target.Data == "svg" {
+	inner = inner.with(typeset.Translate(x, y))
+	switch target.Data {
+	case "symbol", "svg":
 		if !r.enter() {
 			return
 		}
 		defer r.leave()
-	}
-	switch target.Data {
-	case "symbol":
 		ts := r.computeStyle(target, st)
 		if !ts.displayed {
 			return
 		}
-		w := r.length(n, "width", st, axisX, r.vw)
-		h := r.length(n, "height", st, axisY, r.vh)
-		// A symbol's own transform is ignored: SVG 1.1, 5.5 gives it
-		// none, and resvg and the SVG 1.1 test suite follow it.
-		inner = inner.with(translate(x, y))
-		r.symbol(target, ts, inner, w, h)
-	case "svg":
-		w := r.length(n, "width", st, axisX, r.length(target, "width", st, axisX, r.vw))
-		h := r.length(n, "height", st, axisY, r.length(target, "height", st, axisY, r.vh))
-		inner = inner.with(translate(x, y))
-		ts := r.computeStyle(target, st)
-		if !ts.displayed {
-			return
-		}
-		r.viewport(target, ts, inner, r.length(target, "x", ts, axisX, 0), r.length(target, "y", ts, axisY, 0), w, h, target)
+		r.viewport(r.viewportOf(target, ts, n, st), inner.with(r.transformOf(target, ts)))
 	default:
-		r.element(target, st, inner.with(translate(x, y)))
+		r.element(target, st, inner)
 	}
 }
 
-// symbol draws the content of a symbol a use instantiates, styled st, in
-// a viewport of w by h (SVG 1.1, 5.5).
-func (r *renderer) symbol(sym *html.Node, st *style, s sink, w, h float64) {
-	if !numeric.Positive(w) || !numeric.Positive(h) {
-		return
-	}
-	var clip *typeset.Path
-	if !st.overflowOK {
-		clip = &typeset.Path{Ops: rectOps(0, 0, w, h), Fill: &typeset.Fill{}}
-	}
-	inner, done := r.openClip(s, sym, st, clip)
-	ovw, ovh := r.vw, r.vh
-	if vb := parseViewBox(attrOf(sym, "viewBox")); vb.ok {
-		m, ok := viewBoxTransform(vb, parseAspect(attrOf(sym, "preserveAspectRatio")), w, h)
-		if !ok {
-			done()
-			return
-		}
-		inner = inner.with(m)
-		r.vw, r.vh = vb.w, vb.h
-	}
-	r.children(sym, st, inner)
-	r.vw, r.vh = ovw, ovh
-	done()
+// loops notes and returns back, whether a reference leads back to an element
+// being drawn or nests past a cap: what holds it then draws elsewhere what
+// it does not draw here.
+func (r *renderer) loops(back bool) bool {
+	r.looped = r.looped || back
+	return back
 }
 
 // isAncestor reports whether a is n or one of its ancestors: a use inside

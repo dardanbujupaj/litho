@@ -1,14 +1,12 @@
 package numfmt
 
 import (
+	"bytes"
 	"math"
 	"strconv"
-	"strings"
-
-	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// floatFormat is a notation of [formatFloat], after rtl_math_StringFormat
+// floatFormat is a notation of [appendFloat], after rtl_math_StringFormat
 // (LibreOffice sal/rtl/strtmpl.hxx, doubleToString).
 type floatFormat uint8
 
@@ -27,51 +25,71 @@ const (
 // the notation's significance gives.
 const maxDecimals = math.MaxInt32
 
+// maxFloatDecimals is what [maxDecimals] comes to where the notation states
+// no significance: past the first digit of every normal float64.
+const maxFloatDecimals = 309
+
+// maxDigits is the most digits [decimalParts] returns, which a buffer for
+// them holds without growing. Not a DoS guard: the shortest decimal that
+// reads back as a float64 has 17.
+const maxDigits = 17
+
+// maxNumberBytes is room for an ordinary formatted number: a buffer of that
+// size on the stack grows for a longer one.
+const maxNumberBytes = 64
+
 // decimalParts returns the shortest decimal digits that read back as v,
-// v positive and finite, and the power of ten of the last one: v is
-// digits times 10^exp.
-func decimalParts(v float64) (digits []byte, exp int) {
-	s := strconv.FormatFloat(v, 'e', -1, 64)
-	mant, e, _ := strings.Cut(s, "e")
-	ex, _ := intconv.Atoi(e)
-	for i := 0; i < len(mant); i++ {
-		if c := mant[i]; c >= '0' && c <= '9' {
+// v positive and finite, written over dst, and the power of ten of the last
+// one: v is digits times 10^exp.
+func decimalParts(dst []byte, v float64) (digits []byte, exp int) {
+	digits = dst[:0]
+	var buf [32]byte
+	s := strconv.AppendFloat(buf[:0], v, 'e', -1, 64)
+	e := bytes.IndexByte(s, 'e') // the exponent AppendFloat wrote, its sign and its digits
+	for _, c := range s[:e] {
+		if c != '.' {
 			digits = append(digits, c)
 		}
 	}
-	return digits, ex - (len(digits) - 1)
+	exp = decimalInt(string(s[e+2:]))
+	if s[e+1] == '-' {
+		exp = -exp
+	}
+	return digits, exp - (len(digits) - 1)
 }
 
-// formatFloat writes v in the notation f with dec decimals (maxDecimals
-// for the notation's own), trailing decimal zeros erased when erase is set,
-// as LibreOffice's doubleToString does: the shortest representation of v,
-// rounded half up to at most 15 significant digits, an integer below 2^53
-// written whole in fixed and automatic notation.
-func formatFloat(v float64, f floatFormat, dec int, erase bool) string {
+// appendFloat appends v times 10^shift, a value a float64 need not hold, in
+// the notation f with dec decimals (maxDecimals for the notation's own),
+// trailing decimal zeros erased when erase is set, as LibreOffice's
+// doubleToString does: the shortest representation of v, rounded half up to
+// at most 15 significant digits, an integer below 2^53 written whole in fixed
+// and automatic notation.
+func appendFloat(b []byte, v float64, shift int, f floatFormat, dec int, erase bool) []byte {
 	if math.IsNaN(v) {
-		return "NaN"
+		return append(b, "NaN"...)
 	}
-	neg := math.Signbit(v)
+	if math.Signbit(v) {
+		b, v = append(b, '-'), -v
+	}
 	if math.IsInf(v, 0) {
-		if neg {
-			return "-INF"
-		}
-		return "INF"
+		return append(b, "INF"...)
 	}
-	if neg {
-		v = -v
-	}
-	var digits []byte
-	pexp := 0
+	var buf [maxDigits]byte
+	digits, pexp := append(buf[:0], '0'), 0
 	if v != 0 {
-		digits, pexp = decimalParts(v)
-	} else {
-		digits = []byte{'0'}
+		digits, pexp = decimalParts(buf[:0], v)
 	}
+	return appendDecimal(b, digits, pexp+shift, v < 0x1p53, f, dec, erase)
+}
+
+// appendDecimal is [appendFloat] for the digits of a value, at most
+// [maxDigits], and the power of ten of the last one; small reports a value
+// under 2^53. It rounds digits in place.
+func appendDecimal(b []byte, digits []byte, pexp int, small bool, f floatFormat, dec int, erase bool) []byte {
 	origDigits := len(digits)
 	nExp := origDigits + pexp - 1
 	roundDigits := 15
-	if (f == fmtAuto || f == fmtF) && pexp >= 0 && v < 0x1p53 {
+	if (f == fmtAuto || f == fmtF) && pexp >= 0 && small {
 		f = fmtF
 		if dec == maxDecimals {
 			dec = 0
@@ -100,7 +118,9 @@ func formatFloat(v float64, f floatFormat, dec int, erase bool) string {
 			f = fmtF
 		}
 	}
-	dec = max(-309, min(dec, 309))
+	if dec == maxDecimals {
+		dec = maxFloatDecimals
+	}
 	nDigits := dec + 1
 	if f == fmtF {
 		nDigits += nExp
@@ -123,8 +143,8 @@ func formatFloat(v float64, f floatFormat, dec int, erase bool) string {
 				break
 			}
 			if i < 0 {
-				digits = append([]byte{'1'}, digits...)
-				digits = digits[:origDigits]
+				// Every digit is 0 now.
+				digits[0] = '1'
 				nExp++
 				if f == fmtF {
 					nDigits++
@@ -132,26 +152,29 @@ func formatFloat(v float64, f floatFormat, dec int, erase bool) string {
 			}
 		}
 	}
-	var b strings.Builder
-	if neg {
-		b.WriteByte('-')
+	if erase {
+		// The zeros after the last digit and the point are not written.
+		keep := len(digits)
+		if f == fmtF {
+			keep = max(keep, nExp+1)
+		}
+		nDigits = min(nDigits, keep)
 	}
+	start := len(b)
 	hasDec := false
 	decPos := 1
 	if f == fmtF {
 		if nExp < 0 {
-			b.WriteByte('0')
+			b = append(b, '0')
 			if dec > 0 {
-				b.WriteByte('.')
+				b = append(b, '.')
 				hasDec = true
 			}
 			n := -nExp - 1
 			if nDigits <= 0 {
 				n = dec
 			}
-			for ; n > 0; n-- {
-				b.WriteByte('0')
-			}
+			b = appendZeros(b, n)
 			decPos = 0
 		} else {
 			decPos = nExp + 1
@@ -163,7 +186,7 @@ func formatFloat(v float64, f floatFormat, dec int, erase bool) string {
 			if i < len(digits) {
 				c = digits[i]
 			}
-			b.WriteByte(c)
+			b = append(b, c)
 			nDigits--
 			if nDigits == 0 {
 				break
@@ -171,46 +194,48 @@ func formatFloat(v float64, f floatFormat, dec int, erase bool) string {
 			if decPos > 0 {
 				decPos--
 				if decPos == 0 {
-					b.WriteByte('.')
+					b = append(b, '.')
 					hasDec = true
 				}
 			}
 		}
 	}
 	if !hasDec && f == fmtF {
-		for decPos--; decPos > 0; decPos-- {
-			b.WriteByte('0')
-		}
+		b = appendZeros(b, decPos-1)
 	}
-	s := b.String()
 	if erase && hasDec {
-		s = strings.TrimRight(s, "0")
-		s = strings.TrimSuffix(s, ".")
+		n := len(b)
+		for n > start && b[n-1] == '0' {
+			n--
+		}
+		if n > start && b[n-1] == '.' {
+			n--
+		}
+		b = b[:n]
 	}
 	if f == fmtE || f == fmtE2 {
-		if s == "" || s == "-" {
-			s += "1"
+		if len(b) == start {
+			b = append(b, '1')
 		}
-		var e strings.Builder
-		e.WriteString(s)
-		e.WriteByte('E')
+		sign := byte('+')
 		if nExp < 0 {
-			nExp = -nExp
-			e.WriteByte('-')
-		} else {
-			e.WriteByte('+')
+			nExp, sign = -nExp, '-'
 		}
+		b = append(b, 'E', sign)
 		if f == fmtE || nExp >= 100 {
-			e.WriteByte(byte('0' + nExp/100%10))
+			b = append(b, byte('0'+nExp/100%10))
 		}
-		nExp %= 100
-		if f == fmtE || f == fmtE2 || nExp >= 10 {
-			e.WriteByte(byte('0' + nExp/10))
-		}
-		e.WriteByte(byte('0' + nExp%10))
-		s = e.String()
+		b = append(b, byte('0'+nExp/10%10), byte('0'+nExp%10))
 	}
-	return s
+	return b
+}
+
+// appendZeros appends n zeros, none for a negative n.
+func appendZeros(b []byte, n int) []byte {
+	for range n {
+		b = append(b, '0')
+	}
+	return b
 }
 
 // significant15 returns x rounded half up to 15 significant digits, from
@@ -249,10 +274,18 @@ func significant15(x float64) float64 {
 	if x == 0 || math.IsNaN(x) || math.IsInf(x, 0) {
 		return x
 	}
-	neg := x < 0
-	digits, exp := decimalParts(math.Abs(x))
+	var buf [maxDigits]byte
+	r, _, _ := significantParts(buf[:0], math.Abs(x))
+	return math.Copysign(r, x)
+}
+
+// significantParts returns [significant15] of x, positive and finite, with
+// its digits written over dst and the power of ten of the last one, as
+// [decimalParts] returns them.
+func significantParts(dst []byte, x float64) (r float64, digits []byte, exp int) {
+	digits, exp = decimalParts(dst, x)
 	if len(digits) <= 15 {
-		return x
+		return x, digits, exp
 	}
 	up := digits[15] >= '5'
 	exp += len(digits) - 15
@@ -269,13 +302,13 @@ func significant15(x float64) float64 {
 			digits[i]++
 		}
 	}
-	r, err := strconv.ParseFloat(string(digits)+"e"+strconv.Itoa(exp), 64)
+	var buf [32]byte
+	s := append(append(buf[:0], digits...), 'e')
+	r, err := strconv.ParseFloat(string(strconv.AppendInt(s, int64(exp), 10)), 64)
 	if err != nil {
 		// Out of range past the largest double: the value stands.
-		return x
+		r = x
 	}
-	if neg {
-		r = -r
-	}
-	return r
+	digits, exp = decimalParts(dst, r)
+	return r, digits, exp
 }

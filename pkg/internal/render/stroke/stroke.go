@@ -1,9 +1,12 @@
 package stroke
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
+	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
@@ -67,7 +70,8 @@ type Style struct {
 	// [DefaultMiterLimit].
 	MiterLimit float64
 	// Dash is the dash array and DashPhase the dash phase (8.4.3.6). An empty
-	// array strokes a solid line.
+	// array strokes a solid line, and so does one that is all zero or holds a
+	// negative or non-finite length. A non-finite phase counts as zero.
 	Dash      []float64
 	DashPhase float64
 }
@@ -76,7 +80,9 @@ type Style struct {
 // in user space and ctm mapping user space to device space. Fill the outline
 // with the nonzero winding rule. tolerance is the largest distance, in device
 // pixels, between a flattened curve or arc and the exact one; a value that is
-// not positive and finite selects [DefaultTolerance].
+// not positive and finite selects [DefaultTolerance]. A curve or a full turn
+// takes 4096 chords at the most, and lies further from the exact one where it
+// needs more.
 //
 // A subpath of a single point, closed or made of coincident points, paints a
 // filled circle with round caps and nothing otherwise (8.5.3.2); a lone
@@ -85,15 +91,44 @@ type Style struct {
 // subpaths get caps at both ends, closed ones a join at their start. Each
 // subpath restarts the dash pattern (8.4.3.6).
 //
+// The points are held to the memory mem has left: an outline of more, as one
+// of millions of dashes is, refuses mem ([limits.Budget.Refuse]) and returns that
+// refusal. What is left is all a caller checks: it charges what it keeps of the
+// outline. A nil mem has the default limit, and the error is then
+// [ErrTooComplex].
+//
 // Outline returns [ErrInvalidStyle] for a negative or non-finite width,
-// [ErrNonFinite] for a non-finite point or matrix entry, and [ErrTooComplex]
-// when a cap is exceeded.
-func Outline(path geom.Path, s Style, ctm geom.Matrix, tolerance float64) (geom.Path, error) {
-	return OutlineWithin(path, s, ctm, tolerance, maxOutlinePoints)
+// [ErrNonFinite] for a non-finite point or matrix entry, and [ErrMalformedPath]
+// for a path whose steps consume more points than it holds. A ctm whose linear
+// part is zero yields an empty outline, whatever the steps of the path.
+func Outline(mem *limits.Budget, path geom.Path, s Style, ctm geom.Matrix, tolerance float64) (geom.Path, error) {
+	for {
+		points := mem.Left() / pointCost
+		out, err := OutlineWithin(path, s, ctm, tolerance, intconv.Clamp(points))
+		held := int64(len(out.Pts))
+		if errors.Is(err, ErrTooComplex) {
+			if mem == nil {
+				return geom.Path{}, err
+			}
+			// The charge may take back the tags the account holds: the outline
+			// is then tried again in the memory they leave.
+			held = points + 1
+		} else if err != nil {
+			return geom.Path{}, err
+		}
+		if err := mem.ChargeUnits(held, pointCost, "the outline of a stroke"); err != nil {
+			return geom.Path{}, err
+		}
+		mem.Release(held * pointCost)
+		if err == nil {
+			return out, nil
+		}
+	}
 }
 
-// OutlineWithin is [Outline] with an outline of at most points points, for a
-// caller that strokes a path of more another way ([NewStream]).
+// OutlineWithin is [Outline] with an outline of at most points points, past which
+// it fails with [ErrTooComplex], for a caller that draws a path of more another
+// way ([NewStream]).
 func OutlineWithin(path geom.Path, s Style, ctm geom.Matrix, tolerance float64, points int) (geom.Path, error) {
 	pn, err := newPen(path, s, ctm, tolerance)
 	if err != nil {
@@ -103,7 +138,6 @@ func OutlineWithin(path geom.Path, s Style, ctm geom.Matrix, tolerance float64, 
 		// A CTM whose linear part is zero maps every stroke onto one point.
 		return geom.Path{}, nil
 	}
-	points = min(points, maxOutlinePoints)
 	pieces, err := flatten(path, pn.userTol, points)
 	if err != nil {
 		return geom.Path{}, fmt.Errorf("flattening the stroked path: %w", err)

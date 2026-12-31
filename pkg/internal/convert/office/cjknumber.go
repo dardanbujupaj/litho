@@ -38,7 +38,7 @@ func koreanNative(n int) string {
 //     their labels in these formats as the probe below does.
 //   - litho/docx: numbering-formats prints in Word every one of these
 //     formats as the probe at 1 to 3, and chineseCounting at 99 to 101 as
-//     九十九, 一○○ and 一○一, where the probe prints 一百 and 一百零一.
+//     九十九, 一○○ and 一○一.
 //   - probe, docx: ea-numbering prints in Word every one of these
 //     formats at 1 to 25, 99, 100, 101, 1000 and 10000 as they write it;
 //     the stems and branches stop after 癸 and 亥, decimal digits after.

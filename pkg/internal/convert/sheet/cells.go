@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/numfmt"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -218,6 +219,7 @@ func (b *pageBuilder) display(u *unit, fit bool) (display, bool) {
 		c = &printed
 	}
 	st := u.st
+	b.warnLargerSize(st.Font)
 	d := display{font: resolveFont(st.Font, b.doc.Default.Font), hAlign: st.Align.Horizontal, padding: b.padding(st)}
 	d.font.excel = b.doc.ExcelRules
 	d.font.zoom = b.g.printZoom()
@@ -253,6 +255,17 @@ func (b *pageBuilder) display(u *unit, fit bool) (display, bool) {
 		}
 		if c.Value.Kind == Number && !b.doc.ExcelRules && b.doc.LimitGeneral && generalCode(st.Format) {
 			v.Number = roundPlaces(v.Number, b.doc.GeneralDecimals)
+		}
+		if v.Kind == numfmt.Text {
+			if n := f.TextBytes(v.Text); n > 0 {
+				// The budget is to hold the text before the format makes it.
+				// What is laid out of it is charged on its own.
+				mem := limits.BudgetFrom(b.ctx)
+				if !mem.Take(n, 1, "formatted text") {
+					return display{}, false // the refusal stops the conversion
+				}
+				defer mem.Release(n)
+			}
 		}
 		measure := func(s string) float64 { return b.m.width(d.font, s) }
 		if b.doc.ExcelRules {
@@ -526,7 +539,7 @@ func (b *pageBuilder) emptyAt(r, c int) bool {
 	if c < 0 || c >= b.g.colEnd {
 		return false
 	}
-	if _, ok := b.g.covered[[2]int{r, c}]; ok {
+	if _, ok := b.g.covers.covering(r, c); ok {
 		return false
 	}
 	if _, ok := b.g.merges[[2]int{r, c}]; ok {
@@ -536,8 +549,9 @@ func (b *pageBuilder) emptyAt(r, c int) bool {
 }
 
 // textNode returns the node that draws the unit's text in the region, and
-// the horizontal span of its clip in region coordinates, nil when it shows
-// nothing.
+// the horizontal span of its clip in region coordinates. The node is nil
+// when the unit shows nothing, and when its text is set as a plain cell
+// ([pageBuilder.plainCell]), kept in b.direct.
 func (b *pageBuilder) textNode(rg *region, u *unit) (*layout.Node, float64, float64) {
 	d, ok := b.display(u, true)
 	if !ok {
@@ -1209,6 +1223,9 @@ func (b *pageBuilder) cellRTL(st *Style, rg *region) bool {
 // ([PageSetup.BlackAndWhite]).
 func (b *pageBuilder) runFont(f font, r *Font) font {
 	rf := overlay(f, r)
+	if r != nil {
+		b.warnLargerSize(*r)
+	}
 	if b.g.sh.Page.BlackAndWhite {
 		rf.color = css.Color{A: 1}
 	}

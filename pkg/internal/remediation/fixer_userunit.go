@@ -19,12 +19,6 @@ import (
 // and a box past 14,400 units by more than that is left unrepaired.
 const maxUserUnitShift = 16
 
-// maxDestDepth bounds the direct dictionaries and arrays [scaleDests]
-// descends through inside one object. Anti-DoS guard, not spec-mandated: a
-// destination sits one or two levels deep (an outline item's /A, a name
-// tree's leaf array), and a forged nest cannot exhaust the stack.
-const maxDestDepth = 32
-
 // pageBoxKeys are the page boundaries of ISO 32000-1, 14.11.2, Table 30.
 var pageBoxKeys = []ast.PdfName{"MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox"}
 
@@ -141,10 +135,10 @@ func rewriteUserUnit(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 	out := make(ast.PdfDict, len(page)+2)
 	maps.Copy(out, page)
 	for key, arr := range boxes {
-		out[key] = scaleNumbers(arr, k)
+		out[key] = scaleNumbers(ctx, alloc, doc, arr, k)
 	}
 	unit := 1.0
-	if u := document.Float(page["UserUnit"]); u > 0 {
+	if u := document.Float(liveValue(ctx, alloc, doc, page["UserUnit"])); u > 0 {
 		unit = u
 	}
 	out["UserUnit"] = ast.PdfReal(unit * k)
@@ -188,7 +182,7 @@ func rewriteUserUnit(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 			if annot == nil {
 				continue
 			}
-			scaled := scaleAnnotation(annot, k)
+			scaled := scaleAnnotation(ctx, alloc, doc, annot, k)
 			if ref, isRef := entry.(ast.PdfIndirectRef); isRef && ref.ObjectNum > 0 {
 				alloc.AllocAt(ref.ObjectNum, scaled)
 			} else {
@@ -207,10 +201,10 @@ func rewriteUserUnit(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 		if !isRef || d == nil {
 			continue
 		}
-		if r, ok := d["R"].(ast.PdfArray); ok {
+		if r := liveArray(ctx, alloc, doc, d["R"]); r != nil {
 			nd := make(ast.PdfDict, len(d))
 			maps.Copy(nd, d)
-			nd["R"] = scaleNumbers(document.ResolveRectangle(ctx, doc, r), k)
+			nd["R"] = scaleNumbers(ctx, alloc, doc, r, k)
 			alloc.AllocAt(ref.ObjectNum, nd)
 		}
 	}
@@ -219,10 +213,10 @@ func rewriteUserUnit(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 		for i, vp := range vps {
 			scaled[i] = vp
 			if d := liveDictValue(ctx, alloc, doc, vp); d != nil {
-				if b, ok := d["BBox"].(ast.PdfArray); ok {
+				if b := liveArray(ctx, alloc, doc, d["BBox"]); b != nil {
 					nd := make(ast.PdfDict, len(d))
 					maps.Copy(nd, d)
-					nd["BBox"] = scaleNumbers(document.ResolveRectangle(ctx, doc, b), k)
+					nd["BBox"] = scaleNumbers(ctx, alloc, doc, b, k)
 					scaled[i] = nd
 				}
 			}
@@ -262,20 +256,37 @@ func oversizedBoxes(ctx context.Context, doc *document.Document, dict ast.PdfDic
 }
 
 // scaleNumbers returns a copy of arr with every number divided by k and
-// every array in it handled the same way; other values are kept.
-func scaleNumbers(arr ast.PdfArray, k float64) ast.PdfArray {
+// every array in it handled the same way; other values are kept. A number or an
+// array of numbers written as an object of its own is written in the copy, since
+// another entry may name it for something else.
+func scaleNumbers(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, arr ast.PdfArray, k float64) ast.PdfArray {
+	return scaleArray(ctx, alloc, doc, arr, k, false)
+}
+
+// scaleArray is [scaleNumbers]. An array that another array names, inner set, is
+// kept: none the specification defines nests deeper, and one may name itself.
+func scaleArray(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, arr ast.PdfArray, k float64, inner bool) ast.PdfArray {
 	out := make(ast.PdfArray, len(arr))
 	for i, v := range arr {
-		switch n := v.(type) {
-		case ast.PdfInt, ast.PdfReal:
-			out[i] = ast.PdfReal(document.Float(n) / k)
-		case ast.PdfArray:
-			out[i] = scaleNumbers(n, k)
-		default:
-			out[i] = v
+		value := liveValue(ctx, alloc, doc, v)
+		nested, isArray := value.(ast.PdfArray)
+		if _, isRef := v.(ast.PdfIndirectRef); isArray && (!isRef || !inner) {
+			out[i] = scaleArray(ctx, alloc, doc, nested, k, true)
+			continue
 		}
+		out[i] = scaledNumber(v, value, k)
 	}
 	return out
+}
+
+// scaledNumber returns value, what v resolves to, divided by k, and v when it
+// is no number.
+func scaledNumber(v, value ast.PdfObject, k float64) ast.PdfObject {
+	n, isNumber := document.Number(value)
+	if !isNumber {
+		return v
+	}
+	return ast.PdfReal(n / k)
 }
 
 // scaledPattern returns a copy of the pattern p names with its /Matrix
@@ -310,7 +321,7 @@ func scaledPattern(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 	}
 	nd := make(ast.PdfDict, len(dict))
 	maps.Copy(nd, dict)
-	nd["Matrix"] = scaleNumbers(m, k)
+	nd["Matrix"] = scaleNumbers(ctx, alloc, doc, m, k)
 	if isStream {
 		return alloc.Alloc(ast.NewStream(nd, raw)), true
 	}
@@ -320,26 +331,26 @@ func scaledPattern(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 // scaleAnnotation returns a copy of annot with every coordinate and length
 // it gives in its page's default user space divided by k (ISO 32000-1,
 // 12.5.2, Table 164, and the subtype tables of 12.5.6).
-func scaleAnnotation(annot ast.PdfDict, k float64) ast.PdfDict {
+func scaleAnnotation(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, annot ast.PdfDict, k float64) ast.PdfDict {
 	out := make(ast.PdfDict, len(annot))
 	maps.Copy(out, annot)
 	for _, key := range []ast.PdfName{"Rect", "QuadPoints", "Vertices", "L", "InkList", "CL", "RD", "Border"} {
-		if arr, ok := annot[key].(ast.PdfArray); ok {
-			out[key] = scaleNumbers(arr, k)
+		if arr := liveArray(ctx, alloc, doc, annot[key]); arr != nil {
+			out[key] = scaleNumbers(ctx, alloc, doc, arr, k)
 		}
 	}
-	if bs, ok := annot["BS"].(ast.PdfDict); ok {
+	if bs := liveDictValue(ctx, alloc, doc, annot["BS"]); bs != nil {
 		nbs := make(ast.PdfDict, len(bs))
 		maps.Copy(nbs, bs)
 		if w, ok := bs["W"]; ok {
-			nbs["W"] = ast.PdfReal(document.Float(w) / k)
+			nbs["W"] = scaledNumber(w, liveValue(ctx, alloc, doc, w), k)
 		}
-		if d, ok := bs["D"].(ast.PdfArray); ok {
-			nbs["D"] = scaleNumbers(d, k)
+		if d := liveArray(ctx, alloc, doc, bs["D"]); d != nil {
+			nbs["D"] = scaleNumbers(ctx, alloc, doc, d, k)
 		}
 		out["BS"] = nbs
 	}
-	if da, ok := annot["DA"].(ast.PdfString); ok {
+	if da, ok := liveValue(ctx, alloc, doc, annot["DA"]).(ast.PdfString); ok {
 		out["DA"] = ast.PdfString(scaleFontSize(string(da), k))
 	}
 	return out
@@ -382,15 +393,15 @@ func scaleUserUnitRefs(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 	}
 	return walkIndirectObjects(ctx, alloc, doc,
 		func(d ast.PdfDict) (ast.PdfDict, bool) {
-			nd, changed := scaleDests(d, byNum, 0)
+			nd, changed := scaleDests(d, byNum)
 			out, _ := nd.(ast.PdfDict)
-			if attrs, ok := scaleStructAttrs(out, byNum, only); ok {
+			if attrs, ok := scaleStructAttrs(ctx, alloc, doc, out, byNum, only); ok {
 				return attrs, true
 			}
 			return out, changed
 		},
 		func(a ast.PdfArray) (ast.PdfArray, bool) {
-			na, changed := scaleDests(a, byNum, 0)
+			na, changed := scaleDests(a, byNum)
 			out, _ := na.(ast.PdfArray)
 			return out, changed
 		})
@@ -401,10 +412,7 @@ func scaleUserUnitRefs(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 // arrays, and whether it changed anything. A destination is an array whose
 // first element is the page and second the kind of Table 151; /XYZ zoom
 // and a null coordinate are kept.
-func scaleDests(obj ast.PdfObject, byNum map[int]float64, depth int) (ast.PdfObject, bool) {
-	if depth > maxDestDepth {
-		return obj, false
-	}
+func scaleDests(obj ast.PdfObject, byNum map[int]float64) (ast.PdfObject, bool) {
 	switch v := obj.(type) {
 	case ast.PdfArray:
 		if k, ok := destScale(v, byNum); ok {
@@ -412,7 +420,7 @@ func scaleDests(obj ast.PdfObject, byNum map[int]float64, depth int) (ast.PdfObj
 		}
 		var out ast.PdfArray
 		for i, e := range v {
-			ne, changed := scaleDests(e, byNum, depth+1)
+			ne, changed := scaleDests(e, byNum)
 			if !changed {
 				continue
 			}
@@ -428,7 +436,7 @@ func scaleDests(obj ast.PdfObject, byNum map[int]float64, depth int) (ast.PdfObj
 	case ast.PdfDict:
 		var out ast.PdfDict
 		for key, e := range v {
-			ne, changed := scaleDests(e, byNum, depth+1)
+			ne, changed := scaleDests(e, byNum)
 			if !changed {
 				continue
 			}
@@ -489,8 +497,10 @@ func scaleDest(d ast.PdfArray, k float64) ast.PdfArray {
 // scaleStructAttrs returns elem, a structure element, with the lengths of
 // its Layout attributes divided by the factor of its page: its /Pg in
 // byNum, or only when it names none and the document has one page; false
-// when it is no such element or has no such attribute.
-func scaleStructAttrs(elem ast.PdfDict, byNum map[int]float64, only float64) (ast.PdfDict, bool) {
+// when it is no such element or has no such attribute. Attributes written as an
+// object of their own are written in the element, since an element of another
+// page may share them.
+func scaleStructAttrs(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, elem ast.PdfDict, byNum map[int]float64, only float64) (ast.PdfDict, bool) {
 	if elem == nil || elem["S"] == nil || elem["A"] == nil {
 		return elem, false
 	}
@@ -502,20 +512,20 @@ func scaleStructAttrs(elem ast.PdfDict, byNum map[int]float64, only float64) (as
 		return elem, false
 	}
 	scaleOne := func(attr ast.PdfObject) (ast.PdfObject, bool) {
-		d, ok := attr.(ast.PdfDict)
-		if !ok || d["O"] != ast.PdfName("Layout") {
+		d := liveDictValue(ctx, alloc, doc, attr)
+		if d == nil || liveValue(ctx, alloc, doc, d["O"]) != ast.PdfName("Layout") {
 			return attr, false
 		}
 		nd := make(ast.PdfDict, len(d))
 		maps.Copy(nd, d)
 		changed := false
 		for _, key := range layoutLengthKeys {
-			switch v := d[key].(type) {
+			switch v := liveValue(ctx, alloc, doc, d[key]).(type) {
 			case ast.PdfInt, ast.PdfReal:
 				nd[key] = ast.PdfReal(document.Float(v) / k)
 				changed = true
 			case ast.PdfArray:
-				nd[key] = scaleNumbers(v, k)
+				nd[key] = scaleNumbers(ctx, alloc, doc, v, k)
 				changed = true
 			}
 		}
@@ -523,7 +533,7 @@ func scaleStructAttrs(elem ast.PdfDict, byNum map[int]float64, only float64) (as
 	}
 	out := make(ast.PdfDict, len(elem))
 	maps.Copy(out, elem)
-	switch a := elem["A"].(type) {
+	switch a := liveValue(ctx, alloc, doc, elem["A"]).(type) {
 	case ast.PdfDict:
 		na, changed := scaleOne(a)
 		if !changed {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -115,7 +116,7 @@ func TestNewDocument_NoXRef_Rebuilds(t *testing.T) {
 
 func TestRebuildXRef_ObjectOffsets(t *testing.T) {
 	data := corruptedPDF()
-	doc := &Document{
+	doc := &Document{Logger: NopLogger(),
 		r:           bytes.NewReader(data),
 		size:        int64(len(data)),
 		xrefEntries: make(map[int]xref.XRefEntry),
@@ -145,7 +146,7 @@ func TestRebuildXRef_ObjectOffsets(t *testing.T) {
 
 func TestRebuildXRef_TrailerHasRoot(t *testing.T) {
 	data := corruptedPDF()
-	doc := &Document{
+	doc := &Document{Logger: NopLogger(),
 		r:           bytes.NewReader(data),
 		size:        int64(len(data)),
 		xrefEntries: make(map[int]xref.XRefEntry),
@@ -169,7 +170,7 @@ func TestRebuildXRef_TrailerHasRoot(t *testing.T) {
 func TestRebuildXRef_NoObjects(t *testing.T) {
 	// A file with just a header and no objects should fail rebuild.
 	data := []byte("%PDF-1.4\n%%EOF\n")
-	doc := &Document{
+	doc := &Document{Logger: NopLogger(),
 		r:           bytes.NewReader(data),
 		size:        int64(len(data)),
 		xrefEntries: make(map[int]xref.XRefEntry),
@@ -184,11 +185,22 @@ func TestRebuildXRef_NoObjects(t *testing.T) {
 	}
 }
 
+// TestNewDocument_KeepsWhatDamagedTheTable asserts that the error of a file
+// neither its table nor a rebuild opens keeps both causes.
+func TestNewDocument_KeepsWhatDamagedTheTable(t *testing.T) {
+	t.Parallel()
+	data := "%PDF-1.4\nxref\n0 x\nstartxref\n9\n%%EOF\n"
+	_, err := NewDocument(t.Context(), strings.NewReader(data), int64(len(data)), nil)
+	if !errors.Is(err, ErrDamagedXRef) || !errors.Is(err, xref.ErrMalformedXRef) {
+		t.Errorf("NewDocument = %v, want ErrDamagedXRef and ErrMalformedXRef", err)
+	}
+}
+
 func TestRebuildXRef_NoTrailer(t *testing.T) {
 	// Objects exist but no trailer keyword. Rebuild synthesizes a
 	// minimal trailer so the catalog-recovery path can still run.
 	data := []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n")
-	doc := &Document{
+	doc := &Document{Logger: NopLogger(),
 		r:           bytes.NewReader(data),
 		size:        int64(len(data)),
 		xrefEntries: make(map[int]xref.XRefEntry),

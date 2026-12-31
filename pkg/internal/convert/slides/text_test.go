@@ -285,6 +285,33 @@ func TestText_TabOrigin(t *testing.T) {
 	}
 }
 
+// TestText_TabAlignment checks that a tab stop keeps its alignment and its
+// leader, at its place from the text's left edge whatever the margin.
+func TestText_TabAlignment(t *testing.T) {
+	const wide = 6.67 // the advance of a B, in Arial at 10 points
+	for _, tc := range []struct {
+		name string
+		stop css.TabStop
+		want float64
+	}{
+		{"left", css.TabStop{Pos: 200}, 200},
+		{"center", css.TabStop{Pos: 200, Align: css.TabCenter}, 200 - wide/2},
+		{"right", css.TabStop{Pos: 200, Align: css.TabRight}, 200 - wide},
+		{"right, dots", css.TabStop{Pos: 200, Align: css.TabRight, Leader: css.TabLeaderDots}, 200 - wide},
+	} {
+		p := para("A\tB", arial(10))
+		p.MarginLeft, p.TabStops = 27, []css.TabStop{tc.stop}
+		pg := convert(t, deck(&Slide{Shapes: []*Shape{box(100, 100, 400, 100, p)}}), office.Options{}).Pages[0]
+		if got := find(t, pg, "B").x - 100; !near(got, tc.want, 0.1) {
+			t.Errorf("%s: B at %.2f, want %.2f", tc.name, got, tc.want)
+		}
+		dots := slices.ContainsFunc(runs(pg), func(r run) bool { return strings.Contains(r.text, "..") })
+		if want := tc.stop.Leader == css.TabLeaderDots; dots != want {
+			t.Errorf("%s: dots drawn %v, want %v; runs %v", tc.name, dots, want, runs(pg))
+		}
+	}
+}
+
 // TestText_MissingFamily checks the faces tried for a run: a PowerPoint
 // presentation's family is followed by Calibri, but for one of an East Asian
 // face, an Impress one's by [FallbackFamily] alone.
@@ -597,7 +624,7 @@ func TestText_Highlight(t *testing.T) {
 	var pp []placedPath
 	paths(pg.Content, typeset.Identity, &pp)
 	for _, p := range pp {
-		if p.p.Fill != nil && p.p.Fill.Color == colorOf(green) {
+		if p.p.Fill != nil && p.p.Fill.Color == typeset.Color(green) {
 			if b := p.bounds(); b.Height < 18 || b.Height > 22 || b.Width < 30 || b.Width > 40 {
 				t.Errorf("highlight %+v, want about 35 by 20", b)
 			}

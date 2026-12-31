@@ -34,6 +34,9 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 			return
 		}
 		for _, k := range el.Children {
+			if !r.tick() {
+				return
+			}
 			switch {
 			case k.Is(odf.NSTable, "table-column"):
 				w, _ := odf.Length(r.styles.Resolve(pc.scope, odf.FamilyColumn, k.A(odf.NSTable, "style-name"), odf.ColumnProps).Get("style:column-width"))
@@ -100,6 +103,13 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 		HeaderRow:    t.A(odf.NSTable, "use-first-row-styles") == "true",
 		HeaderColumn: t.A(odf.NSTable, "use-first-column-styles") == "true",
 	}
+	// A cell its element repeats is read once for each style the template
+	// gives it, and its places share its text.
+	type cellKey struct {
+		el    *odf.Element
+		style string
+	}
+	read := map[cellKey]slides.TableCell{}
 	for i, row := range rows {
 		tr := slides.TableRow{Height: heights[i]}
 		for j := range n {
@@ -110,7 +120,13 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 			if j < len(row.cells) {
 				c = row.cells[j]
 			}
-			tr.Cells = append(tr.Cells, r.tableCell(c, tmpl.styleOf(i, j, len(rows), n), pc))
+			key := cellKey{el: c, style: tmpl.styleOf(i, j, len(rows), n)}
+			cell, ok := read[key]
+			if !ok {
+				cell = r.tableCell(c, key.style, pc)
+				read[key] = cell
+			}
+			tr.Cells = append(tr.Cells, cell)
 		}
 		out.Rows = append(out.Rows, tr)
 	}
@@ -272,7 +288,7 @@ func (r *reader) tableCell(c *odf.Element, tmpl string, pc *pageCtx) slides.Tabl
 	out.Fill = r.fill(p, "none")
 	if out.Fill.Kind == slides.FillNone {
 		if col, ok := odf.ParseColor(p.Get("fo:background-color")); ok {
-			out.Fill = slides.Fill{Kind: slides.FillSolid, Color: cssColor(col)}
+			out.Fill = slides.Fill{Kind: slides.FillSolid, Color: col.CSS()}
 		}
 	}
 	all := p.Get("fo:border")
@@ -286,11 +302,11 @@ func (r *reader) tableCell(c *odf.Element, tmpl string, pc *pageCtx) slides.Tabl
 	ss := &shapeStyle{scope: pc.scope, graphic: p, text: r.styleLayers(pc.scope, odf.FamilyGraphic, "")}
 	if tmpl != "" {
 		for _, st := range r.styles.Chain(odf.ScopeStyles, odf.FamilyCell, tmpl) {
-			ss.text = append(ss.text, layerOf(st))
+			ss.text = append(ss.text, r.layerOf(st))
 		}
 	}
 	for _, st := range r.styles.Chain(pc.scope, odf.FamilyCell, c.A(odf.NSTable, "style-name")) {
-		ss.text = append(ss.text, layerOf(st))
+		ss.text = append(ss.text, r.layerOf(st))
 	}
 	if hasParagraphs(c) {
 		out.Text = r.textBody(c, ss, pc)
@@ -313,7 +329,7 @@ func borderLine(v string) slides.Line {
 		if w, ok := odf.Length(t); ok {
 			ln.Width = w
 		} else if c, ok := odf.ParseColor(t); ok {
-			ln.Color = cssColor(c)
+			ln.Color = c.CSS()
 		} else if t == "none" || t == "hidden" {
 			return slides.Line{}
 		}

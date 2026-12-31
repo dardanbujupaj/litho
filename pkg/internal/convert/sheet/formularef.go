@@ -73,13 +73,15 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 		}
 		return number(columns)
 	case "COUNTA":
-		n := 0
+		// An array of whole columns stands for more elements than a 32-bit
+		// int counts.
+		n := int64(0)
 		for _, a := range args {
 			switch {
 			case a.multiple():
 				p.eachOf(a, func(v fval, times int) bool {
 					if p.e.holds(v) {
-						n += times
+						n += int64(times)
 					}
 					return true
 				})
@@ -90,7 +92,7 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 				return refused()
 			}
 		}
-		return number(n)
+		return numberValue(float64(n)), true
 	case "CHOOSE":
 		i := whole(0, 0)
 		switch {
@@ -223,10 +225,10 @@ func (e *formulaEval) holds(v fval) bool {
 	if v.v.Kind != Empty {
 		return true
 	}
-	if v.row == 0 || v.sheet < 0 || v.sheet >= len(e.grids) || e.grids[v.sheet] == nil {
+	if v.row == 0 || e.grid(v.sheet) == nil {
 		return false
 	}
-	cell := e.grids[v.sheet].cell(v.row-1, v.col-1)
+	cell := e.grid(v.sheet).cell(v.row-1, v.col-1)
 	return cell != nil && (cell.EmptyText || cell.Formula != "")
 }
 

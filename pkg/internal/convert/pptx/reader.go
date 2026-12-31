@@ -94,6 +94,13 @@ type reader struct {
 	// themes the themes.
 	layers map[string]*layer
 	themes map[string]*theme
+	// under holds the shapes of the masters and layouts read so far, as the
+	// slides that take them in the same colors share them
+	// ([reader.shapesUnder]); ofSlide is set once a shape read takes
+	// something of the slide being read, its background or its place in the
+	// show.
+	under   map[underKey][]*slides.Shape
+	ofSlide bool
 	// tableStyles are the presentation's table styles by ID (ECMA-376
 	// Part 1, 20.1.4.2.27 tblStyleLst).
 	tableStyles map[string]*ooxml.Element
@@ -126,17 +133,22 @@ type reader struct {
 	// diagrams read, the last one's id.
 	shrinkGroupCount int
 	// notesRead marks the notes page layout read from the first notes
-	// slide: notesSlideBox, notesTextBox and notesShapes.
+	// slide: notesSlideBox, notesTextBox and notesShapes, whose first
+	// notesDecorations are the notes master's own.
 	notesRead                   bool
 	notesSlideBox, notesTextBox typeset.Rect
 	notesShapes                 []*slides.Shape
+	notesDecorations            int
 	warnings                    []typeset.Warning
 	warned                      map[string]bool
 	// annotate reads the slides' comments as their annotations write them
 	// (office.Options Comments); authors holds the comment authors by id,
 	// read at the first comment.
 	annotate bool
-	authors  map[string]string
+	// notesPages reads the shapes of the slides' notes pages beside their
+	// text ([slides.Slide.NotesShapes]), which print on those pages alone.
+	notesPages bool
+	authors    map[string]string
 	// err is the first error that ends the conversion met where a
 	// construct is otherwise left out with a warning ([reader.stop]).
 	err error
@@ -206,11 +218,12 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 	}
 	r := &reader{
 		ctx: ctx, mem: limits.BudgetFrom(ctx), model: slides.NewMeter(limits.BudgetFrom(ctx)), pkg: pkg, fonts: fonts, main: main,
-		layers: map[string]*layer{}, themes: map[string]*theme{},
+		layers: map[string]*layer{}, themes: map[string]*theme{}, under: map[underKey][]*slides.Shape{},
 		pictures: map[string]*layout.Picture{}, warned: map[string]bool{}, owner: map[*ooxml.Element]string{},
 		annotate: opts.Comments == models.CommentsAnnotations,
-		locale:   opts.Locale, printDate: opts.PrintDate,
+		locale:   opts.Locale, printDate: opts.PrintDate, notesPages: opts.Notes != models.NotesHidden,
 	}
+	pkg.ReportTo(r.warn, r.stop)
 	root, err := pkg.ParseXML(ctx, main, understood)
 	if err != nil {
 		return nil, nil, nil, err

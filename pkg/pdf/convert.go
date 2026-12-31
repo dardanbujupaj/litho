@@ -22,6 +22,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/pptx"
 	"github.com/gotenberg/litho/pkg/internal/convert/xlsx"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -1052,6 +1053,7 @@ func (c *Conversion) convert(ctx context.Context, dst io.Writer, o convertConfig
 			return nil, fmt.Errorf("converting %s: waiting for memory: %w", name, err)
 		}
 	}
+	ctx, partial := imagefile.WithPartialPictures(ctx)
 	src := &chargedReader{r: c.src, b: mem}
 	// The pictures of a large document wait for the file in a temp file of
 	// their own, removed on every path once the file is written.
@@ -1174,6 +1176,7 @@ func (c *Conversion) convert(ctx context.Context, dst io.Writer, o convertConfig
 		}
 		return nil, fmt.Errorf("converting %s: writing the PDF: %w", name, err)
 	}
+	tail.Warnings = append(tail.Warnings, partial.Warnings()...)
 
 	report := &models.ConvertReport{Pages: stream.Pages(), MissingFonts: missingFonts(&missing)}
 	for i, w := range tail.Warnings {

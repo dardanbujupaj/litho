@@ -81,6 +81,10 @@ func axisRect(p geom.Path) (geom.Rect, bool) {
 	for len(ops) > 0 && ops[len(ops)-1] == geom.Close {
 		ops = ops[:len(ops)-1]
 	}
+	if len(p.Pts) != len(ops) {
+		// A curve has more points, and an h midway none.
+		return geom.Rect{}, false
+	}
 	if len(ops) == 5 && ops[4] == geom.LineTo {
 		// A fifth point back on the first closes the same rectangle.
 		if !near(p.Pts[4], p.Pts[0]) {
@@ -211,8 +215,7 @@ func (c *clip) wholePixels() *clip {
 // through that test (Splash::fillGlyph2), so a glyph keeps its whole
 // coverage at each pixel it passes. ISO 32000-1, 8.5.4 leaves the
 // rasterisation of the clipping path to the renderer; this is poppler's
-// convention, not a spec rule, and the one page it moves comes closer to
-// PDFium too.
+// convention, not a spec rule.
 //
 // # Corpus evidence
 //
@@ -311,7 +314,7 @@ func (c *clip) withPath(ctx context.Context, p geom.Path, rule raster.FillRule, 
 	}
 	shape, err := raster.NewShape(ctx, p, rule, width, height)
 	if err != nil {
-		return nil, fmt.Errorf("clipping: computing the clip path: %w", err)
+		return nil, fmt.Errorf("computing the clip path: %w", err)
 	}
 	prev := c.node
 	if prev != nil && prev.depth >= maxLazyClipDepth {
@@ -332,6 +335,7 @@ func (c *clip) withPath(ctx context.Context, p geom.Path, rule raster.FillRule, 
 		rect:      c.rect,
 		applyRect: !c.whole(width, height) && !c.inMask,
 		depth:     1,
+		crossed:   1 + crossings(p, height)/int64(max(1, shape.Bounds().Dy())),
 		bounds:    shape.Bounds(),
 		width:     width,
 		height:    height,
@@ -340,6 +344,7 @@ func (c *clip) withPath(ctx context.Context, p geom.Path, rule raster.FillRule, 
 	if prev != nil {
 		n.bounds = n.bounds.Intersect(prev.bounds)
 		n.depth += prev.depth
+		n.crossed += prev.crossed
 	}
 	if n.applyRect {
 		x0, x1, y0, y1 := c.span(width, height)
@@ -437,22 +442,45 @@ func maskIn(m *surface.Mask, box image.Rectangle) []float32 {
 }
 
 // rectIn returns the values [rectMask] gives over box, row by row, values
-// holding the values it multiplies by over box, or nil.
+// holding the values it multiplies by over box, or nil. A non-nil values is
+// given up to the call, which overwrites and returns it.
 func rectIn(rect geom.Rect, values []float32, box image.Rectangle, width, height int) []float32 {
-	out := make([]float32, box.Dx()*box.Dy()) // fits int: box within the page raster, w*h <= MaxRenderPixels (page group)
 	x0, x1, y0, y1 := (&clip{rect: rect}).span(width, height)
 	span := image.Rect(x0, y0, x1, y1).Intersect(box)
 	w := box.Dx()
+	out, given := values, values != nil
+	if !given {
+		out = make([]float32, w*box.Dy()) // fits int: box within the page raster, w*h <= MaxRenderPixels (page group)
+	} else {
+		// Nothing passes outside the rectangle.
+		for y := box.Min.Y; y < box.Max.Y; y++ {
+			row := out[(y-box.Min.Y)*w:][:w]
+			if y < span.Min.Y || y >= span.Max.Y {
+				clear(row)
+				continue
+			}
+			clear(row[:span.Min.X-box.Min.X])
+			clear(row[span.Max.X-box.Min.X:])
+		}
+	}
+	var above []float32
+	var aboveFy float32
 	for y := span.Min.Y; y < span.Max.Y; y++ {
 		fy := overlap(float64(y), rect.Min.Y, rect.Max.Y)
-		for x := span.Min.X; x < span.Max.X; x++ {
-			i := (y-box.Min.Y)*w + x - box.Min.X
-			v := fy * overlap(float64(x), rect.Min.X, rect.Max.X)
-			if values != nil {
-				v *= values[i]
-			}
-			out[i] = v
+		row := out[(y-box.Min.Y)*w+span.Min.X-box.Min.X:][:span.Dx()]
+		// With nothing to multiply, rows covered alike hold the same values.
+		if !given && above != nil && fy == aboveFy {
+			copy(row, above)
+			continue
 		}
+		for i := range row {
+			v := fy * overlap(float64(span.Min.X+i), rect.Min.X, rect.Max.X)
+			if given {
+				v *= row[i]
+			}
+			row[i] = v
+		}
+		above, aboveFy = row, fy
 	}
 	return out
 }
@@ -477,8 +505,8 @@ const maxLazyClipDepth = 8
 //
 // The flattening composite of a page draws each element a composited region
 // overlaps outside the region under the crop box with the region's box cut
-// out, an even-odd clip as large as the page. A page whose elements were
-// each clipped so rasterised that page for every element.
+// out, an even-odd clip as large as the page. Computed over the page, those
+// clips would rasterise it once for every element clipped so.
 //
 // # Corpus evidence
 //
@@ -505,6 +533,9 @@ type clipNode struct {
 	applyRect bool
 	// depth counts the nodes down the chain not made yet, this one included.
 	depth int
+	// crossed is how many times the paths of those nodes cross a row they reach,
+	// on average ([crossings]).
+	crossed int64
 	// bounds holds every pixel the coverage can be above zero at.
 	bounds image.Rectangle
 	// work counts the pixels computed in parts so far.
@@ -536,11 +567,11 @@ func (n *clipNode) materialize(ctx context.Context) error {
 	m, err := raster.Clip(ctx, n.path, n.rule, cur, n.width, n.height, n.budget)
 	if err != nil {
 		if fatal(err) {
-			return fmt.Errorf("clip mask: %w", err)
+			return err
 		}
-		return fmt.Errorf("%w: clip mask: %w", ErrTooLarge, err)
+		return fmt.Errorf("%w: %w", ErrTooLarge, err)
 	}
-	n.values, n.prev, n.shape, n.depth = m, nil, nil, 0
+	n.values, n.prev, n.shape, n.depth, n.crossed = m, nil, nil, 0, 0
 	return nil
 }
 
@@ -549,10 +580,9 @@ func (n *clipNode) in(ctx context.Context, box image.Rectangle) ([]float32, erro
 	if n.values != nil {
 		return maskIn(n.values, box), nil
 	}
-	out := make([]float32, box.Dx()*box.Dy()) // fits int: box within the page raster, w*h <= MaxRenderPixels (page group)
 	part := box.Intersect(n.bounds)
 	if part.Empty() {
-		return out, nil
+		return make([]float32, box.Dx()*box.Dy()), nil // fits int: box within the page raster, w*h <= MaxRenderPixels (page group)
 	}
 	n.work += int64(part.Dx()) * int64(part.Dy())
 	if n.work > int64(n.width)*int64(n.height) || !n.shape.Held() {
@@ -581,6 +611,7 @@ func (n *clipNode) in(ctx context.Context, box image.Rectangle) ([]float32, erro
 	if part == box {
 		return values, nil
 	}
+	out := make([]float32, box.Dx()*box.Dy()) // fits int: box within the page raster, w*h <= MaxRenderPixels (page group)
 	w := part.Dx()
 	for y := part.Min.Y; y < part.Max.Y; y++ {
 		at := (y-box.Min.Y)*box.Dx() + part.Min.X - box.Min.X
@@ -614,6 +645,12 @@ func overlap(p, lo, hi float64) float32 {
 // overlap in proportion, which is exact where either covers the pixel whole.
 func (c *clip) applyRect(cov *raster.Coverage) {
 	if c.inMask {
+		return
+	}
+	// A coverage inside the rectangle, the usual one, keeps its values: each
+	// of its pixels has a share of exactly 1.
+	if float64(cov.X) >= c.rect.Min.X && float64(cov.X+cov.Width) <= c.rect.Max.X &&
+		float64(cov.Y) >= c.rect.Min.Y && float64(cov.Y+cov.Height) <= c.rect.Max.Y {
 		return
 	}
 	for y := range cov.Height {

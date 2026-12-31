@@ -2,9 +2,10 @@ package layout
 
 import (
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/matrix"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -60,9 +61,15 @@ func staticBlock(a *box, cb cblock, y float64) {
 // line when content precedes it on the line, at its top otherwise (CSS
 // Position 3, 4.1).
 func (s *inlineState) staticLine(p *ifcPara, start, end int, l *lineBox) {
-	for _, a := range p.abs {
-		if s.placed[a.box] || (a.pos >= end && end < p.n) {
-			continue
+	abs := p.abs
+	if end < p.n {
+		abs = abs[:len(abs)-len(posFrom(abs, end))]
+	}
+	for _, a := range slices.Backward(abs) {
+		s.steps++
+		if s.placed[a.box] {
+			// The lines before placed it and the ones before it.
+			break
 		}
 		s.placed[a.box] = true
 		rtl := s.root.st.Direction == css.RTL
@@ -251,7 +258,7 @@ func (e *engine) layoutPositionedBox(k *box) {
 func (e *engine) containerOf(b *box) absCB {
 	cb := e.ownContainer(b)
 	if m, ok := toFrame(cb.box, b); ok {
-		r := boundsOf(m, typeset.Rect{X: cb.x, Y: cb.y, Width: cb.w, Height: cb.h})
+		r := m.Bounds(typeset.Rect{X: cb.x, Y: cb.y, Width: cb.w, Height: cb.h})
 		cb.x, cb.y, cb.w, cb.h = r.X, r.Y, r.Width, r.Height
 	}
 	return cb
@@ -275,7 +282,7 @@ func (e *engine) ownContainer(b *box) absCB {
 		return absCB{w: e.pageW, h: h, page: fixed}
 	}
 	if a.kind == kindInline {
-		return inlineCB(a)
+		return e.inlineCB(a)
 	}
 	pad := absCB{
 		x: a.x + a.bd[css.Left], y: a.y + a.bd[css.Top],
@@ -344,7 +351,7 @@ func holderOf(b *box) *box {
 //     containing block starts at the empty piece before the block.
 //   - probe, html: Chromium 156 puts a box of top: 0 and left: 0 in such
 //     an inline at the inline's first fragment, after the text before it.
-func inlineCB(a *box) absCB {
+func (e *engine) inlineCB(a *box) absCB {
 	var host *box
 	for h := a.parent; h != nil; h = h.parent {
 		if h.kind != kindInline {
@@ -356,43 +363,11 @@ func inlineCB(a *box) absCB {
 	if host == nil {
 		return cb
 	}
-	// An inline box split around a block-level box is several pieces, in
-	// the anonymous blocks on either side (CSS 2.1, 9.2.1.1): the first
-	// and last fragments are searched in all of them, in order. A first
-	// piece that holds nothing makes no fragment; it starts the block
-	// where it opens.
-	for host.anon && host.parent != nil {
-		host = host.parent
+	in := e.inlinesOf(inlineHost(host))[keyOf(a)]
+	if in == nil {
+		return cb
 	}
-	piece := func(b *box) bool { return b == a || b.kind == kindInline && a.node != nil && b.node == a.node }
-	var first, last *inlineFrag
-	var fl, ll *lineBox
-	var opener *box
-	var scan func(h *box)
-	scan = func(h *box) {
-		for _, l := range h.lines {
-			for _, f := range l.frags {
-				if !piece(f.box) {
-					continue
-				}
-				if first == nil {
-					first, fl = f, l
-				}
-				last, ll = f, l
-			}
-		}
-		for _, k := range h.kids {
-			switch {
-			case piece(k):
-				if opener == nil {
-					opener = k
-				}
-			case k.anon && k.kind == kindBlock, k.kind == kindInline:
-				scan(k)
-			}
-		}
-	}
-	scan(host)
+	first, last, fl, ll, opener := in.first, in.last, in.fl, in.ll, in.opener
 	if first != nil && opener != nil && first.box != opener && opener.anchorSet {
 		// The first piece is empty: the block starts where it opens.
 		x1 := ll.x + last.x1 - a.bd[css.Right]
@@ -412,6 +387,94 @@ func inlineCB(a *box) absCB {
 	cb.x, cb.y = x0, y0
 	cb.w, cb.h = max(x1-x0, 0), max(y1-y0, 0)
 	return cb
+}
+
+// inlineHost returns the block container that holds every piece of the
+// inline boxes on the lines of the block container h: an inline box split
+// around a block-level box is several pieces, in the anonymous blocks on
+// either side (CSS 2.1, 9.2.1.1).
+func inlineHost(h *box) *box {
+	for h.anon && h.parent != nil {
+		h = h.parent
+	}
+	return h
+}
+
+// inlineEnds is where the inline element of a node starts and ends on the
+// lines of its [inlineHost]: the first and the last fragments of its
+// pieces, in order, with their lines, nil for an element on no line, and
+// the piece that opens it. A first piece that holds nothing makes no
+// fragment; it starts the containing block where it opens.
+type inlineEnds struct {
+	first, last *inlineFrag
+	fl, ll      *lineBox
+	opener      *box
+}
+
+// inlineKey names an inline element: the node its pieces share, or its one
+// box when it has none.
+type inlineKey struct {
+	node *Node
+	box  *box
+}
+
+// keyOf returns the key of the element of the inline box b.
+func keyOf(b *box) inlineKey {
+	if b.node != nil {
+		return inlineKey{node: b.node}
+	}
+	return inlineKey{box: b}
+}
+
+// inlinesOf returns the ends of the inline elements in the block container
+// host. It reads the lines once for all the positioned boxes that ask, until
+// [engine.flowLines] lays them out again.
+func (e *engine) inlinesOf(host *box) map[inlineKey]*inlineEnds {
+	if in, ok := e.inlineEnds[host]; ok {
+		return in
+	}
+	in := map[inlineKey]*inlineEnds{}
+	of := func(b *box) *inlineEnds {
+		k := keyOf(b)
+		p := in[k]
+		if p == nil {
+			p = &inlineEnds{}
+			in[k] = p
+		}
+		return p
+	}
+	var scan func(h *box)
+	scan = func(h *box) {
+		for _, l := range h.lines {
+			for _, f := range l.frags {
+				if f.box.kind != kindInline {
+					continue
+				}
+				p := of(f.box)
+				if p.first == nil {
+					p.first, p.fl = f, l
+				}
+				p.last, p.ll = f, l
+			}
+		}
+		for _, k := range h.kids {
+			switch {
+			case k.kind == kindInline:
+				if p := of(k); p.opener == nil {
+					p.opener = k
+				}
+				scan(k)
+			case k.anon && k.kind == kindBlock:
+				scan(k)
+			}
+		}
+	}
+	scan(host)
+	if e.inlineEnds == nil {
+		e.inlineEnds = map[*box]map[inlineKey]*inlineEnds{}
+	}
+	e.inlineEnds[host] = in
+	return in
 }
 
 // insetOf returns the used value of the offset property d against ref,
@@ -489,8 +552,8 @@ func (e *engine) layoutAbs(b *box) {
 		// on every page (CSS 2.1, 9.6.1): the page of the engine's frame,
 		// into which an orthogonal flow turns.
 		if inv, ok := invertMatrix(turn); turned && ok {
-			x, y := applyPoint(turn, b.sx, b.sy)
-			b.sx, b.sy = applyPoint(inv, x, y-e.pageTop(e.pageOf(y)))
+			x, y := turn.ApplyXY(b.sx, b.sy)
+			b.sx, b.sy = inv.ApplyXY(x, y-e.pageTop(e.pageOf(y)))
 		} else {
 			b.sy -= e.pageTop(e.pageOf(b.sy))
 		}
@@ -805,21 +868,21 @@ func transformOf(b *box, r typeset.Rect) (typeset.Matrix, bool, bool) {
 	}
 	ox := r.X + resolve(b.st.TransformOrigin[0], r.Width)
 	oy := r.Y + resolve(b.st.TransformOrigin[1], r.Height)
-	m := typeset.Matrix{A: 1, D: 1, E: ox, F: oy}
+	m := typeset.Translate(ox, oy)
 	for i, l := range b.st.TransformLists() {
 		if i == 3 {
 			// The offset transform of a motion path applies after the
 			// individual transform properties, before transform (CSS
 			// Transforms 2, 6).
 			if mm, ok := motionOf(b, border, typeset.Point{X: ox, Y: oy}); ok {
-				m = mul(m, mm)
+				m = mm.Then(m)
 			}
 		}
 		for _, f := range l {
-			m = mul(m, funcMatrix(f, r))
+			m = matrix.Function(f, r).Then(m)
 		}
 	}
-	m = mul(m, typeset.Matrix{A: 1, D: 1, E: -ox, F: -oy})
+	m = typeset.Translate(-ox, -oy).Then(m)
 	for _, v := range []float64{m.A, m.B, m.C, m.D, m.E, m.F} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > maxLength {
 			return typeset.Identity, true, false
@@ -829,41 +892,6 @@ func transformOf(b *box, r typeset.Rect) (typeset.Matrix, bool, bool) {
 		return typeset.Identity, true, false
 	}
 	return m, true, true
-}
-
-// funcMatrix returns the matrix of one transform function on a border box
-// r (CSS Transforms 1, 13.1).
-func funcMatrix(f css.TransformFunc, r typeset.Rect) typeset.Matrix {
-	v := f.V
-	for i := range v {
-		v[i] = clamp(v[i])
-	}
-	switch f.Kind { //nolint:exhaustive // the 3D functions go through funcMatrix4
-	case css.TransformMatrix:
-		return typeset.Matrix{A: v[0], B: v[1], C: v[2], D: v[3], E: v[4], F: v[5]}
-	case css.TransformTranslate:
-		return typeset.Matrix{A: 1, D: 1, E: resolve(f.X, r.Width), F: resolve(f.Y, r.Height)}
-	case css.TransformScale:
-		return typeset.Matrix{A: v[0], D: v[1]}
-	case css.TransformRotate:
-		sin, cos := detmath.Sincos(v[0])
-		return typeset.Matrix{A: cos, B: sin, C: -sin, D: cos}
-	case css.TransformSkew:
-		return typeset.Matrix{A: 1, B: detmath.Tan(v[1]), C: detmath.Tan(v[0]), D: 1}
-	}
-	return typeset.Identity
-}
-
-// mul returns the matrix that applies b, then a.
-func mul(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.C*b.B),
-		B: float64(a.B*b.A) + float64(a.D*b.B),
-		C: float64(a.A*b.C) + float64(a.C*b.D),
-		D: float64(a.B*b.C) + float64(a.D*b.D),
-		E: float64(a.A*b.E) + float64(a.C*b.F) + a.E,
-		F: float64(a.B*b.E) + float64(a.D*b.F) + a.F,
-	}
 }
 
 // absRoom returns the width and height the stretch keyword fills for the

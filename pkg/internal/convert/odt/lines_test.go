@@ -3,12 +3,15 @@ package odt
 import (
 	"encoding/xml"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // paths returns the paths of a page, groups' translations applied to
@@ -223,5 +226,70 @@ func TestRunThroughFromColumn(t *testing.T) {
 		if !near(left, tc.want*cm, 0.05) {
 			t.Errorf("%s: rectangle from x %.2f, want %.2f", tc.rel, left, tc.want*cm)
 		}
+	}
+}
+
+// A line end or a dash the line is drawn without is reported.
+func TestLineDrawing_Reported(t *testing.T) {
+	marker := func(name, d string) string {
+		return `<draw:marker draw:name="` + name + `" svg:viewBox="0 0 10 10" svg:d="` + d + `"/>`
+	}
+	style := func(name, props string) string {
+		return `<style:style style:name="` + name + `" style:family="graphic"><style:graphic-properties ` + props + `/></style:style>`
+	}
+	d := doc{
+		styles: marker("whole", "M5 0L10 10H0Z") + marker("part", "M5 0L10 10 x") + marker("empty", ""),
+		contentAuto: style("whole", `draw:marker-start="whole"`) + style("part", `draw:marker-start="part"`) +
+			style("empty", `draw:marker-end="empty"`) + style("gone", `draw:marker-end="gone"`),
+		body: `<text:p><draw:line text:anchor-type="as-char" svg:x1="0cm" svg:y1="0cm" svg:x2="3cm" svg:y2="0cm"/></text:p>`,
+	}
+	undrawn := "a line end whose marker the document does not define, or that has no outline, is not drawn"
+	for name, want := range map[string][]string{
+		"whole": nil,
+		"part":  {"a line end is drawn up to the first error in its marker's outline"},
+		"empty": {undrawn},
+		"gone":  {undrawn},
+	} {
+		b := newTestBuilder(t, d)
+		line := odfBody(b).Child(odf.NSText, "p").Child(odf.NSDraw, "line")
+		b.lineDrawing(line, b.graphicProps(name))
+		if got := warnedMessages(b); !slices.Equal(got, want) {
+			t.Errorf("%s: warnings %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestLineMarker_Charged counts the outline each line keeps of its end
+// against the conversion's memory: a long outline costs every line it ends.
+func TestLineMarker_Charged(t *testing.T) {
+	d := doc{
+		styles:      `<draw:marker draw:name="long" svg:viewBox="0 0 10 10" svg:d="M5 0` + strings.Repeat("L10 10 0 10", 500) + `Z"/>`,
+		contentAuto: `<style:style style:name="long" style:family="graphic"><style:graphic-properties draw:marker-start="long"/></style:style>`,
+		body:        `<text:p><draw:line text:anchor-type="as-char" svg:x1="0cm" svg:y1="0cm" svg:x2="3cm" svg:y2="0cm"/></text:p>`,
+	}
+	b := newTestBuilder(t, d)
+	ctx, _, stop := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	defer stop()
+	b.ctx = ctx
+	line := odfBody(b).Child(odf.NSText, "p").Child(odf.NSDraw, "line")
+	for range 100 {
+		b.lineDrawing(line, b.graphicProps("long"))
+	}
+	if b.err == nil {
+		t.Errorf("error %v, want the memory limit's", b.err)
+	}
+}
+
+// TestOutlineOf_ReadOnce reads the outline of a line end once for the lines
+// it ends.
+func TestOutlineOf_ReadOnce(t *testing.T) {
+	b := newTestBuilder(t, doc{styles: `<draw:marker draw:name="m" svg:viewBox="0 0 10 10" svg:d="M5 0L10 10H0Z"/>`})
+	m := b.draws().Markers["m"]
+	first, whole := b.outlineOf(m)
+	if len(first) == 0 || !whole {
+		t.Fatalf("outline %v, whole %t", first, whole)
+	}
+	if again, _ := b.outlineOf(m); &again[0] != &first[0] {
+		t.Error("the outline was read again")
 	}
 }

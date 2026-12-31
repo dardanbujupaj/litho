@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // Annotation flag bits, ISO 32000-1, 12.5.3, Table 165.
@@ -535,25 +536,31 @@ func planRemovals(ctx context.Context, doc *document.Document, sheets []annotShe
 //
 // A signature is reached through its field, so removing a hidden signed
 // signature widget with its field would take the signature out of the
-// document. It keeps today's flag repair instead.
+// document. It keeps today's flag repair instead, and so does a widget whose
+// field lies past the levels read ([climbField]).
 func signedSignatureWidget(ctx context.Context, doc *document.Document, annot ast.PdfDict, subtype ast.PdfName) bool {
-	if subtype != "Widget" || inheritedFieldType(ctx, doc, annot) != "Sig" {
+	if subtype != "Widget" {
 		return false
 	}
-	dict := annot
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldParentDepth && dict != nil; depth++ {
-		if value, has := dict["V"]; has {
-			sig, err := document.ResolveDict(ctx, doc, value)
-			return err == nil && sig != nil
+	var fieldType ast.PdfName
+	var value ast.PdfObject
+	whole := climbField(ctx, doc, annot, func(dict ast.PdfDict) bool {
+		if fieldType == "" {
+			fieldType, _ = document.ResolveName(ctx, doc, dict["FT"])
 		}
-		_, parent, ok := document.ResolveFieldParent(ctx, doc, dict, seen)
-		if !ok {
-			return false
+		if value == nil {
+			value = dict["V"]
 		}
-		dict = parent
+		return fieldType != "" && (fieldType != "Sig" || value != nil)
+	})
+	if !whole {
+		return true
 	}
-	return false
+	if fieldType != "Sig" || value == nil {
+		return false
+	}
+	sig, err := document.ResolveDict(ctx, doc, value)
+	return err == nil && sig != nil
 }
 
 // pruneRemovedWidgets takes the removed widgets out of the interactive form,
@@ -588,7 +595,14 @@ func pruneRemovedWidgets(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 	}
 
 	p := &fieldPrune{alloc: alloc, doc: doc, widgets: widgets, gone: maps.Clone(widgets), seen: make(map[int]bool)}
-	fields, fieldsChanged := p.list(ctx, acroForm["Fields"], 0)
+	treewalk.Walk(ctx, func(s *treewalk.Stack[prunedField], at prunedField) bool {
+		p.visit(ctx, s, at)
+		return true
+	}, fieldsToPrune(liveArray(ctx, alloc, doc, acroForm["Fields"]))...)
+	if ctx.Err() != nil {
+		return p.fixes
+	}
+	fields, fieldsChanged := p.kept(ctx, acroForm["Fields"])
 
 	var co ast.PdfArray
 	coChanged := false
@@ -642,22 +656,32 @@ type fieldPrune struct {
 	fixes   []string
 }
 
-// list returns the /Fields or /Kids array arrObj without the entries that go,
+// prunedField is a field, or a widget, the walk visits: before the fields its
+// /Kids lists, and again, with done set, once each of those is settled.
+type prunedField struct {
+	ref  ast.PdfIndirectRef
+	done bool
+}
+
+// fieldsToPrune returns the entries of the /Fields or /Kids array arr the walk
+// visits, those that are objects of their own.
+func fieldsToPrune(arr ast.PdfArray) []prunedField {
+	var fields []prunedField
+	for _, item := range arr {
+		if ref, isRef := item.(ast.PdfIndirectRef); isRef && ref.ObjectNum > 0 {
+			fields = append(fields, prunedField{ref: ref})
+		}
+	}
+	return fields
+}
+
+// kept returns the /Fields or /Kids array arrObj without the entries that go,
 // and whether any went.
-func (p *fieldPrune) list(ctx context.Context, arrObj ast.PdfObject, depth int) (ast.PdfArray, bool) {
+func (p *fieldPrune) kept(ctx context.Context, arrObj ast.PdfObject) (ast.PdfArray, bool) {
 	arr := liveArray(ctx, p.alloc, p.doc, arrObj)
 	kept := make(ast.PdfArray, 0, len(arr))
 	for _, item := range arr {
-		ref, isRef := item.(ast.PdfIndirectRef)
-		if !isRef || ref.ObjectNum <= 0 {
-			kept = append(kept, item)
-			continue
-		}
-		if p.gone[ref.ObjectNum] {
-			p.reportMergedField(ctx, ref)
-			continue
-		}
-		if !p.field(ctx, ref, depth+1) {
+		if ref, isRef := item.(ast.PdfIndirectRef); isRef && ref.ObjectNum > 0 && p.gone[ref.ObjectNum] {
 			continue
 		}
 		kept = append(kept, item)
@@ -665,40 +689,43 @@ func (p *fieldPrune) list(ctx context.Context, arrObj ast.PdfObject, depth int) 
 	return kept, len(kept) != len(arr)
 }
 
-// field reports whether the field at ref stays, writing it with the /Kids it
-// keeps when some of them went.
-func (p *fieldPrune) field(ctx context.Context, ref ast.PdfIndirectRef, depth int) bool {
-	if ctx.Err() != nil || depth > maxFieldTreeDepth || p.seen[ref.ObjectNum] {
-		return true
+// visit reads a field and pushes its kids, and settles it once they are
+// settled: the field goes when it is left with no kid, and is written with the
+// /Kids it keeps when some of them went.
+func (p *fieldPrune) visit(ctx context.Context, s *treewalk.Stack[prunedField], at prunedField) {
+	num := at.ref.ObjectNum
+	if !at.done {
+		if p.gone[num] {
+			p.reportMergedField(ctx, at.ref)
+			return
+		}
+		if document.VisitedBefore(at.ref, p.seen) {
+			return
+		}
+		if kids, has := resolveFromAllocOrDoc(ctx, p.alloc, p.doc, at.ref)["Kids"]; has {
+			s.Push(fieldsToPrune(liveArray(ctx, p.alloc, p.doc, kids))...)
+			s.Push(prunedField{ref: at.ref, done: true})
+		}
+		return
 	}
-	p.seen[ref.ObjectNum] = true
-	dict := resolveFromAllocOrDoc(ctx, p.alloc, p.doc, ref)
-	if dict == nil {
-		return true
-	}
-	kidsObj, has := dict["Kids"]
-	if !has {
-		return true
-	}
-	kids, changed := p.list(ctx, kidsObj, depth)
+	dict := resolveFromAllocOrDoc(ctx, p.alloc, p.doc, at.ref)
+	kids, changed := p.kept(ctx, dict["Kids"])
 	if !changed {
-		return true
+		return
 	}
 	// A field that is a widget itself stays while its page shows it.
 	if subtype, _ := document.ResolveName(ctx, p.doc, dict["Subtype"]); len(kids) == 0 && subtype != "Widget" {
-		p.gone[ref.ObjectNum] = true
+		p.gone[num] = true
 		p.fixes = append(p.fixes, fmt.Sprintf("removed form field %s, left with no widget", fieldLabel(ctx, p.doc, dict)))
-		return false
+		return
 	}
-	newField := make(ast.PdfDict, len(dict))
-	maps.Copy(newField, dict)
+	newField := maps.Clone(dict)
 	if len(kids) == 0 {
 		delete(newField, "Kids")
 	} else {
 		newField["Kids"] = kids
 	}
-	p.alloc.AllocAt(ref.ObjectNum, newField)
-	return true
+	p.alloc.AllocAt(num, newField)
 }
 
 // reportMergedField reports a removed widget a field array names: a field

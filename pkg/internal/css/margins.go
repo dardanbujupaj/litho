@@ -171,12 +171,24 @@ func pageCtxDecls(block []token, c *declCtx) ([]Declaration, []marginRule) {
 				c.warn(warn.CSSUnsupported, warn.Approximated, "the @%s rule inside @page is not supported and was ignored", lower(it.name))
 				return true
 			}
-			boxes = append(boxes, marginRule{box: b, decls: parseDeclList(it.block, c)})
+			boxes = append(boxes, marginRule{box: b, decls: c.dropCustom(parseDeclList(it.block, c))})
 		case itemQualified, itemError:
 		}
 		return true
 	})
-	return ctx, boxes
+	return c.dropCustom(ctx), boxes
+}
+
+// dropCustom returns decls, declarations of a page context or of a
+// page-margin box, without the custom properties: Chromium takes those of
+// the root element alone there ([Resolver.ForRoot]).
+func (c *declCtx) dropCustom(decls []Declaration) []Declaration {
+	return slices.DeleteFunc(decls, func(d Declaration) bool {
+		if d.isCustom {
+			c.warn(warn.CSSUnsupported, warn.Approximated, "the custom property %q inside @page is not supported and was ignored", d.Property)
+		}
+		return d.isCustom
+	})
 }
 
 // pageDescriptor reports a declaration [pageDecls] reads as a page box
@@ -185,7 +197,7 @@ func pageDescriptor(name string) bool {
 	switch name {
 	case "size", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
 		"background", "background-color", "background-image", "background-repeat",
-		"background-position", "background-size", "background-origin", "background-clip",
+		"background-position", "background-position-x", "background-position-y", "background-size", "background-origin", "background-clip",
 		"background-attachment", "bleed", "marks", "width", "height", "page-orientation":
 		return true
 	}
@@ -248,7 +260,7 @@ func (r *Resolver) HasMarginBoxes() bool {
 // aside, that counter() and counters() read in the content of a
 // page-margin box, sorted: their values in the document at the start of
 // each page show there (CSS Page 3, 6.1). A content value holding var()
-// is parsed only when cascaded, and is not read.
+// is read once [Resolver.ForRoot] has substituted it.
 func (r *Resolver) MarginCounters() []string {
 	var out []string
 	for i := range r.pages {
@@ -350,7 +362,7 @@ func (r *Resolver) PageIn(ctx context.Context, sel PageSelector, root *Style) (P
 	if root == nil {
 		root = initialStyle
 	}
-	cs := &computeState{r: r, root: root, m: newMatcher("", 0, false, nil)}
+	cs := &computeState{r: r, root: root, m: pageMatcher(ComputeOptions{})}
 	var ctxCands []cand
 	var boxCands [NumMarginBoxes + 2][]cand
 	for _, s := range srcs {

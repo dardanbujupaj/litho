@@ -83,7 +83,7 @@ func markerVertices(ops []typeset.PathOp, segs []pathSeg) []vertex {
 			} else {
 				d.din, d.dout = opsDirs(cur, part)
 				if len(part) > 0 {
-					d.to = part[len(part)-1].P[pointsOf(part[len(part)-1].Kind)-1]
+					d.to = part[len(part)-1].P[part[len(part)-1].Kind.Points()-1]
 				} else {
 					d.to = cur
 				}
@@ -92,7 +92,7 @@ func markerVertices(ops []typeset.PathOp, segs []pathSeg) []vertex {
 			sp.segs = append(sp.segs, d)
 		}
 	}
-	var out []vertex
+	out := make([]vertex, 0, len(segs)) // a segment gives one vertex at most
 	for i := range subs {
 		sp := &subs[i]
 		resolveDirs(sp.segs)
@@ -210,14 +210,14 @@ func bisect(in, out typeset.Point) float64 {
 // those of its path data for a path, of its points for a polyline and a
 // polygon, and the two ends of a line. Other shapes have none (SVG 2,
 // 13.7: markable elements).
-func (r *renderer) shapeVertices(n *html.Node, ops []typeset.PathOp) []vertex {
+func (r *renderer) shapeVertices(n *html.Node, st *style, ops []typeset.PathOp) []vertex {
 	if len(ops) >= chargeStep && !r.pass(len(ops), markedCost) {
 		return nil
 	}
 	switch n.Data {
 	case "path":
 		var segs []pathSeg
-		ops, _ = parsePathSegs(r.d.geometryOf(n, "d"), &segs, r.roomForOps)
+		ops, _ = parsePathSegs(geometryOf(n, st, "d"), &segs, r.roomForOps)
 		return markerVertices(ops, segs)
 	case "line", "polyline", "polygon":
 		segs := make([]pathSeg, len(ops))
@@ -246,7 +246,7 @@ func (r *renderer) markers(n *html.Node, st *style, s sink, ops []typeset.PathOp
 	if st.markerStart == "" && st.markerMid == "" && st.markerEnd == "" {
 		return
 	}
-	vs := r.shapeVertices(n, ops)
+	vs := r.shapeVertices(n, st, ops)
 	if len(vs) == 0 {
 		return
 	}
@@ -276,8 +276,8 @@ func (r *renderer) markers(n *html.Node, st *style, s sink, ops []typeset.PathOp
 // ancestors, not from the shape. start reports the first vertex, which
 // auto-start-reverse turns round.
 func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
-	me := r.d.ids[id]
-	if me == nil || me.Data != "marker" || r.marking[me] {
+	me := r.d.server(id)
+	if me == nil || me.Data != "marker" || r.loops(r.marking[me]) {
 		return
 	}
 	if r.stop() {
@@ -313,19 +313,14 @@ func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
 		}
 		vbT = m
 	}
-	ref := apply(vbT, typeset.Point{X: markerRef(attrOf(me, "refX"), vb.ok, vb.x, vb.w, mw, lc, axisX), Y: markerRef(attrOf(me, "refY"), vb.ok, vb.y, vb.h, mh, lc, axisY)})
+	ref := vbT.Apply(typeset.Point{X: markerRef(attrOf(me, "refX"), vb.ok, vb.x, vb.w, mw, lc, axisX), Y: markerRef(attrOf(me, "refY"), vb.ok, vb.y, vb.h, mh, lc, axisY)})
 	angle, ok := markerOrient(attrOf(me, "orient"), v.angle, start)
 	if !ok {
 		angle = 0
 	}
 	cos, sin := detmath.Cos(angle), detmath.Sin(angle)
-	place := mul(mul(translate(v.p.X, v.p.Y), typeset.Matrix{A: cos, B: sin, C: -sin, D: cos}), mul(scale(k, k), translate(-ref.X, -ref.Y)))
+	place := typeset.Translate(-ref.X, -ref.Y).Then(scale(k, k)).Then(typeset.Matrix{A: cos, B: sin, C: -sin, D: cos}.Then(typeset.Translate(v.p.X, v.p.Y)))
 	inner := s.with(place)
-	done := func() {}
-	if !ms.overflowOK {
-		clip := &typeset.Path{Ops: rectOps(0, 0, mw, mh), Fill: &typeset.Fill{}}
-		inner, done = r.openGroup(inner, 1, clip, effects{})
-	}
 	if r.marking == nil {
 		r.marking = map[*html.Node]bool{}
 	}
@@ -336,10 +331,22 @@ func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
 	} else {
 		r.vw, r.vh = mw, mh
 	}
-	r.children(me, ms, inner.with(vbT))
+	if ms.overflowOK {
+		r.children(me, ms, inner.with(vbT))
+	} else {
+		clip := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: mw, Height: mh}), Fill: &typeset.Fill{}}
+		group, done := r.openGroup(inner, 1, clip, effects{})
+		if group.c == inner.c {
+			// No group was opened: the content lands where the marker does.
+			r.children(me, ms, group.with(vbT))
+		} else {
+			g := group.with(vbT)
+			group.c.out = r.contentOf(me, ms, g.pending, g.alpha, g.nest, g.ctm)
+		}
+		done()
+	}
 	r.vw, r.vh = ovw, ovh
 	delete(r.marking, me)
-	done()
 }
 
 // markerRef reads refX or refY (SVG 2, 13.7.2): a length or a number in

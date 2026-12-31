@@ -121,9 +121,9 @@ func (b *pageBuilder) shearedBorders(bs *borders, u *unit, s float64) {
 	st := u.st
 	top, bottom := u.y, u.y+u.h
 	bs.add(edgeKey{at: u.r, along: u.c}, st.Border[css.Top], u.x+s, top, u.x+u.w+s, top)
-	bs.add(edgeKey{at: b.nextRow(u.lastR), along: u.c}, st.Border[css.Bottom], u.x, bottom, u.x+u.w, bottom)
+	bs.add(edgeKey{at: b.g.nextRow(u.lastR), along: u.c}, st.Border[css.Bottom], u.x, bottom, u.x+u.w, bottom)
 	bs.add(edgeKey{vertical: true, at: u.c, along: u.r}, st.Border[css.Left], u.x, bottom, u.x+s, top)
-	bs.add(edgeKey{vertical: true, at: b.nextCol(u.lastC), along: u.r}, st.Border[css.Right], u.x+u.w, bottom, u.x+u.w+s, top)
+	bs.add(edgeKey{vertical: true, at: b.g.nextCol(u.lastC), along: u.r}, st.Border[css.Right], u.x+u.w, bottom, u.x+u.w+s, top)
 }
 
 // excelTurned returns the node that draws the turned text d of u as Excel

@@ -377,7 +377,7 @@ func dedupICCInXObjects(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 		if !ok {
 			continue
 		}
-		if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype != "Form" {
+		if subtype, _ := liveValue(ctx, alloc, doc, stream.Dict["Subtype"]).(ast.PdfName); subtype != "Form" {
 			continue
 		}
 		// A form declaring its own transparency group blends in that space

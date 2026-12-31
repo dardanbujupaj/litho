@@ -2,12 +2,16 @@ package annot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // synthOne collects the single annotation dict on a page, synthesising, and
@@ -198,16 +202,66 @@ func TestSynthesizeInk(t *testing.T) {
 	t.Parallel()
 	_, c := synthOne(t, "<< /Type /Annot /Subtype /Ink /Rect [0 0 100 100] /F 4 /C [0 0 1] /InkList [[10 10 20 30 30 10] [5 5 6 6]] >>")
 	wantIn(t, c, "0 0 1 RG", "10 10 m 20 30 l 30 10 l S", "5 5 m 6 6 l S")
+}
 
-	// A list past maxSynthPoints is not drawn.
-	var b strings.Builder
-	b.WriteString("[[")
-	for range maxSynthPoints + 1 {
-		b.WriteString("1 2 ")
+// TestSynthesizeLongInk draws an hour of freehand, 400,000 points, whole.
+func TestSynthesizeLongInk(t *testing.T) {
+	t.Parallel()
+	const points = 400_000
+	list := "/InkList [[" + strings.Repeat("1 2 ", points-1) + "90 80]]"
+	dict := "<< /Type /Annot /Subtype /Ink /Rect [0 0 10 10] /F 4 " + list + " >>"
+	a, c := synthOne(t, dict)
+	if n := strings.Count(c, " l "); n != points-1 {
+		t.Errorf("drew %d segments of %d", n, points-1)
 	}
-	b.WriteString("]]")
-	if r := skipped(t, "<< /Type /Annot /Subtype /Ink /Rect [0 0 100 100] /F 4 /InkList "+b.String()+" >>"); r != ReasonNoAppearance {
-		t.Errorf("oversized /InkList: reason %v", r)
+	if a.BBox.Max.X < 90 {
+		t.Errorf("/BBox %v leaves the last point out", a.BBox)
+	}
+	if _, path, ok := synthBox(t, dict); !ok || path.Max != (geom.Point{X: 90, Y: 80}) {
+		t.Errorf("SynthesizedBox() = %v, %v, want one to the last point", path, ok)
+	}
+}
+
+// TestSynthesizePastContent checks the one bound on what a page's annotations
+// synthesise, the content a page may hold: arrays named over and over, a squiggle
+// of thousands of points for each four, and annotations that pass it only
+// together.
+func TestSynthesizePastContent(t *testing.T) {
+	t.Parallel()
+	const annotation = "/Type /Annot /Rect [0 0 100 100] /F 4 "
+	ink := "<< " + annotation + "/Subtype /Ink /InkList [" + strings.Repeat("6 0 R ", 20) + "] >>"
+	points := "[" + strings.Repeat("1 2 ", 1000) + "]"
+	for name, tc := range map[string]struct {
+		annots string
+		objs   []string
+		// content is the least bytes the drawings take.
+		content int64
+	}{
+		"shared array": {"[5 0 R]", []string{ink, points}, 6 * 20_000},
+		"annotations":  {"[5 0 R 5 0 R 5 0 R]", []string{ink, points}, 6 * 60_000},
+		"squiggle": {"[5 0 R]", []string{"<< " + annotation + "/Subtype /Squiggly /QuadPoints [" +
+			strings.Repeat("0 10 9000 10 0 0 9000 0 ", 10) + "] >>"}, 6 * 40_960},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			data := onePage("", tc.annots, tc.objs...)
+			for _, limited := range []struct {
+				maxStream int64
+				fails     bool
+			}{{4 * (tc.content - 1), true}, {4 * 8 * tc.content, false}} {
+				ctx, doc, page := firstPage(t, data, document.WithLimits(models.Limits{MaxStreamBytes: limited.maxStream}))
+				_, _, err := Collect(ctx, doc, page, Options{Synthesize: true})
+				if !limited.fails {
+					if err != nil {
+						t.Errorf("Collect() within %d bytes = %v", limited.maxStream, err)
+					}
+					continue
+				}
+				if !errors.Is(err, limits.ErrPageContentTooLarge) || limits.Field(err) != "MaxStreamBytes" {
+					t.Errorf("Collect() = %v, want ErrPageContentTooLarge naming MaxStreamBytes", err)
+				}
+			}
+		})
 	}
 }
 
@@ -367,6 +421,12 @@ func TestSynthesizeEmptyFreeText(t *testing.T) {
 	if strings.Contains(c, "0 1 0") {
 		t.Errorf("content %q reads /IC", c)
 	}
+	// An operand that is no number leaves the colour set before it.
+	_, c = synthOne(t, "<< /Type /Annot /Subtype /FreeText /Rect [10 10 90 50] /DA (1 0 0 rg NaN g Inf g) >>")
+	wantIn(t, c, "1 0 0 RG")
+	if strings.Contains(c, "NaN") {
+		t.Errorf("content %q writes a NaN", c)
+	}
 	// No /DA strokes black.
 	_, c = synthOne(t, "<< /Type /Annot /Subtype /FreeText /Rect [10 10 90 50] /Contents () >>")
 	wantIn(t, c, "0 G", "1 w", " S")
@@ -396,6 +456,10 @@ func TestSynthesizeEmptyFieldBox(t *testing.T) {
 	// inside the box.
 	_, c = synthOne(t, "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 10 90 30] /BS << /S /D >> /MK << /BC [0] >> >>")
 	wantIn(t, c, "[3] 0 d", "10.5 10.5 m 89.5 10.5 l")
+	// A dash array has as many elements as it writes (8.4.3.6).
+	long := strings.Repeat("1 2 ", 20) + "5"
+	_, c = synthOne(t, "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 10 90 30] /BS << /S /D /D ["+long+"] >> /MK << /BC [0] >> >>")
+	wantIn(t, c, "["+long+"] 0 d")
 	_, c = synthOne(t, "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 10 90 30] /BS << /S /U /W 2 >> /MK << /BC [0] >> >>")
 	wantIn(t, c, "10 11 m 90 11 l S")
 	// An inherited /FT, an off check box, a bare push button and a

@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -31,6 +32,17 @@ type pageEntry struct {
 	style css.PageStyle
 }
 
+// cost returns what e is charged.
+func (e *pageEntry) cost() int64 {
+	cost := int64(lateEntryCost)
+	for _, st := range e.style.MarginBoxes {
+		if st != nil {
+			cost += lateStyleCost
+		}
+	}
+	return cost
+}
+
 // pageSetup resolves the page boxes and page styles of a document whose
 // pages differ by name, blankness or page-margin boxes, as the layout
 // discovers its pages. Each key is resolved once.
@@ -47,6 +59,8 @@ type pageSetup struct {
 	cache    map[pageKey]*pageEntry
 	seen     map[string]bool
 	warnings []typeset.Warning
+	// held is what the entries of cache are charged.
+	held int64
 	// nth reports :nth() rules, whose pages each key holds by index;
 	// groups those that count in page groups, whose pages each key holds
 	// by group.
@@ -56,6 +70,9 @@ type pageSetup struct {
 	// page-margin boxes of the page last painted.
 	counters []map[string]int
 	links    []typeset.Link
+	// styles are the styles the layouts of the page-margin boxes derived
+	// ([pageSetup.boxStyle]).
+	styles map[boxStyle]*css.Style
 	// overflow indexes the warnings of content overflowing its box, which
 	// a second layout drops.
 	overflow []int
@@ -115,6 +132,12 @@ func (s *pageSetup) entry(info layout.PageInfo) *pageEntry {
 		return s.stopped(err)
 	}
 	e := &pageEntry{box: b, style: style}
+	// Under an :nth() rule every page has an entry of its own.
+	mem, cost := limits.BudgetFrom(s.ctx), e.cost()
+	if !mem.Take(1, cost, "the page styles") {
+		return s.stopped(mem.Err())
+	}
+	s.held += cost
 	s.cache[k] = e
 	return e
 }
@@ -161,7 +184,7 @@ func (p *prepared) setupPages(ctx context.Context, r *css.Resolver) {
 		// The named strings and running elements a page shows follow
 		// where their elements landed (CSS GCPM 3, 1), and the links of
 		// a band reach the document's anchors.
-		p.layout.Placed = func(a map[string]typeset.Dest) { p.b.gcpm.placed = a }
+		p.layout.Placed = func(a map[string]typeset.Dest) { p.b.gcpm.place(a) }
 	}
 	if p.b != nil && p.b.targets.use.Any {
 		// The cross-references read the pages of the layout: those of the

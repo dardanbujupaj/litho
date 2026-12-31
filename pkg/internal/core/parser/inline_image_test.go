@@ -3,6 +3,7 @@ package parser
 import (
 	"bytes"
 	"context"
+	"maps"
 	"slices"
 	"testing"
 
@@ -55,5 +56,28 @@ func TestParseInlineImageHeaderStopsAfterID(t *testing.T) {
 	}
 	if err := p.ResumeAt(0); err == nil {
 		t.Error("ResumeAt with a token read ahead succeeded")
+	}
+}
+
+// TestParseInlineImageHeaderKeepsPairsBeforeAKeyWithNoValue asserts that a key
+// that ID follows costs the key alone, not the header with its image, and that
+// the parser says it skipped one.
+func TestParseInlineImageHeaderKeepsPairsBeforeAKeyWithNoValue(t *testing.T) {
+	t.Parallel()
+
+	data := []byte("/W 1 /H 1 /Interpolate ID xx EI Q")
+	p := NewParser(lexer.NewLexer(ioat.NewBytesReader(data, 0)))
+	dict, err := p.ParseInlineImageHeader(t.Context())
+	if err != nil {
+		t.Fatalf("ParseInlineImageHeader: %v", err)
+	}
+	if want := (ast.PdfDict{"W": ast.PdfInt(1), "H": ast.PdfInt(1)}); !maps.Equal(dict, want) {
+		t.Errorf("dictionary = %v, want %v", dict, want)
+	}
+	if got, want := p.Position(), int64(bytes.Index(data, []byte("ID"))+2); got != want {
+		t.Errorf("position = %d, want %d, just past ID", got, want)
+	}
+	if !p.SkippedInlineImageKey() {
+		t.Error("SkippedInlineImageKey = false, want true")
 	}
 }

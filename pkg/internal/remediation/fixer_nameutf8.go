@@ -41,13 +41,6 @@ const pdfANameMaxLen = compliance.MaxNameBytes
 // The bound stops a crafted dictionary from spinning here.
 const maxNameCollisionTries = 4096
 
-// maxResourceScanDepth bounds the recursive scan for resource
-// sub-dictionaries inside one indirect object. Anti-DoS guard, not
-// spec-mandated: the scan never follows an indirect reference, so the
-// only depth it sees is direct dict/array nesting, which stays in the
-// single digits in real documents.
-const maxResourceScanDepth = 32
-
 // resourceCategories are the resource-dictionary entries whose
 // sub-dictionary keys a content stream addresses by name: /Font for Tf,
 // /ColorSpace for cs and CS, /ExtGState for gs, /XObject for Do,

@@ -124,23 +124,6 @@ type MaskClip struct {
 	None bool
 }
 
-// maskList parses a comma-separated list of one item per layer with item.
-func maskList[T any](v []token, item func([]token) (T, bool)) ([]T, bool) {
-	parts := splitCommas(v)
-	if len(parts) == 0 {
-		return nil, false
-	}
-	out := make([]T, len(parts))
-	for i, p := range parts {
-		x, ok := item(p)
-		if !ok {
-			return nil, false
-		}
-		out[i] = x
-	}
-	return out, true
-}
-
 // maskGeometry parses one <geometry-box> of mask-origin or mask-clip:
 // fill-box is content-box and stroke-box and view-box border-box for an
 // element with a CSS layout box (CSS Masking 1, 6.7).
@@ -163,7 +146,7 @@ func maskProps() map[propID]propDef {
 	}
 	return map[propID]propDef{
 		pMaskImage: {name: "mask-image", parse: func(v []token, c *declCtx) (any, bool) {
-			l, ok := maskList(v, func(p []token) (imageSpec, bool) {
+			l, ok := layerList(v, func(p []token) (imageSpec, bool) {
 				t, ok := single(p)
 				if !ok {
 					return imageSpec{}, false
@@ -192,7 +175,7 @@ func maskProps() map[propID]propDef {
 			}
 		}, copyFrom: func(dst, src *Style) { dst.Mask.Images = src.Mask.Images }},
 		pMaskMode: list("mask-mode", func(v []token, _ *declCtx) (any, bool) {
-			return maskList(v, func(p []token) (MaskMode, bool) {
+			return layerList(v, func(p []token) (MaskMode, bool) {
 				k, ok := keyword(p)
 				m, known := maskModes[k]
 				return m, ok && known
@@ -203,7 +186,7 @@ func maskProps() map[propID]propDef {
 			}
 		}, func(dst, src *Style) { dst.Mask.Modes = src.Mask.Modes }),
 		pMaskRepeat: list("mask-repeat", func(v []token, _ *declCtx) (any, bool) {
-			return maskList(v, func(p []token) ([2]Repeat, bool) {
+			return layerList(v, func(p []token) ([2]Repeat, bool) {
 				r, n := repeatValue(p)
 				return r, n > 0 && n == len(p)
 			})
@@ -213,7 +196,7 @@ func maskProps() map[propID]propDef {
 			}
 		}, func(dst, src *Style) { dst.Mask.Repeats = src.Mask.Repeats }),
 		pMaskPosition: {name: "mask-position", parse: func(v []token, _ *declCtx) (any, bool) {
-			return maskList(v, parsePosition)
+			return layerList(v, parsePosition)
 		}, compute: func(s *styler, st *Style, v any) {
 			if l, ok := v.([][2]length); ok {
 				st.Mask.Positions = make([][2]Dimension, len(l))
@@ -224,7 +207,7 @@ func maskProps() map[propID]propDef {
 			}
 		}, copyFrom: func(dst, src *Style) { dst.Mask.Positions = src.Mask.Positions }},
 		pMaskSize: {name: "mask-size", parse: func(v []token, _ *declCtx) (any, bool) {
-			return maskList(v, sizeValue)
+			return layerList(v, sizeValue)
 		}, compute: func(s *styler, st *Style, v any) {
 			if l, ok := v.([]bgSizeSpec); ok {
 				st.Mask.Sizes = make([]BackgroundSize, len(l))
@@ -235,14 +218,14 @@ func maskProps() map[propID]propDef {
 			}
 		}, copyFrom: func(dst, src *Style) { dst.Mask.Sizes = src.Mask.Sizes }},
 		pMaskOrigin: list("mask-origin", func(v []token, _ *declCtx) (any, bool) {
-			return maskList(v, maskGeometry)
+			return layerList(v, maskGeometry)
 		}, func(st *Style, v any) {
 			if l, ok := v.([]GeometryBox); ok {
 				st.Mask.Origins = initialList(l, GeoBorder)
 			}
 		}, func(dst, src *Style) { dst.Mask.Origins = src.Mask.Origins }),
 		pMaskClip: list("mask-clip", func(v []token, _ *declCtx) (any, bool) {
-			return maskList(v, func(p []token) (MaskClip, bool) {
+			return layerList(v, func(p []token) (MaskClip, bool) {
 				if k, ok := keyword(p); ok && k == "no-clip" {
 					return MaskClip{None: true}, true
 				}
@@ -255,7 +238,7 @@ func maskProps() map[propID]propDef {
 			}
 		}, func(dst, src *Style) { dst.Mask.Clips = src.Mask.Clips }),
 		pMaskComposite: list("mask-composite", func(v []token, _ *declCtx) (any, bool) {
-			return maskList(v, func(p []token) (MaskComposite, bool) {
+			return layerList(v, func(p []token) (MaskComposite, bool) {
 				k, ok := keyword(p)
 				m, known := maskComposites[k]
 				return m, ok && known

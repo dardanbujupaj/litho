@@ -73,10 +73,10 @@ func TestExtractImagesRecursiveFindsNestedImages(t *testing.T) {
 		imageObj,
 	})
 
-	if got := ExtractImages(ctx, doc, page); len(got) != 0 {
+	if got := must(ExtractImages(ctx, doc, page)); len(got) != 0 {
 		t.Errorf("the shallow scan reported %d images, want 0: it must stay page-level for OCR triage", len(got))
 	}
-	got := ExtractImagesRecursive(ctx, doc, page)
+	got := must(ExtractImagesRecursive(ctx, doc, page))
 	if len(got) != 1 {
 		t.Fatalf("reported %d images, want 1: the image is drawn through a form", len(got))
 	}
@@ -103,7 +103,7 @@ func TestExtractImagesRecursiveKeepsBothNames(t *testing.T) {
 		imageObj,
 	})
 
-	got := ExtractImagesRecursive(ctx, doc, page)
+	got := must(ExtractImagesRecursive(ctx, doc, page))
 	if len(got) != 2 {
 		t.Fatalf("reported %d images, want 2: both names are placements", len(got))
 	}
@@ -127,7 +127,7 @@ func TestExtractImagesRecursiveWalksAFormOnce(t *testing.T) {
 		imageObj,
 	})
 
-	if got := ExtractImagesRecursive(ctx, doc, page); len(got) != 1 {
+	if got := must(ExtractImagesRecursive(ctx, doc, page)); len(got) != 1 {
 		t.Errorf("reported %d images, want 1: the same form was walked twice", len(got))
 	}
 }
@@ -149,7 +149,7 @@ func TestExtractImagesRecursiveSurvivesASelfReferencingForm(t *testing.T) {
 	})
 
 	done := make(chan int, 1)
-	go func() { done <- len(ExtractImagesRecursive(ctx, doc, page)) }()
+	go func() { done <- len(must(ExtractImagesRecursive(ctx, doc, page))) }()
 	if n := <-done; n != 1 {
 		t.Errorf("reported %d images, want 1", n)
 	}
@@ -173,7 +173,7 @@ func TestExtractImagesRecursiveSkipsAnImageWithNoSize(t *testing.T) {
 			" /BitsPerComponent 8 /Length 0 >>\nstream\n\nendstream",
 	})
 
-	if got := ExtractImagesRecursive(ctx, doc, page); len(got) != 0 {
+	if got := must(ExtractImagesRecursive(ctx, doc, page)); len(got) != 0 {
 		t.Errorf("reported %d images, want 0: the image states no height", len(got))
 	}
 }

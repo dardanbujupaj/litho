@@ -1,6 +1,7 @@
 package formula
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -171,6 +172,28 @@ func TestDerive_ScriptSizes(t *testing.T) {
 	}
 }
 
+// TestDerive_NestedScriptLevelsStaySettable draws a token under script levels
+// that would each divide or multiply its size by three billion, at a size text
+// can be set at.
+func TestDerive_NestedScriptLevelsStaySettable(t *testing.T) {
+	s := dejavu(t)
+	for _, level := range []string{"-64", "+64"} {
+		e := el("mrow", tok("mi", "x"), el("mfrac", tok("mn", "1"), tok("mn", "2")))
+		for range 100 {
+			e = attrs(el("mstyle", e), "scriptlevel", level)
+		}
+		b := lay(t, s, el("math", e), mathStyle("DejaVu Math TeX Gyre", 10))
+		if countGlyphs(b) != 3 || !(b.Width > 0 && b.Width < 10*maxSize) || !(b.Ascent > 0 && b.Ascent < 10*maxSize) {
+			t.Errorf("scriptlevel %s nested: %d glyphs, %g wide and %g high", level, countGlyphs(b), b.Width, b.Ascent)
+		}
+		for _, f := range b.Draw(0, 0) {
+			if r, ok := f.(*typeset.Text); ok && !(r.Size > 0 && r.Size <= maxSize) {
+				t.Errorf("scriptlevel %s nested: text of size %g", level, r.Size)
+			}
+		}
+	}
+}
+
 // TestUnderOver_UpperLimit places the limit over a large operator in
 // display style UpperLimitGapMin above its ink, and as a superscript in
 // compact style, where ∑ has movablelimits (MathML Core, 3.4.2.1 and
@@ -293,6 +316,8 @@ func TestTable_CentredOnTheAxis(t *testing.T) {
 func TestLayout_LargeFormulas(t *testing.T) {
 	s := dejavu(t)
 	st := mathStyle("DejaVu Math TeX Gyre", 10)
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertDepth: limits.MaxConvertDepthCeiling})
+	defer done()
 	x := func() *Element { return tok("mi", "x") }
 	for name, nest := range map[string]func(e *Element) *Element{
 		"mrow":       func(e *Element) *Element { return el("mrow", e) },
@@ -309,7 +334,10 @@ func TestLayout_LargeFormulas(t *testing.T) {
 		for range limits.MaxConvertDepthCeiling {
 			deep = nest(deep)
 		}
-		b := lay(t, s, el("math", deep), st)
+		b, err := s.Layout(ctx, el("math", deep), st)
+		if err != nil {
+			t.Fatalf("%s nested %d deep: %v", name, limits.MaxConvertDepthCeiling, err)
+		}
 		if b.Width == 0 {
 			t.Errorf("%s nested %d deep: nothing laid out", name, limits.MaxConvertDepthCeiling)
 		}
@@ -330,8 +358,39 @@ func TestLayout_LargeFormulas(t *testing.T) {
 	}
 }
 
-// TestTable_SpansPastTheBudgetFail refuses the slots of cells that each span
-// 1,000 columns once they pass the memory budget, naming it.
+// TestLayout_DepthFollowsTheLimit follows four elements of a formula for each
+// level MaxConvertDepth allows a source, names that field past them, and reads
+// in the description every token the layout takes, however deep.
+func TestLayout_DepthFollowsTheLimit(t *testing.T) {
+	s := dejavu(t)
+	st := mathStyle("DejaVu Math TeX Gyre", 10)
+	nested := func(levels int) *Element {
+		e := tok("mi", "x")
+		for range levels {
+			e = el("mrow", e)
+		}
+		return e
+	}
+	for _, limit := range []int{10, limits.DefaultMaxConvertDepth} {
+		ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertDepth: limit})
+		root := nested(4 * limit)
+		if b, err := s.Layout(ctx, root, st); err != nil || countGlyphs(b) != 1 {
+			t.Errorf("MaxConvertDepth %d: %v for %d levels, want the token drawn", limit, err, 4*limit)
+		}
+		_, err := s.Layout(ctx, el("mrow", root), st)
+		if limits.Field(err) != "MaxConvertDepth" || !errors.Is(err, limits.ErrInputTooLarge) {
+			t.Errorf("MaxConvertDepth %d: %v past %d levels, want that field named", limit, err, 4*limit)
+		}
+		done()
+	}
+	if got := AltText(nested(2 * MaxDepth)); got != "x" {
+		t.Errorf("AltText = %q under %d levels, want x", got, 2*MaxDepth)
+	}
+}
+
+// TestTable_SpansPastTheBudgetFail lays out 1,000 cells that each span 1,000
+// columns and 501 rows, and refuses their columns once they pass the memory
+// budget, naming it.
 func TestTable_SpansPastTheBudgetFail(t *testing.T) {
 	s := dejavu(t)
 	row := el("mtr")
@@ -342,11 +401,45 @@ func TestTable_SpansPastTheBudgetFail(t *testing.T) {
 	for range 500 {
 		table.Children = append(table.Children, el("mtr"))
 	}
-	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 30})
-	defer done()
-	_, err := s.Layout(ctx, el("math", table), mathStyle("DejaVu Math TeX Gyre", 10))
-	if limits.Field(err) != "MaxConvertMemoryBytes" || !strings.Contains(err.Error(), "a formula's table") {
+	layout := func(memory int64) error {
+		ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: memory})
+		defer done()
+		_, err := s.Layout(ctx, el("math", table), mathStyle("DejaVu Math TeX Gyre", 10))
+		return err
+	}
+	if err := layout(limits.DefaultMaxConvertMemoryBytes); err != nil {
+		t.Errorf("Layout = %v within the default budget", err)
+	}
+	if err := layout(16 << 20); limits.Field(err) != "MaxConvertMemoryBytes" || !strings.Contains(err.Error(), "a formula's table") {
 		t.Errorf("Layout = %v, want the table refused by the memory budget", err)
+	}
+}
+
+// TestTable_RefusedUnderASpan fails a table whose budget runs out among the
+// rows, under a cell that spans rows the layout never reaches.
+func TestTable_RefusedUnderASpan(t *testing.T) {
+	s := dejavu(t)
+	table := el("mtable", el("mtr", attrs(el("mtd", tok("mi", "x")), "rowspan", "0")))
+	for range 60_000 {
+		table.Children = append(table.Children, el("mtr"))
+	}
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 24 << 20})
+	defer done()
+	if _, err := s.Layout(ctx, el("math", table), mathStyle("DejaVu Math TeX Gyre", 10)); limits.Field(err) != "MaxConvertMemoryBytes" {
+		t.Errorf("Layout = %v, want the memory budget's refusal", err)
+	}
+}
+
+// TestMultiscripts_WithoutABase lays an mmultiscripts that has no base, or
+// whose first child is mprescripts, out as an mrow (MathML Core, 3.4.3).
+func TestMultiscripts_WithoutABase(t *testing.T) {
+	s := dejavu(t)
+	st := mathStyle("DejaVu Math TeX Gyre", 10)
+	if b := lay(t, s, el("math", el("mmultiscripts")), st); b.Width != 0 || countGlyphs(b) != 0 {
+		t.Errorf("an empty mmultiscripts is %g wide and draws %d glyphs", b.Width, countGlyphs(b))
+	}
+	if b := lay(t, s, el("math", el("mmultiscripts", el("mprescripts"), tok("mi", "x"), tok("mi", "y"))), st); countGlyphs(b) != 2 {
+		t.Errorf("an mmultiscripts of prescripts alone draws %d glyphs, want 2", countGlyphs(b))
 	}
 }
 

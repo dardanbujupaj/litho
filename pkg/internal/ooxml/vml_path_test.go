@@ -1,6 +1,7 @@
 package ooxml
 
 import (
+	"maps"
 	"slices"
 	"testing"
 )
@@ -61,5 +62,33 @@ func TestVMLPath_OwnPathAndRefusals(t *testing.T) {
 	sp, typ := vmlPair(t, `<v:shape><v:textpath on="t" string="A"/></v:shape>`, `<v:shapetype path="m0@0c7200@2,14400@2,21600@0e"/>`)
 	if _, ok := VMLPath(sp, typ); ok {
 		t.Error("a text path's warp is drawn as an outline")
+	}
+}
+
+// TestVMLConnectorAdjust reads the bends of a connector from its adj, its
+// type's where the shape leaves one out (ECMA-376 Part 4, 14.1.2.19 adj), as
+// the adjustments of its preset, the values past them left out, and none for a
+// shape that is not a connector.
+func TestVMLConnectorAdjust(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		preset, own, typ string
+		want             map[string]float64
+	}{
+		{"bentConnector3", `adj="-7776000,-486628,77954400"`, `adj="10800"`, map[string]float64{"adj1": -36000000}},
+		{"bentConnector3", `adj=",254405"`, `adj="5400"`, map[string]float64{"adj1": 25000}},
+		{"curvedConnector4", `adj=",16200"`, "", map[string]float64{"adj2": 75000}},
+		{"bentConnector5", `adj="5400,x,27000"`, `adj="10800,8100,10800"`, map[string]float64{"adj1": 25000, "adj2": 37500, "adj3": 125000}},
+		{"bentConnector2", `adj="5400"`, "", nil},
+		{"chevron", `adj="5400"`, "", nil},
+	} {
+		sp, typ := vmlPair(t, `<v:shape `+tc.own+`/>`, `<v:shapetype `+tc.typ+`/>`)
+		got := map[string]float64{}
+		for _, a := range VMLConnectorAdjust(tc.preset, sp, typ) {
+			got[a.Name] = a.Value
+		}
+		if !maps.Equal(got, tc.want) {
+			t.Errorf("%s %s of type %s: %v, want %v", tc.preset, tc.own, tc.typ, got, tc.want)
+		}
 	}
 }

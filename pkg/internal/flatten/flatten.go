@@ -140,8 +140,8 @@ type PageReport struct {
 	Overprinted int
 	// ReducedImages counts the images past models.Limits.MaxImagePixels the
 	// composite drew from a reduced reading ([page.Report.ReducedImages]),
-	// and SkippedImages the images it left out, damaged or past the budget
-	// with no reduced reading ([page.Report.SkippedImages]). Both count over
+	// and SkippedImages the damaged images it left out
+	// ([page.Report.SkippedImages]). Both count over
 	// the whole page drawing, which the composites are cut from.
 	ReducedImages, SkippedImages int
 }
@@ -329,7 +329,7 @@ func Document(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		pr, changed, err := f.page(ctx, pg)
+		pr, annotations, changed, err := f.wholePage(ctx, pg)
 		if errors.Is(err, errUnreadable) {
 			f.doc.Logger.Debug("flatten: page content does not read", slog.Int("page", i+1), slog.Any("err", err))
 			report.Skipped = append(report.Skipped, i)
@@ -338,13 +338,26 @@ func Document(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 		if err != nil {
 			return nil, fmt.Errorf("page %d: %w", i+1, err)
 		}
-		report.TransparentAnnotations += f.transparentAnnotations(ctx, pg.Dict)
+		report.TransparentAnnotations += annotations
 		if changed {
 			pr.Page = i
 			report.Pages = append(report.Pages, pr)
 		}
 	}
 	return report, nil
+}
+
+// wholePage is [flattener.page] with the count of pg's transparent annotations,
+// and fails where a limit refuses what either reads: transparency it hides would
+// stay in the page, unreported.
+func (f *flattener) wholePage(ctx context.Context, pg *document.Page) (_ PageReport, annotations int, _ bool, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+	pr, changed, err := f.page(ctx, pg)
+	if err != nil {
+		return pr, 0, false, err
+	}
+	return pr, f.transparentAnnotations(ctx, pg.Dict), changed, nil
 }
 
 // opEdit is what happens to one operation of a content stream.
@@ -551,7 +564,9 @@ func (f *flattener) page(ctx context.Context, pg *document.Page) (PageReport, bo
 	if len(xobjects) > 0 {
 		resources["XObject"] = xobjects
 	}
-	pr.ReplacedImages = f.droppedImages(ctx, pg.DrawResources, resources)
+	if pr.ReplacedImages, err = f.droppedImages(ctx, pg.DrawResources, resources); err != nil {
+		return pr, false, err
+	}
 	out["Resources"] = resources
 	if pr.GroupRemoved {
 		// ISO 32000-2, 11.6.6: the group only sets how the page's
@@ -702,14 +717,24 @@ func (f *flattener) composite(ctx context.Context, pg *document.Page, a *Analysi
 		if err == nil {
 			return comp, nil
 		}
-		if !errors.Is(err, page.ErrStopped) {
+		if !fitsFewerPixels(err) {
 			return nil, err
 		}
 		if last {
-			return nil, fmt.Errorf("%w: the page's transparency does not fit the render pixel budget at %v dpi", ErrTooComplex, dpi)
+			return nil, limits.Raisable("MaxRenderPixels", fmt.Errorf("%w: the page's transparency does not fit the render pixel budget at %v dpi", ErrTooComplex, dpi))
 		}
 		dpi /= 2
 	}
+}
+
+// fitsFewerPixels reports whether a composite that failed with err may succeed
+// at a lower resolution: one stopped at the render pixel budget, and not one
+// whose content takes too much work, which would only take it again.
+func fitsFewerPixels(err error) bool {
+	if errors.Is(err, page.ErrTooMuchWork) {
+		return false
+	}
+	return errors.Is(err, page.ErrStopped) || limits.Field(err) == "MaxRenderPixels"
 }
 
 // compositeAt is [flattener.composite] at one resolution, the page's pixels

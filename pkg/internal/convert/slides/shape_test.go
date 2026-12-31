@@ -22,7 +22,7 @@ func paths(frags []typeset.Fragment, m typeset.Matrix, out *[]placedPath) {
 			if t == (typeset.Matrix{}) {
 				t = typeset.Identity
 			}
-			paths(v.Content, then(t, m), out)
+			paths(v.Content, t.Then(m), out)
 		}
 	}
 }
@@ -44,7 +44,7 @@ func (pp placedPath) bounds() typeset.Rect {
 			continue
 		}
 		for _, q := range op.P[:n] {
-			x, y := apply(pp.m, q.X, q.Y)
+			x, y := pp.m.ApplyXY(q.X, q.Y)
 			x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
 		}
 	}
@@ -119,7 +119,7 @@ func TestShape_TextTurns(t *testing.T) {
 func TestShape_Fills(t *testing.T) {
 	box := typeset.Rect{X: 0, Y: 0, Width: 200, Height: 100}
 	b := &builder{warned: map[string]bool{}}
-	ops := rectOps(box)
+	ops := typeset.RectOps(box)
 	lin := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Stops: []Stop{{0.2, red}, {1, css.Color{B: 1, A: 1}}}}}, box, ops, shape.FillNorm)
 	sh := lin[0].(*typeset.Path).Fill.Shading
 	if sh.Kind != typeset.Axial || !near(sh.From.X, 0, 1e-9) || !near(sh.To.X, 200, 1e-9) || len(sh.Stops) != 3 || sh.Stops[0].Offset != 0 {
@@ -129,7 +129,15 @@ func TestShape_Fills(t *testing.T) {
 	if sh := down[0].(*typeset.Path).Fill.Shading; !near(sh.From.Y, 0, 1e-9) || !near(sh.To.Y, 100, 1e-9) {
 		t.Errorf("downward shading %+v", sh)
 	}
-	rad := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Radial: true, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
+	up := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Upright: 90, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
+	if sh := up[0].(*typeset.Path).Fill.Shading; !near(sh.From.Y, 100, 1e-9) || !near(sh.To.Y, 0, 1e-9) {
+		t.Errorf("shading %+v of a shape turned by 90 degrees, want it upwards, to the right on the page", sh)
+	}
+	scaled := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Angle: 45, Scaled: true, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
+	if sh := scaled[0].(*typeset.Path).Fill.Shading; !near(sh.To.Y-sh.From.Y, 2*(sh.To.X-sh.From.X), 1e-9) {
+		t.Errorf("shading %+v scaled to its box, want it at right angles to the diagonal", sh)
+	}
+	rad := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Radial: true, CenterX: 0.5, CenterY: 0.5, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
 	// The engine draws a radial gradient as the unit circle mapped onto
 	// the ellipse through the box's corners, centred on the box.
 	if sh := rad[0].(*typeset.Path).Fill.Shading; sh.Kind != typeset.Radial || !near(sh.Transform.E, 100, 1e-9) || !near(sh.Transform.F, 50, 1e-9) ||
@@ -163,10 +171,6 @@ func TestShape_Fills(t *testing.T) {
 	} else if sh := g.Content[0].(*typeset.Path).Fill.Shading; sh.Kind != typeset.Axial || !near(sh.From.X, 100, 1e-9) || !near(sh.From.Y, 50, 1e-9) {
 		t.Errorf("rect gradient's first triangle %+v", sh)
 	}
-	bordered := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Border: 0.5, Stops: []Stop{{0, red}, {1, css.Color{B: 1, A: 1}}}}}, box, ops, shape.FillNorm)
-	if st := bordered[0].(*typeset.Path).Fill.Shading.Stops; len(st) != 3 || st[1].Offset != 0.5 || st[1].Color != st[0].Color || st[2].Offset != 1 {
-		t.Errorf("bordered stops %+v", st)
-	}
 	// narVert is Impress's hatch of vertical lines 0.5 millimetre apart:
 	// 141 or 142 lines across the 200-point box, over the background.
 	pat := b.fill(&Fill{Kind: FillPattern, Pattern: "narVert", Color: red, Background: css.Color{A: 1}}, box, ops, shape.FillNorm)
@@ -196,12 +200,12 @@ func TestShape_Fills(t *testing.T) {
 }
 
 // TestShape_TiledFillRule checks a tile rule: the cell scaled, placed by
-// the rule's alignment and offsets; and that a fill past shape.MaxTileCells is
-// stretched with a warning.
+// the rule's alignment and offsets; and that a fill past shape.MaxTileCells
+// repeats a larger tile with a warning.
 func TestShape_TiledFillRule(t *testing.T) {
 	b := &builder{warned: map[string]bool{}}
 	box := typeset.Rect{X: 10, Y: 20, Width: 200, Height: 100}
-	ops := rectOps(box)
+	ops := typeset.RectOps(box)
 	pic := tinyPicture(t)
 	pic.Width, pic.Height = 8, 8
 	tiling := func(rule *TileRule) *typeset.Tiling {
@@ -221,12 +225,11 @@ func TestShape_TiledFillRule(t *testing.T) {
 	if al.Width != 8 || al.Transform.E != 202 || al.Transform.F != 66 {
 		t.Errorf("aligned %+v, want the first tile at the right middle (202, 66)", al)
 	}
-	tiny := b.fill(&Fill{Kind: FillPicture, Tile: true, TileRule: &TileRule{ScaleX: 0.001, ScaleY: 0.001}, Picture: pic}, box, ops, shape.FillNorm)
-	if img, ok := tiny[0].(*typeset.Group).Content[0].(*typeset.Image); !ok || img.Rect != box {
-		t.Errorf("tiles past the cap %+v, want the picture stretched", tiny[0].(*typeset.Group).Content)
+	if tiny := tiling(&TileRule{ScaleX: 0.001, ScaleY: 0.001}); tiny.Width != 0.256 || tiny.Height != 0.256 || tiny.Transform.E != 10 || tiny.Transform.F != 20 {
+		t.Errorf("tiles past the cap %+v, want one 0.256 by 0.256 cell at (10, 20)", tiny)
 	}
 	if len(b.warnings) != 1 {
-		t.Errorf("warnings %v, want the stretched tiles'", b.warnings)
+		t.Errorf("warnings %v, want the larger tiles'", b.warnings)
 	}
 }
 
@@ -243,7 +246,7 @@ func TestShape_Arrowheads(t *testing.T) {
 		{ArrowOval, true},
 	} {
 		l := &Line{Width: 1, Color: red, Tail: Arrow{Kind: tc.kind}}
-		out := b.stroke(l, lineOps(0, 0, 100, 0))
+		out := b.stroke(l, typeset.LineOps(0, 0, 100, 0))
 		if len(out) < 1 || (tc.kind != ArrowNone && len(out) < 2) {
 			t.Errorf("kind %d: %d fragments", tc.kind, len(out))
 			continue
@@ -265,19 +268,18 @@ func TestShape_Arrowheads(t *testing.T) {
 			}
 		}
 	}
-	if out := b.stroke(&Line{Width: 2, Color: red, Dash: []float64{4, 2}, Head: Arrow{Kind: ArrowTriangle}}, rectOps(typeset.Rect{Width: 5, Height: 5})); len(out) != 1 || len(out[0].(*typeset.Path).Stroke.Dash) != 2 {
+	if out := b.stroke(&Line{Width: 2, Color: red, Dash: []float64{4, 2}, Head: Arrow{Kind: ArrowTriangle}}, typeset.RectOps(typeset.Rect{Width: 5, Height: 5})); len(out) != 1 || len(out[0].(*typeset.Path).Stroke.Dash) != 2 {
 		t.Errorf("closed dashed outline %+v", out)
 	}
 }
 
 // TestShape_PaintedLine checks that a gradient line paints its stroke's
 // outline with the gradient over the outline's bounds, filled by the
-// nonzero rule, and that a gradient line with an arrowhead is stroked in
-// its colour.
+// nonzero rule, and its arrowhead with the same gradient.
 func TestShape_PaintedLine(t *testing.T) {
 	b := &builder{warned: map[string]bool{}}
 	g := &Fill{Kind: FillGradient, Gradient: &Gradient{Stops: []Stop{{0, red}, {1, css.Color{B: 1, A: 1}}}}}
-	out := b.stroke(&Line{Width: 4, Color: red, Paint: g}, rectOps(typeset.Rect{X: 10, Y: 10, Width: 100, Height: 50}))
+	out := b.stroke(&Line{Width: 4, Color: red, Paint: g}, typeset.RectOps(typeset.Rect{X: 10, Y: 10, Width: 100, Height: 50}))
 	if len(out) != 1 {
 		t.Fatalf("fragments %+v", out)
 	}
@@ -288,9 +290,18 @@ func TestShape_PaintedLine(t *testing.T) {
 	if sh := p.Fill.Shading; !near(sh.From.X, 10, 1e-9) || !near(sh.To.X, 110, 1e-9) {
 		t.Errorf("shading from %v to %v, want across the outline's bounds", sh.From, sh.To)
 	}
-	arrowed := b.stroke(&Line{Width: 4, Color: red, Paint: g, Tail: Arrow{Kind: ArrowTriangle}}, lineOps(0, 0, 100, 0))
-	if p, ok := arrowed[0].(*typeset.Path); !ok || p.Stroke == nil {
-		t.Errorf("arrowed gradient line %+v, want a solid stroke", arrowed[0])
+	arrowed := b.stroke(&Line{Width: 4, Color: red, Paint: g, Tail: Arrow{Kind: ArrowTriangle}}, typeset.LineOps(0, 0, 100, 50))
+	if len(arrowed) != 2 {
+		t.Fatalf("arrowed gradient line %+v, want the line and its arrowhead", arrowed)
+	}
+	for _, f := range arrowed {
+		p, ok := f.(*typeset.Path)
+		if !ok || p.Stroke != nil || p.Fill == nil || p.Fill.Shading == nil {
+			t.Fatalf("path %+v, want an outline filled with a shading", f)
+		}
+		if sh := p.Fill.Shading; !near(sh.From.X, 0, 1e-9) || !near(sh.To.X, 100, 1e-9) {
+			t.Errorf("shading from %v to %v, want across the line", sh.From, sh.To)
+		}
 	}
 }
 
@@ -332,7 +343,7 @@ func TestShape_TableBackground(t *testing.T) {
 			filled = append(filled, p)
 		}
 	}
-	if len(filled) < 2 || filled[0].p.Fill.Color != colorOf(blue) || filled[1].p.Fill.Color != colorOf(red) {
+	if len(filled) < 2 || filled[0].p.Fill.Color != typeset.Color(blue) || filled[1].p.Fill.Color != typeset.Color(red) {
 		t.Fatalf("fills %+v, want the blue table under the red cell", filled)
 	}
 	if b := filled[0].bounds(); !near(b.Height, 40, 1e-6) || !near(b.Width, 100, 1e-6) {
@@ -439,7 +450,7 @@ func TestShape_Hairline(t *testing.T) {
 		{Line{Hairline: true, Color: red, Tail: arrow}, 2, 0.1},
 		{Line{Color: red}, 0, 0},
 	} {
-		out := b.stroke(&tc.line, lineOps(0, 0, 100, 0))
+		out := b.stroke(&tc.line, typeset.LineOps(0, 0, 100, 0))
 		if len(out) < tc.n {
 			t.Errorf("%+v: %d fragments", tc.line, len(out))
 			continue

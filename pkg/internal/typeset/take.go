@@ -231,9 +231,11 @@ func (m *Measurer) Glyph(face *Face, r rune) (uint16, bool) {
 // run spans its glyphs' advances, from its face's ascent above the
 // baseline to its descent below it; an image its rectangle; a path its
 // points and control points, its stroke's half width added; a group what
-// it holds under its transform.
+// it holds under its transform. It does not count a run's [Text.Skew],
+// [Text.Upright], [Text.Mirror], stroke or outline, a group's clip, or
+// what a [Late] shows.
 func (m *Measurer) Bounds(frags []Fragment) (Rect, bool) {
-	b := bounds{x0: math.Inf(1), y0: math.Inf(1), x1: math.Inf(-1), y1: math.Inf(-1)}
+	b := newBounds()
 	m.add(&b, frags, Identity, 0)
 	// point adds finite coordinates alone: an empty box keeps its infinite
 	// start, x1 below x0.
@@ -248,7 +250,7 @@ type bounds struct{ x0, y0, x1, y1 float64 }
 
 // point adds (x, y) under t.
 func (b *bounds) point(t Matrix, x, y float64) {
-	px, py := float64(t.A*x)+float64(t.C*y)+t.E, float64(t.B*x)+float64(t.D*y)+t.F
+	px, py := t.ApplyXY(x, y)
 	if !numeric.Finite(px) || !numeric.Finite(py) {
 		return
 	}
@@ -281,28 +283,13 @@ func (m *Measurer) add(b *bounds, frags []Fragment, t Matrix, depth int) {
 			if v.Stroke != nil {
 				half = v.Stroke.Width / 2
 			}
-			for _, op := range v.Ops {
-				n := 0
-				switch op.Kind {
-				case MoveTo, LineTo:
-					n = 1
-				case CurveTo:
-					n = 3
-				case ClosePath:
-				}
-				for _, p := range op.P[:n] {
-					b.box(t, p.X-half, p.Y-half, p.X+half, p.Y+half)
-				}
-			}
+			b.ops(t, v.Ops, half)
 		case *Group:
 			if v == nil || depth >= maxGroupDepth {
 				continue
 			}
-			g := v.Transform
-			if g == (Matrix{}) {
-				g = Identity
-			}
-			m.add(b, v.Content, multiply(g, t), depth+1)
+			g := v.Transform.OrIdentity()
+			m.add(b, v.Content, g.Then(t), depth+1)
 		}
 	}
 }
@@ -331,17 +318,5 @@ func (m *Measurer) text(b *bounds, v *Text, t Matrix) {
 		x := v.Origin.X + float64(g.X*hs)
 		y := v.Origin.Y + v.GlyphY(i)
 		b.box(t, x, y-ascent, x+float64(float64(w)/upem*v.Size*hs), y+descent)
-	}
-}
-
-// multiply returns the transform that applies a, then b.
-func multiply(a, b Matrix) Matrix {
-	return Matrix{
-		A: float64(a.A*b.A) + float64(a.B*b.C),
-		B: float64(a.A*b.B) + float64(a.B*b.D),
-		C: float64(a.C*b.A) + float64(a.D*b.C),
-		D: float64(a.C*b.B) + float64(a.D*b.D),
-		E: float64(a.E*b.A) + float64(a.F*b.C) + b.E,
-		F: float64(a.E*b.B) + float64(a.F*b.D) + b.F,
 	}
 }

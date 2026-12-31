@@ -40,7 +40,7 @@ func (d *document) vml(s *story, c *ooxml.Element, st *css.Style, sink *inlineSi
 		}
 		w, h := vmlSize(k, vs, pxPt)
 		w, h = d.vmlRelativeSize(vs, w, h)
-		n := d.vmlShape(s, k, vs, st, w, h, vs["position"] != "absolute", depth)
+		n := d.vmlShape(s, k, vs, st, w, h, vs["position"] != "absolute", vmlPose{}, depth)
 		if n == nil {
 			continue
 		}
@@ -53,7 +53,8 @@ func (d *document) vml(s *story, c *ooxml.Element, st *css.Style, sink *inlineSi
 			if d.vmlLineBox(k, vs) {
 				fitLineWidth(n)
 			}
-			alignTurned(&p, n, vmlRotation(vs))
+			rot, _, _ := vs.Transform()
+			alignTurned(&p, n, rot)
 			d.place(p, n, sink)
 		}
 		sink.add(n)
@@ -69,7 +70,10 @@ func (d *document) vml(s *story, c *ooxml.Element, st *css.Style, sink *inlineSi
 // unturned, left to right, a rectangle without a shadow.
 func (d *document) vmlLineBox(k *ooxml.Element, vs ooxml.VMLStyle) bool {
 	tb := k.Child(ooxml.NSV, "textbox")
-	if tb == nil || tb.Child(ooxml.NSW, "txbxContent") == nil || vs["mso-wrap-style"] != "none" || vmlRotation(vs) != 0 {
+	if tb == nil || tb.Child(ooxml.NSW, "txbxContent") == nil || vs["mso-wrap-style"] != "none" {
+		return false
+	}
+	if rot, _, _ := vs.Transform(); rot != 0 {
 		return false
 	}
 	if vmlFlow(ooxml.ParseVMLStyle(attrOr(tb, "style"))) != "" {
@@ -281,8 +285,8 @@ var vmlWrapDistance = [4]float64{0, 9, 0, 9}
 // line's from the nearer of its end points (Part 4, 14.1.2.12 from and
 // to), its mso-left-percent and mso-top-percent of the area it is placed
 // from in place of them, its mso-position alignments and references, a
-// negative z-index behind the text, and its w10:wrap (none when absent: in
-// front of the text).
+// negative z-index behind the text ([ooxml.VMLBehind]), and its w10:wrap
+// (none when absent: in front of the text).
 //
 // # Corpus evidence
 //
@@ -322,6 +326,9 @@ func vmlPlacement(k *ooxml.Element, vs ooxml.VMLStyle, w, h float64) placement {
 	p.outOfCell = !ooxml.VMLTrue(in)
 	p.behind = strings.HasPrefix(vs["z-index"], "-")
 	if v, ok := ooxml.Int(vs["z-index"]); ok {
+		if p.behind {
+			v += ooxml.VMLBehind
+		}
 		p.z = max(0, min(v, maxZ))
 	}
 	p.dist = vmlWrapDistance
@@ -375,11 +382,12 @@ func alignTurned(p *placement, n *layout.Node, rot float64) {
 	}
 }
 
-// vmlShape builds the VML shape k of w by h points: a group, a text box,
-// a picture, or a preset geometry drawn with the shape's fill and stroke;
-// a shape of another geometry is left out, with a warning, and keeps its
-// room in the line when inLine. A text box turned by its rotation turns
-// with its text, laid out left to right whatever its layout-flow says.
+// vmlShape builds the VML shape k of w by h points: a group, a text box, a
+// horizontal line, a picture, a text path, or a preset or custom geometry
+// drawn with the shape's fill and stroke; a shape of neither geometry is left
+// out, with a warning, and keeps its room in the line when inLine. A text box
+// turned by its rotation turns with its text, laid out left to right whatever
+// its layout-flow says.
 //
 // # Corpus evidence
 //
@@ -387,16 +395,18 @@ func alignTurned(p *placement, n *layout.Node, rot float64) {
 //     of its text box of rotation:-90 and layout-flow vertical
 //     bottom-to-top reading from the bottom up, a left-to-right line
 //     turned a quarter counter-clockwise, not the flow turned again.
-func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *css.Style, w, h float64, inLine bool, depth int) *layout.Node {
+func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *css.Style, w, h float64, inLine bool, within vmlPose, depth int) *layout.Node {
 	if depth > maxNesting {
 		return nil
 	}
+	rot, flipH, flipV := vs.Transform()
+	pose := vmlPose{turn: within.turn + rot, flipped: within.flipped || flipH || flipV}
 	if k.Local == "group" {
-		n := d.vmlGroup(s, k, st, w, h, depth)
-		setTransform(n.Style, vmlRotation(vs), strings.Contains(vs["flip"], "x"), strings.Contains(vs["flip"], "y"))
+		n := d.vmlGroup(s, k, st, w, h, pose, depth)
+		setTransform(n.Style, rot, flipH, flipV)
 		return n
 	}
-	ss := ooxml.VMLShapeStyle(k, d.vmlTypeOf(k))
+	ss := d.vmlShapeStyle(k, d.vmlTypeOf(k), pose.upright())
 	if ls := attrOr((ooxml.VMLInherit{Shape: k, Type: d.vmlTypeOf(k)}).Child("stroke"), "linestyle"); ls != "" && ls != "single" && ss.Line != nil {
 		d.warn(warn.ContentUnsupported, warn.Approximated, "a VML line of several strokes is drawn as one")
 	}
@@ -406,7 +416,6 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 			n := d.textBox(s, content, w, h, ss, vmlInsets(attrOr(tb, "inset")), attrOr(k, "alt"), depth)
 			tbs := ooxml.ParseVMLStyle(attrOr(tb, "style"))
 			fit := tbs["mso-fit-shape-to-text"] == "t"
-			rot := vmlRotation(vs)
 			if !fit {
 				keepExtent(n, h)
 			} else if rot != 0 || vmlFlow(tbs) == "" {
@@ -423,10 +432,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 				// rectangle only anchors its text.
 				g := &shape.Geometry{Preset: "rect"}
 				if drawn {
-					g.Preset = geom
-				}
-				if k.Local == "roundrect" {
-					g.Adjust = []shape.Adjust{{Name: "adj", Value: arcSize(k)}}
+					g = d.vmlPreset(k, geom)
 				}
 				d.shapeTextBox(n, g, ss, nil, w, h, vmlAnchor(vs["v-text-anchor"]), fit)
 			}
@@ -454,22 +460,20 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 			n.Alt = caption
 		}
 		if n != nil {
-			setTransform(n.Style, vmlRotation(vs), strings.Contains(vs["flip"], "x"), strings.Contains(vs["flip"], "y"))
+			setTransform(n.Style, rot, flipH, flipV)
 		}
 		return n
 	}
 	if k.Child(ooxml.NSV, "textpath") != nil {
-		if n := d.vmlTextPath(k, st, w, h); n != nil {
-			setTransform(n.Style, vmlRotation(vs), strings.Contains(vs["flip"], "x"), strings.Contains(vs["flip"], "y"))
+		if n := d.vmlTextPath(k, st, w, h, pose.upright()); n != nil {
+			setTransform(n.Style, rot, flipH, flipV)
 			return n
 		}
 	}
-	geom := d.vmlGeometry(k)
-	g := &shape.Geometry{Preset: geom}
-	if k.Local == "roundrect" {
-		g.Adjust = []shape.Adjust{{Name: "adj", Value: arcSize(k)}}
-	}
-	if geom == "" {
+	var g *shape.Geometry
+	if geom := d.vmlGeometry(k); geom != "" {
+		g = d.vmlPreset(k, geom)
+	} else {
 		g = d.vmlCustom(k)
 	}
 	if g == nil {
@@ -485,7 +489,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 		// A frame fill stating no rotate stands upright in its turned
 		// shape ([ooxml.VMLShapeStyle]).
 		b := *ss.Blip
-		b.Upright = vmlRotation(vs)
+		b.Upright = rot
 		ss.Blip = &b
 	}
 	n := d.vectorShape(st, g, ss, w, h)
@@ -495,11 +499,28 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 		n.Picture.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
 			moved := r
 			moved.X, moved.Y = r.X+dx, r.Y+dy
-			return append(shadow.Paint(g, moved), drawn(ctx, r)...)
+			return append(shadow.Paint(limits.BudgetFrom(ctx), g, moved), drawn(ctx, r)...)
 		}
 	}
-	setTransform(n.Style, vmlRotation(vs), strings.Contains(vs["flip"], "x"), strings.Contains(vs["flip"], "y"))
+	setTransform(n.Style, rot, flipH, flipV)
 	return n
+}
+
+// vmlPose is how a VML shape stands on the page: the turns of the shape and
+// of its groups added up, in degrees clockwise, and whether any of them is
+// flipped.
+type vmlPose struct {
+	turn    float64
+	flipped bool
+}
+
+// upright returns the turn a fill that stays upright does not follow: none
+// for a flipped shape, whose fill turns and flips with it.
+func (p vmlPose) upright() float64 {
+	if p.flipped {
+		return 0
+	}
+	return p.turn
 }
 
 // arcSize returns the adjustment of the DrawingML roundRect preset that
@@ -551,18 +572,6 @@ func vmlAnchor(v string) string {
 	return "t"
 }
 
-// vmlRotation returns the rotation of a VML shape's style in degrees.
-func vmlRotation(vs ooxml.VMLStyle) float64 {
-	v, ok := ooxml.Measure(strings.TrimSuffix(vs["rotation"], "fd"), 1)
-	if !ok {
-		return 0
-	}
-	if strings.HasSuffix(vs["rotation"], "fd") {
-		v /= 65536
-	}
-	return v
-}
-
 // vmlGeometry returns the preset geometry a VML shape draws (Part 4,
 // 14.1.2): its element's, else its shape type's o:spt mapped onto the
 // DrawingML preset of the same shape ([ooxml.VMLPreset]), "" for a shape
@@ -596,6 +605,38 @@ func (d *document) vmlGeometry(k *ooxml.Element) string {
 	}
 	p, _ := ooxml.VMLPreset(spt)
 	return p
+}
+
+// vmlPreset returns the preset geometry geom of the VML shape k
+// ([document.vmlGeometry]) with the adjustments k states for it: the corners
+// of a v:roundrect ([arcSize]) and the bends of a connector
+// ([ooxml.VMLConnectorAdjust]). Another shape's adj counts from other sides
+// than its preset's: a shape that states one is drawn by the path and the
+// formulas of its shape type, which read it (14.1.2.20 shapetype), and as
+// the preset stands without them.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/cover_page/covwepage4.docx,
+//     v2FxTestFiles/wordprocessing/footer_header/footer_header-odd.docx: Word
+//     draws the chevrons of adj 7304 with a point of two thirds of their
+//     length, as the formulas of their shape type do.
+//   - poi/docx integration/stress015.docx: Word draws the ribbon of adj 3366,
+//     which its shape type states as 5400, with a band wider by as much.
+func (d *document) vmlPreset(k *ooxml.Element, geom string) *shape.Geometry {
+	if k.Local == "roundrect" {
+		return &shape.Geometry{Preset: geom, Adjust: []shape.Adjust{{Name: "adj", Value: arcSize(k)}}}
+	}
+	typ := d.vmlTypeOf(k)
+	if bends := ooxml.VMLConnectorAdjust(geom, k, typ); bends != nil {
+		return &shape.Geometry{Preset: geom, Adjust: bends}
+	}
+	if attrOr(k, "adj") != "" && len(typ.Child(ooxml.NSV, "formulas").Kids()) > 0 {
+		if g := d.vmlCustom(k); g != nil {
+			return g
+		}
+	}
+	return &shape.Geometry{Preset: geom}
 }
 
 // ownPath reports a VML shape k that spells out a path of its own.
@@ -678,7 +719,7 @@ func (d *document) shapeShadow(k *ooxml.Element) (*css.Color, float64, float64) 
 		d.warn(warn.ContentUnsupported, warn.Omitted, "a VML shadow of type "+warn.Shown(t)+" is left out")
 		return nil, 0, 0
 	}
-	col := css.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+	col := css.Color(*c)
 	if v, ok := ooxml.VMLFraction(attrOr(sh, "opacity")); ok {
 		col.A = v
 	}
@@ -740,8 +781,8 @@ func vmlInsets(s string) [4]float64 {
 // vmlGroup builds a v:group (Part 4, 14.1.2.7) of w by h points: an
 // inline block holding its shapes, each positioned and sized by its style
 // in the group's coordinate space (coordorigin, coordsize: 1000 by 1000
-// by default).
-func (d *document) vmlGroup(s *story, g *ooxml.Element, st *css.Style, w, h float64, depth int) *layout.Node {
+// by default). pose is the group's own on the page.
+func (d *document) vmlGroup(s *story, g *ooxml.Element, st *css.Style, w, h float64, pose vmlPose, depth int) *layout.Node {
 	gs := d.inlineCopy(st)
 	gs.Display = css.InlineBlock
 	gs.Width, gs.Height = css.Pts(w), css.Pts(h)
@@ -778,7 +819,7 @@ func (d *document) vmlGroup(s *story, g *ooxml.Element, st *css.Style, w, h floa
 			x, y = min(x0, x1)/pxPt, min(y0, y1)/pxPt
 			kw, kh = kw/pxPt, kh/pxPt
 		}
-		kid := d.vmlShape(s, k, vs, st, kw*sx, kh*sy, false, depth+1)
+		kid := d.vmlShape(s, k, vs, st, kw*sx, kh*sy, false, pose, depth+1)
 		if kid == nil {
 			continue
 		}

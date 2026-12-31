@@ -2,6 +2,7 @@ package ooxml
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +29,8 @@ const maxCustomScale = 100
 // 21.4): the data model with its points and connections, the layout
 // definition, the quick style and the colour definition. LayOut lays it
 // out into shapes.
+//
+// A Diagram is not safe for concurrent use: LayOut caches in it.
 type Diagram struct {
 	// Points and Connections are the data model (21.4.3.8 dataModel), in
 	// document order.
@@ -53,13 +56,13 @@ type Diagram struct {
 	byID      map[string]*DiagramPoint
 	presNames map[string][]*DiagramPoint
 	presOf    map[string][]presItem
-	// kids are the parOf connections by their source, in document order,
-	// links the first connection of each type by one of its ends, and
-	// below the depth of the data tree under each point asked for
-	// ([engine.maxDepth]).
-	kids  map[string][]DiagramConnection
-	links map[linkEnd]string
-	below map[string]int
+	// kids are the parOf connections by their source, in document order;
+	// parent and presParent the source of the first parOf and presParOf
+	// connection to each point; below the depth of the data tree under each
+	// point asked for ([engine.maxDepth]).
+	kids               map[string][]DiagramConnection
+	parent, presParent map[string]string
+	below              map[string]int
 	// keepPlace leaves the shapes where the algorithms put them, without
 	// the drawing centred in the frame ([centreDrawing]): the tests of one
 	// algorithm read its own placement.
@@ -105,6 +108,11 @@ type DiagramConnection struct {
 	// SrcOrd and DestOrd order the connection among the source's and the
 	// destination's.
 	SrcOrd, DestOrd int
+
+	// dest is the point Dest names, nil for none, on the connections of
+	// [Diagram.kids]: counting a point's children by type looks no point
+	// up.
+	dest *DiagramPoint
 }
 
 // DiagramStyle is the quick style of one style label: the style matrix
@@ -196,10 +204,10 @@ type DiagramAdjust struct {
 	Val float64
 }
 
-// maxDiagramAdjusts caps the adjust values read for one layout shape.
-// Anti-DoS guard, not spec-mandated: the preset geometries take at most
-// eight adjust values (ECMA-376 Part 1, Annex D), so sixteen keeps every
-// one a real definition states.
+// maxDiagramAdjusts caps the index of the adjust values read for one layout
+// shape, each held once. Anti-DoS guard, not spec-mandated: the preset
+// geometries take at most eight adjust values (ECMA-376 Part 1, Annex D), so
+// a higher index names none.
 const maxDiagramAdjusts = 16
 
 // DiagramConstraint is a constraint of a layout node (21.4.2.6 constr).
@@ -212,8 +220,8 @@ type DiagramConstraint struct {
 	RefFor, RefForName, RefType string
 	RefPtType, Op               string
 	Factor, Value               float64
-	// HasValue reports a val the constraint states; Unbounded a val of
-	// INF, a length without limit.
+	// HasValue reports a finite val the constraint states; Unbounded a val
+	// of INF, a length without limit.
 	HasValue, Unbounded bool
 }
 
@@ -239,13 +247,6 @@ type IteratorAttr struct {
 	Cnt           int
 	HideLastTrans bool
 	St, Step      int
-}
-
-// linkEnd is one end of a connection of a type: its source, forward set, or
-// its destination.
-type linkEnd struct {
-	typ, id string
-	forward bool
 }
 
 // presItem is a data point a presentation point presents (a presOf
@@ -416,14 +417,18 @@ func (d *Diagram) parseAtom(el *Element, parent, node *DiagramAtom) *DiagramAtom
 			s.Rot = parseDouble(attrOr(k, "rot"), 0)
 			s.ZOrderOff, _ = Int(attrOr(k, "zOrderOff"))
 			for _, adj := range k.Child(NSDgm, "adjLst").Kids() {
-				if !adj.Is(NSDgm, "adj") || len(s.Adjust) >= maxDiagramAdjusts {
+				if !adj.Is(NSDgm, "adj") {
 					continue
 				}
 				idx, ok := Int(attrOr(adj, "idx"))
 				val := parseDouble(attrOr(adj, "val"), math.NaN())
-				if ok && idx >= 1 && idx <= maxDiagramAdjusts && numeric.Finite(val) {
-					s.Adjust = append(s.Adjust, DiagramAdjust{Idx: idx, Val: val})
+				if !ok || idx < 1 || idx > maxDiagramAdjusts || !numeric.Finite(val) {
+					continue
 				}
+				// The last value of an index stands, as the last guide of a
+				// name does in an avLst.
+				s.Adjust = slices.DeleteFunc(s.Adjust, func(a DiagramAdjust) bool { return a.Idx == idx })
+				s.Adjust = append(s.Adjust, DiagramAdjust{Idx: idx, Val: val})
 			}
 			add(s)
 		case "alg":
@@ -488,8 +493,8 @@ func parseRule(r *Element) DiagramRule {
 }
 
 // parseIterator reads the iteration attributes of a for-each or an if,
-// with their defaults (21.4.2.8: cnt 0 for all, st 1, step 1,
-// hideLastTrans true; ptType all), the count -1 standing for all.
+// with their defaults (21.4.2.8: cnt 0 for all, step 1, hideLastTrans
+// true; ptType all), the count -1 standing for all; an absent st reads 0.
 func parseIterator(el *Element) IteratorAttr {
 	it := IteratorAttr{Axis: strings.Fields(attrOr(el, "axis")), Cnt: -1, HideLastTrans: true, Step: 1, PtType: "all"}
 	if v, ok := el.Attr("cnt"); ok {
@@ -600,7 +605,7 @@ func (d *Diagram) index() {
 	d.byID = map[string]*DiagramPoint{}
 	d.presNames = map[string][]*DiagramPoint{}
 	d.presOf = map[string][]presItem{}
-	d.kids, d.links, d.below = map[string][]DiagramConnection{}, map[linkEnd]string{}, map[string]int{}
+	d.kids, d.parent, d.presParent, d.below = map[string][]DiagramConnection{}, map[string]string{}, map[string]string{}, map[string]int{}
 	for _, p := range d.Points {
 		if _, ok := d.byID[p.ModelID]; !ok {
 			d.byID[p.ModelID] = p
@@ -610,13 +615,20 @@ func (d *Diagram) index() {
 		}
 	}
 	for _, c := range d.Connections {
-		if c.Type == "parOf" {
-			d.kids[c.Src] = append(d.kids[c.Src], c)
+		var up map[string]string
+		switch c.Type {
+		case "parOf":
+			k := c
+			k.dest = d.byID[c.Dest]
+			d.kids[c.Src] = append(d.kids[c.Src], k)
+			up = d.parent
+		case "presParOf":
+			up = d.presParent
+		default:
+			continue
 		}
-		for end, other := range map[linkEnd]string{{c.Type, c.Src, true}: c.Dest, {c.Type, c.Dest, false}: c.Src} {
-			if _, ok := d.links[end]; !ok {
-				d.links[end] = other
-			}
+		if _, ok := up[c.Dest]; !ok {
+			up[c.Dest] = c.Src
 		}
 	}
 	byOrd := map[string]map[int]string{}
@@ -640,7 +652,10 @@ func (d *Diagram) index() {
 		}
 	}
 	depths := chainDepths{parent: parent, known: map[string]int{}}
-	for dest, m := range byOrd {
+	// In order: the depths of points whose parents run in a circle follow
+	// the first of them asked for.
+	for _, dest := range sortedKeys(byOrd) {
+		m := byOrd[dest]
 		ords := make([]int, 0, len(m))
 		for o := range m {
 			ords = append(ords, o)
@@ -664,8 +679,9 @@ type chainDepths struct {
 	known  map[string]int
 }
 
-// of returns the parents above the point id. Points whose parents run in a
-// circle count those met before it closes.
+// of returns how many parents are above the point id. Points whose parents
+// run in a circle take their depths from the walk of the first of them
+// asked for, which stops where the circle closes.
 func (c *chainDepths) of(id string) int {
 	var chain []string
 	on := map[string]bool{}

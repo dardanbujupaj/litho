@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/render/annot"
@@ -299,4 +300,19 @@ func TestAnnotationNeedAppearances(t *testing.T) {
 		t.Errorf("report %v, want the stale widget counted", report.Unsupported)
 	}
 	expect(t, img, 0, map[[2]int]rgb{{20, 80}: {0, 0, 0}})
+}
+
+// TestLongInkDraws draws an Ink annotation of 200,000 points whose last stroke
+// alone crosses the middle of the page.
+func TestLongInkDraws(t *testing.T) {
+	t.Parallel()
+	img, report := draw(t, fixture{
+		page: "/Annots [5 0 R]",
+		objs: []string{"<< /Type /Annot /Subtype /Ink /Rect [0 0 100 100] /F 4 /C [1 0 0] /BS << /W 6 >> /InkList [[" +
+			strings.Repeat("5 5 15 5 ", 100_000) + "] [20 50 80 50]] >>"},
+	})
+	expect(t, img, 0, map[[2]int]rgb{{50, 50}: red, {10, 95}: red, {50, 20}: paper})
+	if report.Synthesized != 1 || len(report.Unsupported) != 0 {
+		t.Errorf("report %+v, want the ink drawn", report)
+	}
 }

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>References between drawings</title>
+<style>
+  body { font: 11px "DejaVu Sans", sans-serif; margin: 2px; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  h2 { font-size: 13px; margin: 12px 0 6px; }
+  .cells { display: flex; flex-wrap: wrap; gap: 8px; }
+  .cells > div { width: 108px; }
+  .cells > div > svg, .host svg { display: block; width: 90px; height: 50px; outline: 1px solid #ccc; }
+</style>
+</head>
+<body>
+<h1>References between drawings</h1>
+<svg style="display: none">
+  <defs>
+  <linearGradient id="linear-hidden"><stop stop-color="teal"/><stop offset="1" stop-color="orange"/></linearGradient>
+  <radialGradient id="radial-hidden"><stop stop-color="orange"/><stop offset="1" stop-color="teal"/></radialGradient>
+  <linearGradient id="template-hidden" href="#linear-hidden" x2="0" y2="1"/>
+  <pattern id="pattern-hidden" width="12" height="12" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="teal"/><circle cx="9" cy="9" r="3" fill="orange"/></pattern>
+  <clipPath id="clip-hidden"><circle cx="35" cy="25" r="18"/></clipPath>
+  <mask id="mask-hidden"><rect width="90" height="50" fill="url(#fade-hidden)"/></mask>
+  <linearGradient id="fade-hidden"><stop stop-color="white"/><stop offset="1" stop-color="black"/></linearGradient>
+  <marker id="marker-hidden" markerWidth="6" markerHeight="6" refX="3" refY="3"><circle cx="3" cy="3" r="3" fill="orange"/></marker>
+  <filter id="filter-hidden"><feOffset dx="20" dy="8"/></filter>
+  <path id="path-hidden" d="M10 30h75"/>
+  </defs>
+</svg>
+<svg style="position: absolute; width: 0; height: 0">
+  <defs>
+  <linearGradient id="linear-empty"><stop stop-color="teal"/><stop offset="1" stop-color="orange"/></linearGradient>
+  <radialGradient id="radial-empty"><stop stop-color="orange"/><stop offset="1" stop-color="teal"/></radialGradient>
+  <linearGradient id="template-empty" href="#linear-empty" x2="0" y2="1"/>
+  <pattern id="pattern-empty" width="12" height="12" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="teal"/><circle cx="9" cy="9" r="3" fill="orange"/></pattern>
+  <clipPath id="clip-empty"><circle cx="35" cy="25" r="18"/></clipPath>
+  <mask id="mask-empty"><rect width="90" height="50" fill="url(#fade-empty)"/></mask>
+  <linearGradient id="fade-empty"><stop stop-color="white"/><stop offset="1" stop-color="black"/></linearGradient>
+  <marker id="marker-empty" markerWidth="6" markerHeight="6" refX="3" refY="3"><circle cx="3" cy="3" r="3" fill="orange"/></marker>
+  <filter id="filter-empty"><feOffset dx="20" dy="8"/></filter>
+  <path id="path-empty" d="M10 30h75"/>
+  </defs>
+</svg>
+<h2>Of a drawing without a size</h2>
+<div class="cells">
+  <div>linear gradient
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#linear-empty)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>radial gradient
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#radial-empty)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>its template
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#template-empty)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>with a fallback
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#linear-empty) purple" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>pattern
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#pattern-empty)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>clip path
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="teal" clip-path="url(#clip-empty)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>mask
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="teal" mask="url(#mask-empty)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>marker
+    <svg aria-hidden="true" viewBox="0 0 90 50"><path d="M10 40L60 10" stroke="teal" stroke-width="2" marker-start="url(#marker-empty)" marker-end="url(#marker-empty)"/></svg></div>
+  <div>filter
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="5" y="5" width="40" height="25" fill="teal" filter="url(#filter-empty)"/></svg></div>
+  <div>path of a text
+    <svg aria-hidden="true" viewBox="0 0 90 50"><text font-size="10"><textPath href="#path-empty">Along the path</textPath></text></svg></div>
+</div>
+<h2>Of a drawing that is not displayed</h2>
+<p>A gradient or a pattern paints its fallback; a clip path, a mask and a marker are ignored.</p>
+<div class="cells">
+  <div>linear gradient
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#linear-hidden)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>radial gradient
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#radial-hidden)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>its template
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#template-hidden)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>with a fallback
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#linear-hidden) purple" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>pattern
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#pattern-hidden)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>clip path
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="teal" clip-path="url(#clip-hidden)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>mask
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="teal" mask="url(#mask-hidden)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>marker
+    <svg aria-hidden="true" viewBox="0 0 90 50"><path d="M10 40L60 10" stroke="teal" stroke-width="2" marker-start="url(#marker-hidden)" marker-end="url(#marker-hidden)"/></svg></div>
+  <div>filter
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="5" y="5" width="40" height="25" fill="teal" filter="url(#filter-hidden)"/></svg></div>
+  <div>path of a text
+    <svg aria-hidden="true" viewBox="0 0 90 50"><text font-size="10"><textPath href="#path-hidden">Along the path</textPath></text></svg></div>
+</div>
+<h2>Of a drawing further on</h2>
+<div class="cells">
+  <div>linear gradient
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#linear-later)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>radial gradient
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#radial-later)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>its template
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#template-later)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>with a fallback
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#linear-later) purple" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>pattern
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="url(#pattern-later)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>clip path
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="teal" clip-path="url(#clip-later)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>mask
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="teal" mask="url(#mask-later)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>marker
+    <svg aria-hidden="true" viewBox="0 0 90 50"><path d="M10 40L60 10" stroke="teal" stroke-width="2" marker-start="url(#marker-later)" marker-end="url(#marker-later)"/></svg></div>
+  <div>filter
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="5" y="5" width="40" height="25" fill="teal" filter="url(#filter-later)"/></svg></div>
+  <div>path of a text
+    <svg aria-hidden="true" viewBox="0 0 90 50"><text font-size="10"><textPath href="#path-later">Along the path</textPath></text></svg></div>
+</div>
+<svg aria-hidden="true" viewBox="0 0 90 50" width="90" height="50">
+  <defs>
+  <linearGradient id="linear-later"><stop stop-color="teal"/><stop offset="1" stop-color="orange"/></linearGradient>
+  <radialGradient id="radial-later"><stop stop-color="orange"/><stop offset="1" stop-color="teal"/></radialGradient>
+  <linearGradient id="template-later" href="#linear-later" x2="0" y2="1"/>
+  <pattern id="pattern-later" width="12" height="12" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="teal"/><circle cx="9" cy="9" r="3" fill="orange"/></pattern>
+  <clipPath id="clip-later"><circle cx="35" cy="25" r="18"/></clipPath>
+  <mask id="mask-later"><rect width="90" height="50" fill="url(#fade-later)"/></mask>
+  <linearGradient id="fade-later"><stop stop-color="white"/><stop offset="1" stop-color="black"/></linearGradient>
+  <marker id="marker-later" markerWidth="6" markerHeight="6" refX="3" refY="3"><circle cx="3" cy="3" r="3" fill="orange"/></marker>
+  <filter id="filter-later"><feOffset dx="20" dy="8"/></filter>
+  <path id="path-later" d="M10 30h75"/>
+  </defs>
+  <rect x="10" y="10" width="50" height="30" fill="url(#linear-later)"/>
+</svg>
+</body>
+</html>

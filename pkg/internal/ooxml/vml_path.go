@@ -70,31 +70,22 @@ func vmlPath(sp, typ *Element) (shape.VMLSource, bool) {
 	if fs == nil {
 		fs = typ.Child(NSV, "formulas")
 	}
-	for _, f := range fs.Kids() {
+	kids := fs.Kids()
+	if len(kids) > 0 {
+		src.Formulas = make([]string, 0, len(kids))
+	}
+	for _, f := range kids {
 		if f.Is(NSV, "f") {
 			v, _ := f.Attr("eqn")
 			src.Formulas = append(src.Formulas, v)
 		}
 	}
-	for _, e := range []*Element{typ, sp} {
-		v, ok := e.Attr("adj")
-		if !ok {
-			continue
+	vmlAdjusts(sp, typ, func(i int, v float64) {
+		for len(src.Adjust) <= i {
+			src.Adjust = append(src.Adjust, 0)
 		}
-		for i, part := range strings.SplitN(v, ",", shape.MaxVMLAdjust+2) {
-			if i > shape.MaxVMLAdjust {
-				break
-			}
-			n, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
-			if err != nil || !numeric.Finite(n) {
-				continue
-			}
-			for len(src.Adjust) <= i {
-				src.Adjust = append(src.Adjust, 0)
-			}
-			src.Adjust[i] = n
-		}
-	}
+		src.Adjust[i] = v
+	})
 	pair := func(name string, def float64) (float64, float64) {
 		if v, ok := sp.Attr(name); ok {
 			return VMLPair(v, def)
@@ -117,6 +108,30 @@ func vmlPath(sp, typ *Element) (shape.VMLSource, bool) {
 	}
 	src.LimoX, src.LimoY = VMLPair(limo, 0)
 	return src, true
+}
+
+// vmlAdjusts calls set with each adjustment value the shape type typ, then
+// the shape sp states (14.1.2.19 adj: numbers separated by commas), and its
+// place in the list. A place left empty, or that does not read as a number,
+// states nothing.
+func vmlAdjusts(sp, typ *Element, set func(i int, v float64)) {
+	for _, e := range []*Element{typ, sp} {
+		v, ok := e.Attr("adj")
+		if !ok {
+			continue
+		}
+		i := -1
+		for part := range strings.SplitSeq(v, ",") {
+			if i++; i > shape.MaxVMLAdjust {
+				break
+			}
+			n, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+			if err != nil || !numeric.Finite(n) {
+				continue
+			}
+			set(i, n)
+		}
+	}
 }
 
 // vmlTrue reads a VML boolean (Part 4, 14.1.2.19 ST_TrueFalse): t, true,

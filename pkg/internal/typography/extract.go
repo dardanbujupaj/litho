@@ -2,8 +2,10 @@ package typography
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"unsafe"
@@ -14,7 +16,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/semantics"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -112,10 +113,9 @@ func collectAnnotAppearanceObjects(ctx context.Context, doc *document.Document, 
 
 // extractTextRecursive recursively extracts text from operations, supporting
 // Form XObjects. The visited set tracks indirect reference object numbers to
-// break circular references, and depth guards against non-circular but
-// excessively deep nesting: it is how many forms the operations sit below the
-// page, 0 for the page's own, and a form deeper than the document's form
-// budget (limits.DefaultMaxFormDepth by default) has no text extracted.
+// break circular references, and depth is how many forms the operations sit
+// below the page, 0 for the page's own: [handleDoOp] enters no form deeper than
+// the document's form budget.
 // annotAppearances contains object numbers of annotation appearance streams to
 // skip.
 //
@@ -145,14 +145,6 @@ func collectAnnotAppearanceObjects(ctx context.Context, doc *document.Document, 
 //     output drawn by poppler moves closer to the source (342 pixels apart
 //     at 72 dpi, from 491).
 func extractTextRecursive(ctx context.Context, doc *document.Document, machine *graphics.Machine, resources ast.PdfDict, ops []content.Operation, elements *[]models.TextElement, visited map[int]bool, depth int, annotAppearances map[int]bool, origins, fontRefs, pageOps *[]int, runs *runRecorder) error {
-	if depth > doc.Limits().MaxFormDepth {
-		if doc != nil {
-			doc.Logger.Debug("form xobject max depth reached",
-				slog.Int("depth", depth),
-			)
-		}
-		return nil
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -203,7 +195,7 @@ func extractTextRecursive(ctx context.Context, doc *document.Document, machine *
 			currentFontRef = FontUnattributable
 			return
 		}
-		if font, objNum := resolveFontFromResources(ctx, doc, resources, ast.PdfName(state.Text.Tf)); font != nil {
+		if font, objNum := resolveFontFromResources(ctx, doc, machine, resources, ast.PdfName(state.Text.Tf)); font != nil {
 			currentFont = font
 			currentFontRef = objNum
 			return
@@ -282,7 +274,7 @@ func extractTextRecursive(ctx context.Context, doc *document.Document, machine *
 			// does not fire. Capturing again keeps the reference from drifting
 			// away from currentFont if either path changes, and both resolve
 			// through the same cache, so the second lookup costs nothing.
-			currentFont, currentFontRef = handleTfOp(ctx, doc, resources, op, currentFont, currentFontRef)
+			currentFont, currentFontRef = handleTfOp(ctx, doc, machine, resources, op, currentFont, currentFontRef)
 			// A malformed content stream can carry a Tf with no operands;
 			// guard the operand access so a crafted page cannot panic.
 			if len(op.Operands) > 0 {
@@ -372,7 +364,7 @@ func extractTextRecursive(ctx context.Context, doc *document.Document, machine *
 			// which its synthetic Q has already put back.
 			for len(runs.fonts) < len(*elements) {
 				key.gapWidth = runs.gapWidths[len(runs.fonts)]
-				runs.fonts = append(runs.fonts, key)
+				runs.add(&key)
 				if el := (*elements)[len(runs.fonts)-1]; isShow && skipsAdvance(el.Text) {
 					key.unadvanced += el.Width
 				}
@@ -403,6 +395,7 @@ func extractTextRecursive(ctx context.Context, doc *document.Document, machine *
 func handleTfOp(
 	ctx context.Context,
 	doc *document.Document,
+	machine *graphics.Machine,
 	resources ast.PdfDict,
 	op content.Operation,
 	prev *Font,
@@ -416,7 +409,7 @@ func handleTfOp(
 		return prev, prevRef
 	}
 
-	if font, objNum := resolveFontFromResources(ctx, doc, resources, fontName); font != nil {
+	if font, objNum := resolveFontFromResources(ctx, doc, machine, resources, fontName); font != nil {
 		return font, objNum
 	}
 
@@ -436,7 +429,8 @@ func handleTfOp(
 // resolveFontFromResources returns the font a resource name binds, and the
 // object number of the font dictionary behind it. It looks the name up in the
 // resource dict's /Font sub-dict, consulting the document's font cache first
-// and populating it on cache miss.
+// and populating it on cache miss. A dictionary the resources hold directly is
+// kept by machine, or read at every call when machine is nil.
 //
 // The object number is what identifies a font across the document: a resource
 // name is scoped to one page's resources, so two pages may bind /F1 to
@@ -446,7 +440,7 @@ func handleTfOp(
 // resources hold the font dictionary directly rather than referencing it, the
 // name is absent, or the font could not be read at all. The last two return a
 // nil font as well, so a caller that checks the font first never sees them.
-func resolveFontFromResources(ctx context.Context, doc *document.Document, resources ast.PdfDict, fontName ast.PdfName) (*Font, int) {
+func resolveFontFromResources(ctx context.Context, doc *document.Document, machine *graphics.Machine, resources ast.PdfDict, fontName ast.PdfName) (*Font, int) {
 	resObj, ok := resources["Font"]
 	if !ok {
 		return nil, FontUnattributable
@@ -477,6 +471,14 @@ func resolveFontFromResources(ctx context.Context, doc *document.Document, resou
 		}
 	}
 
+	direct, isDirect := fontRefObj.(ast.PdfDict)
+	isDirect = isDirect && machine != nil
+	if isDirect {
+		if f, ok := machine.DirectFonts[reflect.ValueOf(direct).Pointer()].Font.(*Font); ok {
+			return f, objNum
+		}
+	}
+
 	// Cache miss: parse the font dict and store it back.
 	fontDict, err := document.ResolveDict(ctx, doc, fontRefObj)
 	if err != nil || fontDict == nil {
@@ -486,11 +488,25 @@ func resolveFontFromResources(ctx context.Context, doc *document.Document, resou
 	if err != nil {
 		return nil, FontUnattributable
 	}
-	if ref, ok := fontRefObj.(ast.PdfIndirectRef); ok && doc != nil {
+	// A context that ended may have cut the font short.
+	if ref, ok := fontRefObj.(ast.PdfIndirectRef); ok && doc != nil && ctx.Err() == nil {
 		doc.SetCachedFont(ref.ObjectNum, font)
+	}
+	if isDirect && ctx.Err() == nil {
+		if machine.DirectFonts == nil || len(machine.DirectFonts) >= maxDirectFonts {
+			machine.DirectFonts = make(map[uintptr]graphics.DirectFont)
+		}
+		machine.DirectFonts[reflect.ValueOf(direct).Pointer()] = graphics.DirectFont{Dict: direct, Font: font}
 	}
 	return font, objNum
 }
+
+// maxDirectFonts caps the fonts [graphics.Machine.DirectFonts] keeps for one
+// page. Anti-DoS guard, not spec-mandated: a form read again makes new
+// dictionaries of the fonts it holds. Past the cap the fonts are let go and read
+// again as they are selected, which costs time and no correctness. A page
+// selects a few dozen fonts.
+const maxDirectFonts = 256
 
 // handleShowTextOp processes the Tj, ' and " operators. strIndex selects the
 // operand that holds the PdfString: 0 for Tj and ', 2 for the
@@ -563,13 +579,23 @@ func applyTJKerning(machine *graphics.Machine, currentFont *Font, numVal float64
 	state.Text.Tm[5] += float64(adjustment * state.Text.Tm[1])
 }
 
-// Variants of a form's parsed content in the document's form cache (see
-// [document.Document.CachedFormContent]): text extraction reads forms with
-// [content.SplitGluedOperators], whole or not as the context says.
-const (
-	formOpsVariantText = iota
-	formOpsVariantTextWhole
-)
+// formOpsVariant returns the variant of the document's form cache a parse under
+// ctx is.
+func formOpsVariant(ctx context.Context) int {
+	if content.ReadsWholeStreams(ctx) {
+		return document.FormVariantTextWhole
+	}
+	return document.FormVariantText
+}
+
+// parsedForm is the parsed content of a form XObject.
+type parsedForm struct {
+	ops []content.Operation
+	// size is the bytes of content ops were parsed from.
+	size int64
+	// codes is what [shownCodes] returns for ops.
+	codes int64
+}
 
 // parseFormOps returns the operations of the form XObject stream that target
 // names, parsed as text extraction reads them, through the document's form
@@ -581,7 +607,7 @@ const (
 //
 // The cached operations are shared by every reader of the document, which
 // the extraction honours by only reading them.
-func parseFormOps(ctx context.Context, doc *document.Document, machine *graphics.Machine, target ast.PdfObject, stream ast.PdfStream) ([]content.Operation, error) {
+func parseFormOps(ctx context.Context, doc *document.Document, machine *graphics.Machine, target ast.PdfObject, stream ast.PdfStream) (parsedForm, error) {
 	ref, isRef := target.(ast.PdfIndirectRef)
 	if isRef {
 		if _, staged := machine.Staged[ref.ObjectNum]; staged {
@@ -589,23 +615,22 @@ func parseFormOps(ctx context.Context, doc *document.Document, machine *graphics
 		}
 	}
 	if !isRef {
-		return content.ParsePageContent(ctx, doc, stream, content.SplitGluedOperators())
+		ops, size, err := content.ParsePageContentSize(ctx, doc, stream, content.SplitGluedOperators())
+		return parsedForm{ops: ops, size: size, codes: shownCodes(ops)}, err
 	}
-	variant := formOpsVariantText
-	if content.ReadsWholeStreams(ctx) {
-		variant = formOpsVariantTextWhole
-	}
+	variant := formOpsVariant(ctx)
 	if cached, ok := doc.CachedFormContent(ref.ObjectNum, variant); ok {
-		if ops, ok := cached.([]content.Operation); ok {
-			return ops, nil
+		if parsed, ok := cached.(parsedForm); ok {
+			return parsed, nil
 		}
 	}
-	ops, err := content.ParsePageContent(ctx, doc, stream, content.SplitGluedOperators())
+	ops, size, err := content.ParsePageContentSize(ctx, doc, stream, content.SplitGluedOperators())
 	if err != nil {
-		return nil, err
+		return parsedForm{}, err
 	}
-	doc.SetCachedFormContent(ref.ObjectNum, variant, ops, content.RetainedBytes(ops))
-	return ops, nil
+	parsed := parsedForm{ops: ops, size: size, codes: shownCodes(ops)}
+	doc.SetCachedFormContent(ref.ObjectNum, variant, parsed, content.RetainedBytes(ops))
+	return parsed, nil
 }
 
 // handleDoOp processes the Do operator, invoking a Form XObject by name
@@ -674,6 +699,21 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 		return nil
 	}
 
+	// A form that draws nothing the machine reads is not run: forms that draw
+	// each other several times would run it a number of times that grows as a
+	// power of them. It still parts the show-text chains around it, and so
+	// advances the chunk as its run would.
+	if ref, ok := targetObj.(ast.PdfIndirectRef); ok {
+		use, err := formUse(ctx, doc, machine, ref)
+		if err != nil {
+			return err
+		}
+		if !machine.ReadsForm(use, depth, doc.Limits().MaxFormDepth) {
+			machine.Chunk += use.Chunks
+			return nil
+		}
+	}
+
 	// Determine the Form's own /Resources; inherit the parent's on absence.
 	formRes := resources
 	if resObj, ok := stream.Dict["Resources"]; ok {
@@ -686,8 +726,23 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 		}
 	}
 
-	formOps, err := parseFormOps(ctx, doc, machine, targetObj, stream)
-	if err != nil {
+	// A form nested past the document's form budget
+	// (limits.DefaultMaxFormDepth by default) is not entered, which guards
+	// against nesting no visited set ends. The extraction fails when the
+	// machine asks for it, and the machine is told otherwise, as below.
+	tooDeep := depth >= doc.Limits().MaxFormDepth
+	var form parsedForm
+	if tooDeep && machine.RefuseDeepForms {
+		err := limits.Raisable("MaxFormDepth", fmt.Errorf("%w: form %d is nested deeper than MaxFormDepth (%d)", limits.ErrPageContentTooLarge, objNum, doc.Limits().MaxFormDepth))
+		// An annotation's appearance that does not read is passed over, and this
+		// one is sound.
+		limits.Refused(ctx, err)
+		return err
+	}
+	if tooDeep {
+		doc.Logger.Debug("form XObject nested deeper than MaxFormDepth; skipping it",
+			slog.Int("object", objNum), slog.Int("depth", depth+1))
+	} else if form, err = parseFormOps(ctx, doc, machine, targetObj, stream); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -697,6 +752,8 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 		// absent.
 		doc.Logger.Debug("form XObject content does not parse; skipping it",
 			slog.Int("object", objNum), slog.Any("err", err))
+	}
+	if tooDeep || err != nil {
 		var bbox, matrix ast.PdfArray
 		if obj, ok := stream.Dict["BBox"]; ok {
 			if bbox, err = document.ResolveArray(ctx, doc, machine.StagedObject(obj)); err != nil {
@@ -708,8 +765,16 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 				doc.Logger.Debug("resolving Form XObject matrix", slog.Int("object", objNum), slog.Any("err", err))
 			}
 		}
-		machine.NoteUnparsedForm(objNum, formRes, bbox, matrix)
+		machine.NoteUnparsedForm(objNum, formRes, bbox, matrix, tooDeep)
 		return nil
+	}
+
+	if err := chargeForm(ctx, doc, machine, form.size); err != nil {
+		return err
+	}
+	machine.TextCodes += form.codes
+	if err := limits.HoldGlyphs(ctx, machine.TextCodes*machine.GlyphBytes); err != nil {
+		return err
 	}
 
 	// q / cm / recurse / Q. These trivial state operators cannot fail in
@@ -759,7 +824,7 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 	// different font than the one that drew them. The run fonts do pass
 	// down: they name the font by what the form selected, not by an object
 	// a caller could act on.
-	err = extractTextRecursive(ctx, doc, machine, formRes, formOps, elements, visited, depth+1, annotAppearances, nil, nil, nil, runs)
+	err = extractTextRecursive(ctx, doc, machine, formRes, form.ops, elements, visited, depth+1, annotAppearances, nil, nil, nil, runs)
 	machine.Resources = prevResources
 	machine.ActiveOCs = prevOCs
 	machine.FormDepth = prevDepth
@@ -836,7 +901,10 @@ func HasWhiteFillInvisible(elements []models.TextElement, whiteFills []bool) boo
 //     overshoot rule makes words match PDF.js on these 2 files and on none
 //     fewer; pdfjs bug920426.pdf, whose "Checkliste Service" the rule was
 //     written for, keeps its words, its "e" 24 points inside the edge.
-func extractElements(ctx context.Context, doc *document.Document, machine *graphics.Machine, page *document.Page, ops []content.Operation, record extractionRecord) (extraction, error) {
+func extractElements(ctx context.Context, doc *document.Document, machine *graphics.Machine, page *document.Page, ops []content.Operation, record extractionRecord) (_ extraction, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	// Collect annotation appearance object numbers to skip them during text
 	// extraction. Annotation appearances are visual overlays, not page content.
 	annotAppearances := collectAnnotAppearanceObjects(ctx, doc, page.Dict)
@@ -846,7 +914,9 @@ func extractElements(ctx context.Context, doc *document.Document, machine *graph
 	defer func() { machine.TextPageBox, machine.HasTextPageBox = savedBox, savedHas }()
 
 	shown := shownCodes(ops)
-	if err := limits.HoldGlyphs(ctx, shown*record.glyphBytes()); err != nil {
+	machine.TextCodes, machine.GlyphBytes = shown, record.glyphBytes()
+	machine.MaxGlyphs = limits.MaxPageGlyphs(doc.Limits())
+	if err := limits.HoldGlyphs(ctx, machine.TextCodes*machine.GlyphBytes); err != nil {
 		return extraction{}, err
 	}
 	estimatedCap := elementCapacity(shown)
@@ -871,11 +941,11 @@ func extractElements(ctx context.Context, doc *document.Document, machine *graph
 	}
 	var runs *runRecorder
 	if record.runFonts {
-		runs = &runRecorder{fonts: make([]runFont, 0, estimatedCap)}
+		runs = &runRecorder{fonts: make([]*runFont, 0, estimatedCap)}
 	}
 	resources := page.DrawResources
 	if record.merged {
-		resources = page.Resources
+		resources = page.MergedResources(ctx, doc)
 	}
 	// The annotations draw over the page in its initial graphics state
 	// (ISO 32000-1, 12.5.5), not in whatever state the page's content
@@ -916,7 +986,7 @@ func extractElements(ctx context.Context, doc *document.Document, machine *graph
 		)
 	}
 
-	var runFonts []runFont
+	var runFonts []*runFont
 	if runs != nil {
 		runFonts = runs.fonts
 	}
@@ -932,14 +1002,14 @@ const minElementCapacity = 64
 // spec-mandated: string operands whose codes place no glyph, under a font
 // that maps none of them, would otherwise reserve an element for every byte.
 // A dense printed page shows a few thousand glyphs, so 1<<15 covers a page set
-// in a small size; a page past it still extracts, its slices grown by append.
+// in a small size; a page past it still extracts, its elements given the room of
+// every byte once they pass it ([roomForGlyph]).
 const maxElementCapacity = 1 << 15
 
-// shownCodes returns the bytes of the strings the page's own text-showing
-// operators show. Each glyph [processText] places takes at least one byte of
-// its string (ISO 32000-1, 9.4.3), so the bytes bound the glyphs the page's
-// operators place. A form XObject's glyphs and an annotation's are not
-// counted.
+// shownCodes returns the bytes of the strings the text-showing operators of ops
+// show. Each glyph [processText] places takes at least one byte of
+// its string (ISO 32000-1, 9.4.3), so the bytes bound the glyphs the
+// operators place. The glyphs of the forms they draw are not counted.
 func shownCodes(ops []content.Operation) int64 {
 	n := 0
 	for _, op := range ops {
@@ -985,7 +1055,7 @@ type extractionRecord struct {
 	fontRefs bool
 	pageOps  bool
 	runFonts bool
-	// merged resolves the page's names in [document.Page.Resources], the
+	// merged resolves the page's names in [document.Page.MergedResources], the
 	// merge of every ancestor's, rather than in the dictionary a viewer
 	// draws with, [document.Page.DrawResources]. A caller removing or
 	// measuring content reads what any lenient viewer may draw, so a
@@ -1006,7 +1076,7 @@ func (r extractionRecord) glyphBytes() int64 {
 		}
 	}
 	if r.runFonts {
-		n += int64(unsafe.Sizeof(runFont{}))
+		n += int64(unsafe.Sizeof((*runFont)(nil)))
 	}
 	return n
 }
@@ -1018,7 +1088,7 @@ type extraction struct {
 	origins  []int
 	fontRefs []int
 	pageOps  []int
-	runFonts []runFont
+	runFonts []*runFont
 }
 
 // OriginUnattributable marks an element whose bytes are not in the operations
@@ -1063,9 +1133,9 @@ func ExtractElements(ctx context.Context, doc *document.Document, machine *graph
 // The origins describe these elements as returned. [CoalesceElements] merges
 // and drops entries, so origins do not survive it; correlate first.
 //
-// The page's names resolve in [document.Page.Resources], the merge of every
-// ancestor's: a caller editing content by its origins reaches all a lenient
-// viewer may draw.
+// The page's names resolve in [document.Page.MergedResources], the merge of
+// every ancestor's: a caller editing content by its origins reaches all a
+// lenient viewer may draw.
 func ExtractElementsWithOrigins(ctx context.Context, doc *document.Document, machine *graphics.Machine, page *document.Page, ops []content.Operation) ([]models.TextElement, []int, error) {
 	ex, err := extractElements(ctx, doc, machine, page, ops, extractionRecord{origins: true, merged: true})
 	return ex.elements, ex.origins, err
@@ -1118,7 +1188,8 @@ func ExtractElementsAttributed(ctx context.Context, doc *document.Document, mach
 // text-run-level items rather than per-glyph fragments; internal
 // callers that need per-glyph positions (text reconstruction, bidi,
 // crop-clip) keep using the raw output from [ExtractElements]. The
-// context is checked periodically so large pages can be cancelled.
+// context is checked periodically so large pages can be cancelled. The runs
+// take the place of the glyphs in the array of in, which the caller gives up.
 func CoalesceElements(ctx context.Context, in []models.TextElement) []models.TextElement {
 	coalesced := coalesceTextElements(ctx, in)
 	out := coalesced[:0]
@@ -1149,24 +1220,27 @@ const coalesceCancelStride = 512
 // consumers. Grouping glyphs that came from the same text-showing
 // operator restores run-level granularity for the public API without
 // losing the per-glyph positions accumulated elsewhere in the pipeline
-// (text-reconstruction, bidi, crop-clip).
+// (text-reconstruction, bidi, crop-clip). A run is written no further in the
+// array of in than its first glyph, whose text it keeps until its last is read.
 func coalesceTextElements(ctx context.Context, in []models.TextElement) []models.TextElement {
 	if len(in) < 2 {
 		return in
 	}
-	out := make([]models.TextElement, 0, len(in))
-	out = append(out, in[0])
+	out := in[:1]
+	first := 0 // the element the run at the end of out starts at
 	for i := 1; i < len(in); i++ {
 		if i%coalesceCancelStride == 0 && ctx.Err() != nil {
+			out[len(out)-1].Text = joinedText(in[first:i])
 			return append(out, in[i:]...)
 		}
 		last := &out[len(out)-1]
 		next := in[i]
 		if !canMergeTextElements(*last, next) {
+			last.Text = joinedText(in[first:i])
 			out = append(out, next)
+			first = i
 			continue
 		}
-		last.Text += next.Text
 		last.InkBox = [4]float64{
 			min(last.InkBox[0], next.InkBox[0]), min(last.InkBox[1], next.InkBox[1]),
 			max(last.InkBox[2], next.InkBox[2]), max(last.InkBox[3], next.InkBox[3]),
@@ -1179,7 +1253,26 @@ func coalesceTextElements(ctx context.Context, in []models.TextElement) []models
 		dy := (next.Y + float64(next.Width*dirY)) - last.Y
 		last.Width = float64(dx*dirX) + float64(dy*dirY)
 	}
+	out[len(out)-1].Text = joinedText(in[first:])
 	return out
+}
+
+// joinedText returns the text of the elements of a run, which holds one at
+// least.
+func joinedText(run []models.TextElement) string {
+	if len(run) == 1 {
+		return run[0].Text
+	}
+	size := 0
+	for i := range run {
+		size += len(run[i].Text)
+	}
+	var b strings.Builder
+	b.Grow(size)
+	for i := range run {
+		b.WriteString(run[i].Text)
+	}
+	return b.String()
 }
 
 // canMergeTextElements reports whether two consecutive per-glyph
@@ -1369,10 +1462,10 @@ type ShownText struct {
 	PageOps []int
 	// fonts are the run fonts parallel to Elements, nil when they do not
 	// pair one to one with them.
-	fonts []runFont
+	fonts []*runFont
 	// beads are the article thread beads on the page, when they cover every
 	// glyph (see [beadsCoverAllElements]).
-	beads []semantics.Bead
+	beads []document.Bead
 }
 
 // Text assembles every glyph into the string [ExtractText] returns.
@@ -1385,9 +1478,9 @@ func (s ShownText) Text(ctx context.Context) string {
 // aside: the caller orders a part of the page itself.
 func (s ShownText) TextOf(ctx context.Context, indices []int) string {
 	elements := make([]models.TextElement, len(indices))
-	var fonts []runFont
+	var fonts []*runFont
 	if s.fonts != nil {
-		fonts = make([]runFont, len(indices))
+		fonts = make([]*runFont, len(indices))
 	}
 	for i, k := range indices {
 		elements[i] = s.Elements[k]
@@ -1479,15 +1572,7 @@ func ExtractShownText(ctx context.Context, doc *document.Document, machine *grap
 
 	shown := ShownText{Elements: elements, PageOps: pageOps, fonts: runFonts}
 
-	var pageBeads []semantics.Bead
-	allThreads, _ := semantics.ResolveThreads(ctx, doc) // Non-fatal: proceed without thread reordering on error.
-	for _, thread := range allThreads {
-		for _, bead := range thread.Beads {
-			if bead.PageRef.ObjectNum == page.Ref.ObjectNum && bead.PageRef.GenNum == page.Ref.GenNum {
-				pageBeads = append(pageBeads, bead)
-			}
-		}
-	}
+	pageBeads := doc.PageBeads(ctx, page)
 
 	// Article threads are a viewer-navigation construct intended for
 	// click-through reading, not for text extraction. Honour them as a
@@ -1507,7 +1592,7 @@ func ExtractShownText(ctx context.Context, doc *document.Document, machine *grap
 // beadsCoverAllElements reports whether every element in elements
 // falls inside at least one bead's rectangle. Used as the gate on
 // thread-driven reading-order reconstruction.
-func beadsCoverAllElements(elements []models.TextElement, beads []semantics.Bead) bool {
+func beadsCoverAllElements(elements []models.TextElement, beads []document.Bead) bool {
 	if len(beads) == 0 || len(elements) == 0 {
 		return false
 	}
@@ -1519,7 +1604,7 @@ func beadsCoverAllElements(elements []models.TextElement, beads []semantics.Bead
 	return true
 }
 
-func elementInsideAnyBead(el models.TextElement, beads []semantics.Bead) bool {
+func elementInsideAnyBead(el models.TextElement, beads []document.Bead) bool {
 	for _, bead := range beads {
 		if beadContains(bead, el) {
 			return true

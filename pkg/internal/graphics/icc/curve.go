@@ -9,9 +9,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
-// maxCurveEntries bounds a sampled curve. It is an anti-DoS guard, not
-// spec-mandated: the count is a 32-bit field, and a 16-bit curve gains
-// nothing past 65536 entries.
+// maxCurveEntries is the most entries a sampled curve holds: one for each
+// 16-bit input, past which a curve of 16-bit values gains nothing. A curveType
+// of more, which its 32-bit count allows, is read at those inputs.
 const maxCurveEntries = 1 << 16
 
 // curve maps a value on 0 to 1 to a value on 0 to 1.
@@ -92,7 +92,7 @@ func readCurve(b []byte) (curve, int, error) {
 	switch string(b[:4]) {
 	case "curv":
 		n := binary.BigEndian.Uint32(b[8:])
-		if n > maxCurveEntries || 12+2*intconv.Clamp(n) > len(b) {
+		if intconv.Clamp(n) > (len(b)-12)/2 {
 			return nil, 0, fmt.Errorf("%w: curve of %d entries", ErrMalformed, n)
 		}
 		size := 12 + 2*intconv.Clamp(n)
@@ -103,9 +103,21 @@ func readCurve(b []byte) (curve, int, error) {
 			// A u8Fixed8Number exponent.
 			return gamma(float64(binary.BigEndian.Uint16(b[12:])) / 256), size, nil
 		}
-		s := make(sampled, n)
+		entry := func(i int) float64 { return float64(binary.BigEndian.Uint16(b[12+2*i:])) / 65535 }
+		s := make(sampled, min(n, maxCurveEntries))
+		if last := int64(n) - 1; last >= maxCurveEntries {
+			for i := range s {
+				// The entry at or before the input, and the way to the next.
+				at := int64(i) * last
+				j, f := int(at/(maxCurveEntries-1)), float64(at%(maxCurveEntries-1))/(maxCurveEntries-1) // fits int: an entry, at most len(b)
+				if s[i] = entry(j); f > 0 {
+					s[i] += float64(f * (entry(j+1) - s[i]))
+				}
+			}
+			return s, size, nil
+		}
 		for i := range s {
-			s[i] = float64(binary.BigEndian.Uint16(b[12+2*i:])) / 65535
+			s[i] = entry(i)
 		}
 		return s, size, nil
 	case "para":

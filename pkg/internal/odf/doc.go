@@ -4,12 +4,15 @@
 // the manifest, the content, styles and meta documents as element trees,
 // the font-face declarations, the style families with their property
 // resolution (default styles, parent chains, the automatic styles of both
-// documents), the list styles, the page layouts and the master pages.
+// documents), the list styles, the page layouts and the master pages. It
+// also reads what the converters draw alike: charts, formulas, shape
+// geometries and dimension lines.
 //
 // What is specific to one document type, text, spreadsheet or
-// presentation, stays in its converter. Every read is bounded: the
-// package's entries and sizes, the documents' elements and nesting carry
-// named caps, and no DTD is processed. A document stored in the clear is
-// parsed as its entry inflates, one token of bounded size at a time, so
-// no copy of the entry is held beside its tree.
+// presentation, stays in its converter. Every read is bounded: a cap
+// limits the package's entries, the memory budget is charged what is
+// read, elements nest no deeper than [models.Limits.MaxConvertDepth], and
+// no DTD is processed. A document stored in the clear is parsed as its
+// entry inflates, one token of bounded size at a time, so no copy of the
+// entry is held beside its tree.
 package odf

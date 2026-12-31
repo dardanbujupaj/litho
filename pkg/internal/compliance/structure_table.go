@@ -2,6 +2,7 @@ package compliance
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -254,45 +255,23 @@ type tableKid struct {
 //   - govdocs/pdf thread_100_100945.pdf: holds its rows in TableHead and TableBody
 //     elements its role map maps to THead and TBody.
 func tableKids(ctx context.Context, state *walkState, elem ast.PdfDict) []tableKid {
-	return tableKidsAt(ctx, state, elem, 0, make(map[int]bool))
-}
-
-// tableKidsAt is [tableKids] carrying the pass-through nesting depth, and in
-// expanded the wrappers and /K arrays it has expanded, each once, as
-// [iso32005KidsAt] expands them.
-func tableKidsAt(ctx context.Context, state *walkState, elem ast.PdfDict, depth int, expanded map[int]bool) []tableKid {
-	if ctx.Err() != nil {
-		return nil
-	}
-	kObj, ok := elem["K"]
-	if !ok {
-		return nil
-	}
-	items, err := document.ResolveArray(ctx, state.doc, kObj)
-	if err != nil {
-		items = ast.PdfArray{kObj}
-	} else if document.VisitedBefore(kObj, expanded) {
-		return nil
-	}
 	var kids []tableKid
-	for _, item := range items {
-		d, derr := document.ResolveDict(ctx, state.doc, item)
-		if derr != nil || d == nil {
-			continue
+	lookThrough(ctx, state.doc, elem, nil, func(item ast.PdfObject) ast.PdfDict {
+		d, ok := item.(ast.PdfDict)
+		if !ok {
+			return nil
 		}
-		s, serr := document.ResolveName(ctx, state.doc, d["S"])
-		if serr != nil || s == "" {
-			continue
+		s, err := document.ResolveName(ctx, state.doc, d["S"])
+		if err != nil || s == "" {
+			return nil
 		}
 		key := iso32005Key(ctx, state, d, s)
 		if iso32005PassThroughTypes[key] {
-			if depth < maxISO32005PassThroughDepth && !document.VisitedBefore(item, expanded) {
-				kids = append(kids, tableKidsAt(ctx, state, d, depth+1, expanded)...)
-			}
-			continue
+			return d
 		}
 		kids = append(kids, tableKid{elem: d, key: key})
-	}
+		return nil
+	})
 	return kids
 }
 
@@ -499,8 +478,14 @@ func validateTableSectionCounts(ctx context.Context, state *walkState, tableElem
 // from the file, so a crafted table can declare a grid of billions of slots.
 // This is an anti-DoS guard, not spec-mandated: a real tagged table stays far
 // below a million slots, since even a 2000-row, 500-column table is an
-// outlier, so a table above the cap is left unscanned rather than expanded.
+// outlier, so a table above the cap is noted unchecked rather than expanded.
 const maxTableGridSlots = 1 << 20
+
+// noteTableGridUnchecked records that a table past [maxTableGridSlots] was not
+// checked for cells that intersect.
+func noteTableGridUnchecked(ctx context.Context) {
+	noteUnchecked(ctx, fmt.Sprintf("tables of more than %d grid slots not checked for intersecting cells", maxTableGridSlots))
+}
 
 // tableGridSpan is one cell's grid extent, in the units the intersection scan
 // places cells with.
@@ -526,6 +511,7 @@ func tableGridRowCount(ctx context.Context, state *walkState, rows []ast.PdfDict
 		for _, cell := range resolveRowCells(ctx, state, rows[i]) {
 			rowSpan := cellRowSpan(ctx, state, cell)
 			if rowSpan > maxTableGridSlots || count > maxTableGridSlots-rowSpan {
+				noteTableGridUnchecked(ctx)
 				return 0, false
 			}
 			count += rowSpan
@@ -546,6 +532,7 @@ func tableGridColumnCount(ctx context.Context, state *walkState, row ast.PdfDict
 	for _, cell := range resolveRowCells(ctx, state, row) {
 		colSpan := cellColSpan(ctx, state, cell)
 		if colSpan > maxTableGridSlots || count > maxTableGridSlots-colSpan {
+			noteTableGridUnchecked(ctx)
 			return 0, false
 		}
 		count += colSpan
@@ -575,7 +562,11 @@ func tableCellIntersection(ctx context.Context, state *walkState, rows []ast.Pdf
 		return placed, occupant, false
 	}
 	numCols, ok := tableGridColumnCount(ctx, state, rows[0])
-	if !ok || numCols == 0 || numRows > maxTableGridSlots/numCols {
+	if !ok || numCols == 0 {
+		return placed, occupant, false
+	}
+	if numRows > maxTableGridSlots/numCols {
+		noteTableGridUnchecked(ctx)
 		return placed, occupant, false
 	}
 

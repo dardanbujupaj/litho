@@ -15,11 +15,10 @@ import (
 //
 // [TestStructTreeFanoutBomb] does not cover this walk. The search runs only
 // from the PUA rule, which fires for a font whose /ToUnicode maps into a
-// private use area, and no other fan-out fixture carries such a font. The
-// search caps recursion at maxStructAttrSearchDepth, but a depth bound counts
-// levels, not paths: this chain stays inside the bound while a walk without a
-// visited set follows 2^27 of them. No element carries /ActualText, so the
-// whole graph is explored before the answer comes back false.
+// private use area, and no other fan-out fixture carries such a font. A walk
+// without a visited set follows 2^27 paths through this chain. No element
+// carries /ActualText, so the whole graph is explored before the answer comes
+// back false.
 func TestPUAActualTextFanoutBomb(t *testing.T) {
 	t.Parallel()
 
@@ -31,8 +30,7 @@ func TestPUAActualTextFanoutBomb(t *testing.T) {
 		"endcmap CMapName currentdict /CMap defineresource pop end end"
 	const body = "/Span << /MCID 0 >> BDC BT /F1 12 Tf 10 50 Td <0001> Tj ET EMC"
 
-	// Deep enough that an unguarded search cannot finish, shallow enough that
-	// maxStructAttrSearchDepth never fires: only the visited set can end it.
+	// Deep enough that an unguarded search cannot finish.
 	const levels = 28
 	const firstElem = 10
 	lastElem := firstElem + levels - 1

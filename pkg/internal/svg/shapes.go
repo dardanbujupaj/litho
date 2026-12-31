@@ -9,10 +9,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// kappa is the control point distance, in radii, of the cubic Bézier that
-// approximates a quarter circle: 4/3 (√2 − 1).
-const kappa = 0.5522847498307936
-
 // geometry returns the outline of the shape n styled st, in its user
 // units (SVG 1.1, 9.2 to 9.7, and 8 for path), nil when the shape draws
 // nothing: a rect, circle or ellipse of zero size, a polyline of fewer
@@ -21,7 +17,7 @@ const kappa = 0.5522847498307936
 func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 	lc := r.lc(st)
 	num := func(key string, a axis) float64 {
-		l, ok := parseLength(r.d.geometryOf(n, key))
+		l, ok := parseCSSLength(geometryOf(n, st, key))
 		if !ok {
 			return 0
 		}
@@ -36,8 +32,8 @@ func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 		}
 		// SVG 1.1, 9.2: an auto radius takes the other's value, and each
 		// is at most half its side.
-		rxl, rxok := parseLength(r.d.geometryOf(n, "rx"))
-		ryl, ryok := parseLength(r.d.geometryOf(n, "ry"))
+		rxl, rxok := parseCSSLength(geometryOf(n, st, "rx"))
+		ryl, ryok := parseCSSLength(geometryOf(n, st, "ry"))
 		rx, ry := 0.0, 0.0
 		if rxok && rxl.v >= 0 {
 			rx = rxl.resolve(lc, axisX)
@@ -57,7 +53,7 @@ func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 		}
 		rx, ry = min(rx, w/2), min(ry, h/2)
 		if rx <= 0 || ry <= 0 {
-			return rectOps(x, y, w, h)
+			return typeset.RectOps(typeset.Rect{X: x, Y: y, Width: w, Height: h})
 		}
 		return roundRect(x, y, w, h, rx, ry)
 	case "circle":
@@ -65,13 +61,13 @@ func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 		if !numeric.Positive(rad) {
 			return nil
 		}
-		return ellipseOps(num("cx", axisX), num("cy", axisY), rad, rad)
+		return typeset.EllipseOps(num("cx", axisX), num("cy", axisY), rad, rad)
 	case "ellipse":
 		rx, ry := num("rx", axisX), num("ry", axisY)
 		// SVG 2, 10.4: an auto radius takes the other's value, and a
 		// negative one is invalid, which leaves it auto.
-		rxl, rxok := parseLength(r.d.geometryOf(n, "rx"))
-		ryl, ryok := parseLength(r.d.geometryOf(n, "ry"))
+		rxl, rxok := parseCSSLength(geometryOf(n, st, "rx"))
+		ryl, ryok := parseCSSLength(geometryOf(n, st, "ry"))
 		rxok = rxok && rxl.v >= 0
 		ryok = ryok && ryl.v >= 0
 		switch {
@@ -83,7 +79,7 @@ func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 		if !numeric.Positive(rx) || !numeric.Positive(ry) {
 			return nil
 		}
-		return ellipseOps(num("cx", axisX), num("cy", axisY), rx, ry)
+		return typeset.EllipseOps(num("cx", axisX), num("cy", axisY), rx, ry)
 	case "line":
 		return []typeset.PathOp{
 			{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: num("x1", axisX), Y: num("y1", axisY)}}},
@@ -111,7 +107,7 @@ func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 		}
 		return ops
 	case "path":
-		ops, _ := parsePath(r.d.geometryOf(n, "d"), r.roomForOps)
+		ops, _ := parsePath(geometryOf(n, st, "d"), r.roomForOps)
 		return trimTrailingMove(ops)
 	}
 	return nil
@@ -129,26 +125,10 @@ func trimTrailingMove(ops []typeset.PathOp) []typeset.PathOp {
 	return ops
 }
 
-// ellipseOps returns the ellipse of centre (cx, cy) and radii rx, ry as
-// four cubic Béziers, starting at the rightmost point and turning
-// clockwise on screen, the direction SVG 2, 10.4 draws it in.
-func ellipseOps(cx, cy, rx, ry float64) []typeset.PathOp {
-	kx, ky := float64(rx*kappa), float64(ry*kappa)
-	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{pt(cx+rx, cy)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx+rx, cy+ky), pt(cx+kx, cy+ry), pt(cx, cy+ry)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx-kx, cy+ry), pt(cx-rx, cy+ky), pt(cx-rx, cy)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx-rx, cy-ky), pt(cx-kx, cy-ry), pt(cx, cy-ry)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx+kx, cy-ry), pt(cx+rx, cy-ky), pt(cx+rx, cy)}},
-		{Kind: typeset.ClosePath},
-	}
-}
-
 // roundRect returns the rectangle at (x, y) of w by h with corners of
 // radii rx and ry, drawn as SVG 1.1, 9.2 lays it out.
 func roundRect(x, y, w, h, rx, ry float64) []typeset.PathOp {
-	kx, ky := float64(rx*kappa), float64(ry*kappa)
+	kx, ky := float64(rx*typeset.Kappa), float64(ry*typeset.Kappa)
 	pt := func(px, py float64) typeset.Point { return typeset.Point{X: px, Y: py} }
 	line := func(px, py float64) typeset.PathOp {
 		return typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{pt(px, py)}}
@@ -207,7 +187,8 @@ func (r *renderer) shape(n *html.Node, st *style, s sink) {
 		return
 	}
 	if fill != nil && stroke != nil || marked || st.clipPath != "" || st.grouped() {
-		inner, done := r.open(s, n, st, &box)
+		b := box // a copy, so that only an element that opens a group allocates it
+		inner, done := r.open(s, n, st, &b)
 		defer done()
 		s = inner
 	} else {
@@ -216,9 +197,12 @@ func (r *renderer) shape(n *html.Node, st *style, s sink) {
 	if s.alpha <= 0 {
 		return
 	}
+	// The markers stand on the shape as it is, whatever drawing its stroke
+	// does to ops.
+	vertices := ops
 	markers := func() {
 		if marked {
-			r.markers(n, st, s, ops)
+			r.markers(n, st, s, vertices)
 		}
 	}
 	fill = withAlpha(fill, s.alpha)
@@ -309,7 +293,7 @@ func (r *renderer) shape(n *html.Node, st *style, s sink) {
 //     wide, the path written in CSS pixels; dashes of 5 user units are 5
 //     CSS pixels long.
 func (r *renderer) inHostSpace(ops []typeset.PathOp, fill, outline *typeset.Fill, s sink) ([]typeset.PathOp, *typeset.Fill, *typeset.Fill, sink, bool) {
-	m := mul(r.host, s.ctm)
+	m := s.ctm.Then(r.host)
 	inv, ok := invert(m)
 	if !ok {
 		return nil, nil, nil, s, false
@@ -322,16 +306,16 @@ func (r *renderer) inHostSpace(ops []typeset.PathOp, fill, outline *typeset.Fill
 		c := *f
 		if c.Tiling != nil {
 			t := *c.Tiling
-			t.Transform = mul(m, t.Transform)
+			t.Transform = t.Transform.Then(m)
 			c.Tiling = &t
 			return &c
 		}
 		sh := *c.Shading
-		sh.Transform = mul(m, sh.Transform)
+		sh.Transform = sh.Transform.Then(m)
 		c.Shading = &sh
 		return &c
 	}
-	return transformOps(ops, m), moved(fill), moved(outline), s.with(inv), true
+	return typeset.MapOps(ops, m), moved(fill), moved(outline), s.with(inv), true
 }
 
 // zeroLengthCaps splits the zero-length subpaths out of ops: SVG 1.1,
@@ -350,7 +334,7 @@ func zeroLengthCaps(ops []typeset.PathOp, s *typeset.Stroke) ([]typeset.PathOp, 
 		p := sub[0].P[0]
 		zero := sub[0].Kind == typeset.MoveTo && len(sub) > 1
 		for _, op := range sub[1:] {
-			for _, q := range op.P[:pointsOf(op.Kind)] {
+			for _, q := range op.P[:op.Kind.Points()] {
 				zero = zero && q == p
 			}
 		}
@@ -358,9 +342,9 @@ func zeroLengthCaps(ops []typeset.PathOp, s *typeset.Stroke) ([]typeset.PathOp, 
 		case !zero:
 			keep = append(keep, sub...)
 		case s.Cap == typeset.RoundCap:
-			caps = append(caps, ellipseOps(p.X, p.Y, half, half)...)
+			caps = append(caps, typeset.EllipseOps(p.X, p.Y, half, half)...)
 		default:
-			caps = append(caps, rectOps(p.X-half, p.Y-half, s.Width, s.Width)...)
+			caps = append(caps, typeset.RectOps(typeset.Rect{X: p.X - half, Y: p.Y - half, Width: s.Width, Height: s.Width})...)
 		}
 		i = j
 	}

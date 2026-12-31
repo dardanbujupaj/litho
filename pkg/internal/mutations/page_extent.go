@@ -143,9 +143,9 @@ func PageDictContentExtent(ctx context.Context, alloc *writer.ObjAllocator, doc 
 		alloc = writer.NewObjAllocator(0)
 	}
 	page := stagedPage(ctx, alloc, doc, ref, dict)
-	if page.Resources == nil && resources != nil {
+	if page.DrawResources == nil && resources != nil {
 		if res, err := resolveDictAllocFirst(ctx, alloc, doc, resources); err == nil {
-			page.Resources, page.DrawResources = res, res
+			page.SetResources(res)
 		}
 	}
 	return PageContentExtent(ctx, alloc, doc, page)

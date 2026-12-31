@@ -23,8 +23,8 @@ type FrameEdge struct {
 //
 // widths are the widths of the whole frame's sides. A run that ends at a
 // corner is cut there along the diagonal the widths of the two sides set
-// (CSS Backgrounds 3, 4.4), and takes the whole corner when the side after
-// it has no width.
+// (CSS Backgrounds 3, 4.4), and takes the whole corner when the corner's
+// other side has no width.
 func Frame(outer, inner FrameEdge, widths [4]float64, on [4]bool) []typeset.PathOp {
 	first := -1
 	for s := range 4 {
@@ -131,7 +131,7 @@ func (e FrameEdge) corner(c int) frameCorner {
 	if c >= 2 {
 		dy = -ry
 	}
-	const k = 1 - kappa
+	const k = 1 - typeset.Kappa
 	onX := func(f float64) typeset.Point { return typeset.Point{X: at.X + float64(dx*f), Y: at.Y} }
 	onY := func(f float64) typeset.Point { return typeset.Point{X: at.X, Y: at.Y + float64(dy*f)} }
 	if c == 0 || c == 2 {
@@ -151,7 +151,7 @@ func (a frameCorner) cut(widths [4]float64, c int, start, end bool) frameCorner 
 	// The diagonal leaves the corner by the width of the side before along
 	// the side after, and by the width of the side after along the side
 	// before.
-	const k = 1 - kappa
+	const k = 1 - typeset.Kappa
 	wb, wa := max(widths[(c+3)%4], 0), max(widths[c], 0)
 	reach := func(t float64) float64 {
 		u := 1 - t

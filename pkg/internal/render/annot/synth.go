@@ -2,6 +2,7 @@ package annot
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"math"
 	"slices"
@@ -11,28 +12,24 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
-// maxSynthPoints caps the vertices one synthesised appearance reads from
-// /Vertices, /InkList, /QuadPoints or a dash array together. Anti-DoS guard,
-// not spec-mandated: each vertex becomes a few bytes of content the renderer
-// parses again, so a crafted million-point /InkList would cost memory for no
-// visible gain. A freehand stroke samples the pointer some hundred times a
-// second, so 1<<17 vertices hold minutes of drawing in one annotation.
-const maxSynthPoints = 1 << 17
-
-// maxDashEntries caps the dash array of a synthesised border. Anti-DoS guard,
-// not spec-mandated: ISO 32000-1, 12.5.4 shows dash arrays of one to three
-// numbers, and poppler 26.09.0 reads at most 10.
-const maxDashEntries = 16
+// pointBytes is the least a point of a path takes in content: two digits, a
+// space after each and the operator. [contentRoom] bounds with it the points of
+// an /InkList or of squiggles, which can name more than their dictionary holds:
+// the same array over and over, or a zig-zag of thousands of points for each
+// four of /QuadPoints.
+const pointBytes = 6
 
 // maxSquiggleSteps caps the zig-zag segments of one /Squiggly quadrilateral.
 // Anti-DoS guard, not spec-mandated: the zig-zag steps 2 units, so a crafted
 // quadrilateral a billion units wide would loop a billion times; past the
-// cap the step widens. 1<<12 steps cover a line 8192 units long, wider than
-// the largest page ISO 32000-1, Annex C allows (14400 units, where a squiggle
-// that long is a texture, not a mark).
+// cap the step widens. 1<<12 steps of 2 units cover a line 8192 units long. A
+// longer one, as a page of the 14400 units ISO 32000-1, Annex C allows can
+// hold, is a texture, not a mark.
 const maxSquiggleSteps = 1 << 12
 
 // ctxCheckPoints is how many numbers [readNumbers] reads between context
@@ -118,21 +115,28 @@ type border struct {
 // annotation's icon (12.5.6.4) or one with the NoRotate flag (Table 165),
 // stays upright on the turned page, turned about the upper-left corner of
 // /Rect as the renderer draws it, and its boxes turn with it.
-func SynthesizedBox(ctx context.Context, doc *document.Document, dict ast.PdfDict, rotate int) (ink, path geom.Rect, ok bool) {
+//
+// It returns [limits.ErrPageContentTooLarge] for an appearance too long to
+// synthesise, whose boxes it does not know, and the error of a done ctx.
+func SynthesizedBox(ctx context.Context, doc *document.Document, dict ast.PdfDict, rotate int) (ink, path geom.Rect, ok bool, err error) {
 	if stream, _, _, has := normalAppearance(ctx, doc, dict); has && PlacesAppearance(ctx, doc, stream) {
-		return geom.Rect{}, geom.Rect{}, false
+		return geom.Rect{}, geom.Rect{}, false, nil
 	}
 	rect, ok := readRect(ctx, doc, dict["Rect"])
 	if !ok {
-		return geom.Rect{}, geom.Rect{}, false
+		return geom.Rect{}, geom.Rect{}, false, ctx.Err()
 	}
 	subtype, err := document.ResolveName(ctx, doc, dict["Subtype"])
 	if err != nil {
 		doc.Logger.Debug("unreadable annotation /Subtype", slog.Any("err", err))
 	}
-	d, ok := synthDrawing(ctx, doc, dict, subtype, rect)
-	if !ok {
-		return geom.Rect{}, geom.Rect{}, false
+	d, ok, err := synthDrawing(ctx, doc, dict, subtype, rect)
+	if err == nil {
+		// An entry read after ctx is done reads as absent.
+		err = ctx.Err()
+	}
+	if err != nil || !ok {
+		return geom.Rect{}, geom.Rect{}, false, err
 	}
 	ink, path = d.inkBounds(), d.pathBounds()
 	if boxedSubtypes[subtype] {
@@ -148,7 +152,10 @@ func SynthesizedBox(ctx context.Context, doc *document.Document, dict ast.PdfDic
 		pivot := geom.Point{X: rect.Min.X, Y: rect.Max.Y}
 		ink, path = noRotateBox(ink, pivot, rotate), noRotateBox(path, pivot, rotate)
 	}
-	return ink, path, true
+	if err := ctx.Err(); err != nil {
+		return geom.Rect{}, geom.Rect{}, false, err
+	}
+	return ink, path, true, nil
 }
 
 // SynthesizedAppearance returns the appearance [Collect] builds under
@@ -158,25 +165,30 @@ func SynthesizedBox(ctx context.Context, doc *document.Document, dict ast.PdfDic
 // resources hold the transparency group as a direct stream, which a file must
 // write as an indirect object (ISO 32000-1, 7.3.8.1). It returns false when
 // dict has an appearance stream, when its /Rect does not read, or when no
-// appearance is synthesised for it.
-func SynthesizedAppearance(ctx context.Context, doc *document.Document, dict ast.PdfDict) (Appearance, bool) {
+// appearance is synthesised for it, [limits.ErrPageContentTooLarge] for one too
+// long to synthesise, and the error of a done ctx.
+func SynthesizedAppearance(ctx context.Context, doc *document.Document, dict ast.PdfDict) (Appearance, bool, error) {
 	if _, _, _, has := normalAppearance(ctx, doc, dict); has {
-		return Appearance{}, false
+		return Appearance{}, false, nil
 	}
 	rect, ok := readRect(ctx, doc, dict["Rect"])
 	if !ok {
-		return Appearance{}, false
+		return Appearance{}, false, ctx.Err()
 	}
 	subtype, err := document.ResolveName(ctx, doc, dict["Subtype"])
 	if err != nil {
 		doc.Logger.Debug("unreadable annotation /Subtype", slog.Any("err", err))
 	}
-	app, ok := synthesize(ctx, doc, dict, subtype, rect)
-	if !ok {
-		return Appearance{}, false
+	app, ok, err := synthesize(ctx, doc, dict, subtype, rect, newContentRoom(doc))
+	if err == nil {
+		// An entry read after ctx is done reads as absent.
+		err = ctx.Err()
+	}
+	if err != nil || !ok {
+		return Appearance{}, false, err
 	}
 	app.Subtype = subtype
-	return app, true
+	return app, true, nil
 }
 
 // noRotate reports whether the synthesised appearance of the annotation dict
@@ -262,11 +274,12 @@ func joins(path geom.Path) bool {
 // its /Name names (12.5.6.4, Table 172; 12.5.6.15, Table 187), drawn as
 // litho's own where a viewer draws its own. It returns false for any other
 // subtype, whose look needs a font or an icon of no predefined name, and for
-// a dictionary whose geometry does not read.
-func synthesize(ctx context.Context, doc *document.Document, dict ast.PdfDict, subtype ast.PdfName, rect geom.Rect) (Appearance, bool) {
-	d, ok := synthDrawing(ctx, doc, dict, subtype, rect)
-	if !ok {
-		return Appearance{}, false
+// a dictionary whose geometry does not read. The content it writes comes off
+// room.
+func synthesize(ctx context.Context, doc *document.Document, dict ast.PdfDict, subtype ast.PdfName, rect geom.Rect, room *contentRoom) (Appearance, bool, error) {
+	d, ok, err := synthDrawing(ctx, doc, dict, subtype, rect)
+	if err != nil || !ok {
+		return Appearance{}, false, err
 	}
 	if !boxedSubtypes[subtype] {
 		// A line, a polygon, ink or a quadrilateral may reach past /Rect,
@@ -275,7 +288,30 @@ func synthesize(ctx context.Context, doc *document.Document, dict ast.PdfDict, s
 		d.clip = union(rect, d.bounds())
 	}
 	d.opacity = readOpacity(ctx, doc, dict)
-	return d.appearance(rect), true
+	body := d.content()
+	if err := room.take(len(body)); err != nil {
+		return Appearance{}, false, err
+	}
+	return d.appearance(rect, body), true, nil
+}
+
+// contentRoom is what is left of the content the synthesised appearances of a
+// page may write, [limits.MaxPageContentBytes] in all: the renderer parses it
+// as it parses the page's own.
+type contentRoom struct{ left, limit int64 }
+
+func newContentRoom(doc *document.Document) *contentRoom {
+	limit := limits.MaxPageContentBytes(doc.Limits())
+	return &contentRoom{left: limit, limit: limit}
+}
+
+// take takes n bytes, failing once more than the limit is taken.
+func (c *contentRoom) take(n int) error {
+	c.left -= int64(n)
+	if c.left < 0 {
+		return limits.Raisable("MaxStreamBytes", fmt.Errorf("annotations without an appearance: %w of %d bytes", limits.ErrPageContentTooLarge, c.limit))
+	}
+	return nil
 }
 
 // boxedSubtypes are the subtypes whose synthesised drawing lies inside a box
@@ -287,10 +323,11 @@ var boxedSubtypes = map[ast.PdfName]bool{
 
 // synthDrawing builds the drawing [synthesize] serialises, false for a
 // subtype it does not draw or a dictionary whose geometry does not read.
-func synthDrawing(ctx context.Context, doc *document.Document, dict ast.PdfDict, subtype ast.PdfName, rect geom.Rect) (drawing, bool) {
+func synthDrawing(ctx context.Context, doc *document.Document, dict ast.PdfDict, subtype ast.PdfName, rect geom.Rect) (drawing, bool, error) {
 	var (
-		d  drawing
-		ok bool
+		d   drawing
+		ok  bool
+		err error
 	)
 	switch subtype {
 	case "Square", "Circle":
@@ -300,9 +337,9 @@ func synthDrawing(ctx context.Context, doc *document.Document, dict ast.PdfDict,
 	case "Polygon", "PolyLine":
 		d, ok = synthPoly(ctx, doc, dict, subtype)
 	case "Ink":
-		d, ok = synthInk(ctx, doc, dict)
+		d, ok, err = synthInk(ctx, doc, dict)
 	case "Highlight", "Underline", "StrikeOut", "Squiggly":
-		d, ok = synthMarkup(ctx, doc, dict, subtype)
+		d, ok, err = synthMarkup(ctx, doc, dict, subtype)
 	case "Link":
 		d, ok = synthLink(ctx, doc, dict, rect)
 	case "Text":
@@ -314,7 +351,7 @@ func synthDrawing(ctx context.Context, doc *document.Document, dict ast.PdfDict,
 	case "Widget":
 		d, ok = synthWidget(ctx, doc, dict, rect)
 	}
-	return d, ok && len(d.shapes) > 0
+	return d, ok && len(d.shapes) > 0, err
 }
 
 // synthGeometry draws a Square or a Circle (ISO 32000-1, 12.5.6.8): the
@@ -347,11 +384,7 @@ func synthGeometry(ctx context.Context, doc *document.Document, dict ast.PdfDict
 	}
 	var p geom.Path
 	if subtype == "Square" {
-		p.MoveTo(box.Min)
-		p.LineTo(geom.Point{X: box.Max.X, Y: box.Min.Y})
-		p.LineTo(box.Max)
-		p.LineTo(geom.Point{X: box.Min.X, Y: box.Max.Y})
-		p.Close()
+		p = rectPath(box)
 	} else {
 		c := geom.Point{X: (box.Min.X + box.Max.X) / 2, Y: (box.Min.Y + box.Max.Y) / 2}
 		ellipse(&p, c, (box.Max.X-box.Min.X)/2, (box.Max.Y-box.Min.Y)/2)
@@ -423,7 +456,7 @@ func synthLine(ctx context.Context, doc *document.Document, dict ast.PdfDict) (d
 // /IC, a polyline open with the endings /LE names on its first and last
 // segments (PDF 1.5).
 func synthPoly(ctx context.Context, doc *document.Document, dict ast.PdfDict, subtype ast.PdfName) (drawing, bool) {
-	v, ok := readNumbers(ctx, doc, dict["Vertices"], 2*maxSynthPoints)
+	v, ok := readNumbers(ctx, doc, dict["Vertices"], math.MaxInt)
 	if !ok || len(v) < 4 || len(v)%2 != 0 {
 		return drawing{}, false
 	}
@@ -437,11 +470,7 @@ func synthPoly(ctx context.Context, doc *document.Document, dict ast.PdfDict, su
 	}
 	pts := points(v)
 	if subtype == "Polygon" {
-		var p geom.Path
-		p.MoveTo(pts[0])
-		for _, pt := range pts[1:] {
-			p.LineTo(pt)
-		}
+		p := polyline(pts)
 		p.Close()
 		d.add(p, paintFillStroke)
 		return d, true
@@ -454,13 +483,10 @@ func synthPoly(ctx context.Context, doc *document.Document, dict ast.PdfDict, su
 	firstLen := detmath.Hypot(pts[1].X-pts[0].X, pts[1].Y-pts[0].Y)
 	lastLen := detmath.Hypot(pts[len(pts)-1].X-pts[len(pts)-2].X, pts[len(pts)-1].Y-pts[len(pts)-2].Y)
 	firstSize, lastSize := min(endingScale*d.width, firstLen/2), min(endingScale*d.width, lastLen/2)
-	var p geom.Path
-	p.MoveTo(first.Apply(geom.Point{X: endingShorten(startStyle, firstSize)}))
-	for _, pt := range pts[1 : len(pts)-1] {
-		p.LineTo(pt)
-	}
-	p.LineTo(last.Apply(geom.Point{X: lastLen - endingShorten(endStyle, lastSize)}))
-	d.add(p, paintStroke)
+	// The path keeps pts, and nothing below reads them: its ends move in place.
+	pts[0] = first.Apply(geom.Point{X: endingShorten(startStyle, firstSize)})
+	pts[len(pts)-1] = last.Apply(geom.Point{X: lastLen - endingShorten(endStyle, lastSize)})
+	d.add(polyline(pts), paintStroke)
 	d.ending(first, startStyle, geom.Point{}, -firstSize)
 	d.ending(last, endStyle, geom.Point{X: lastLen}, lastSize)
 	return d, true
@@ -470,35 +496,31 @@ func synthPoly(ctx context.Context, doc *document.Document, dict ast.PdfDict, su
 // path of /InkList stroked in /C with the border's width and dash. The table
 // leaves how the points connect to the viewer; they are joined by straight
 // lines, as poppler 26.09.0 joins them.
-func synthInk(ctx context.Context, doc *document.Document, dict ast.PdfDict) (drawing, bool) {
+func synthInk(ctx context.Context, doc *document.Document, dict ast.PdfDict) (drawing, bool, error) {
 	list, err := document.ResolveArray(ctx, doc, dict["InkList"])
 	if err != nil || len(list) == 0 {
-		return drawing{}, false
+		return drawing{}, false, nil //nolint:nilerr // A list that does not read draws nothing.
 	}
 	b := readBorder(ctx, doc, dict)
 	d := drawing{stroke: shapeStroke(ctx, doc, dict), width: b.width, dash: b.dash, hairline: true}
 	if !d.strokes() {
-		return d, false
+		return d, false, nil
 	}
-	budget := 2 * maxSynthPoints
+	room := newContentRoom(doc)
 	for _, elem := range list {
-		v, ok := readNumbers(ctx, doc, elem, budget)
+		v, ok := readNumbers(ctx, doc, elem, math.MaxInt)
 		if !ok {
-			return d, false
+			return d, false, nil
 		}
-		budget -= len(v)
+		if err := room.take(pointBytes * (len(v) / 2)); err != nil {
+			return drawing{}, false, err
+		}
 		if len(v) < 2 || len(v)%2 != 0 {
 			continue
 		}
-		pts := points(v)
-		var p geom.Path
-		p.MoveTo(pts[0])
-		for _, pt := range pts[1:] {
-			p.LineTo(pt)
-		}
-		d.add(p, paintStroke)
+		d.add(polyline(points(v)), paintStroke)
 	}
-	return d, true
+	return d, true, nil
 }
 
 // synthMarkup draws a text markup annotation (ISO 32000-1, 12.5.6.10, Table
@@ -513,10 +535,10 @@ func synthInk(ctx context.Context, doc *document.Document, dict ast.PdfDict) (dr
 // so the text under it stays legible. With no /C a Highlight is yellow, the
 // colour Acrobat and PDF.js default to (poppler fills it black), and the
 // other types are black.
-func synthMarkup(ctx context.Context, doc *document.Document, dict ast.PdfDict, subtype ast.PdfName) (drawing, bool) {
-	q, ok := readNumbers(ctx, doc, dict["QuadPoints"], 2*maxSynthPoints)
+func synthMarkup(ctx context.Context, doc *document.Document, dict ast.PdfDict, subtype ast.PdfName) (drawing, bool, error) {
+	q, ok := readNumbers(ctx, doc, dict["QuadPoints"], math.MaxInt)
 	if !ok || len(q) == 0 || len(q)%8 != 0 {
-		return drawing{}, false
+		return drawing{}, false, nil
 	}
 	d := drawing{width: 1}
 	if subtype == "Highlight" {
@@ -525,6 +547,7 @@ func synthMarkup(ctx context.Context, doc *document.Document, dict ast.PdfDict, 
 	} else {
 		d.stroke = readColour(ctx, doc, dict["C"], black)
 	}
+	room := newContentRoom(doc)
 	for i := 0; i < len(q); i += 8 {
 		ul, ur := geom.Point{X: q[i], Y: q[i+1]}, geom.Point{X: q[i+2], Y: q[i+3]}
 		ll, lr := geom.Point{X: q[i+4], Y: q[i+5]}, geom.Point{X: q[i+6], Y: q[i+7]}
@@ -553,10 +576,13 @@ func synthMarkup(ctx context.Context, doc *document.Document, dict ast.PdfDict, 
 			d.add(p, paintStroke)
 		case "Squiggly":
 			squiggle(&p, ul, ll, lr)
+			if err := room.take(pointBytes * len(p.Pts)); err != nil {
+				return drawing{}, false, err
+			}
 			d.add(p, paintStroke)
 		}
 	}
-	return d, true
+	return d, true, nil
 }
 
 // synthLink draws a Link's border (ISO 32000-1, 12.5.6.5, Table 173): the
@@ -570,12 +596,11 @@ func synthLink(ctx context.Context, doc *document.Document, dict ast.PdfDict, re
 		return d, false
 	}
 	var p geom.Path
-	p.MoveTo(rect.Min)
-	p.LineTo(geom.Point{X: rect.Max.X, Y: rect.Min.Y})
-	if !b.underline {
-		p.LineTo(rect.Max)
-		p.LineTo(geom.Point{X: rect.Min.X, Y: rect.Max.Y})
-		p.Close()
+	if b.underline {
+		p.MoveTo(rect.Min)
+		p.LineTo(geom.Point{X: rect.Max.X, Y: rect.Min.Y})
+	} else {
+		p = rectPath(rect)
 	}
 	d.add(p, paintStroke)
 	return d, true
@@ -640,8 +665,8 @@ func (d *drawing) ending(frame geom.Matrix, style ast.PdfName, tip geom.Point, s
 	case "Butt":
 		polygon(false, at(x, y+h), at(x, y-h))
 	case "Slash":
-		// A short line through the tip, 30 degrees clockwise from the
-		// perpendicular (Table 176).
+		// A short line through the tip, about 27 degrees clockwise from the
+		// perpendicular, for the 30 of Table 176.
 		off := float64(h * detmath.Cos(math.Pi/3))
 		polygon(false, at(x-off, y-h), at(x+off, y+h))
 	}
@@ -708,17 +733,17 @@ func (d *drawing) pathBounds() geom.Rect {
 	return out
 }
 
-// appearance serialises the drawing as a form XObject in default user space:
+// appearance returns the form XObject in default user space that body, the
+// drawing's content, makes:
 // its /BBox is the clip and Algorithm 8.1 maps it onto itself. An opacity
 // below 1 or the Multiply blend mode paints the drawing into a transparency
 // group (ISO 32000-1, 11.6.6) composited with them, so a filled and stroked
 // shape is not darkened where its paints overlap.
-func (d *drawing) appearance(rect geom.Rect) Appearance {
+func (d *drawing) appearance(rect geom.Rect, body []byte) Appearance {
 	bbox := ast.PdfArray{
 		ast.PdfReal(d.clip.Min.X), ast.PdfReal(d.clip.Min.Y),
 		ast.PdfReal(d.clip.Max.X), ast.PdfReal(d.clip.Max.Y),
 	}
-	body := d.content()
 	resources := ast.PdfDict{}
 	if d.opacity < 1 || d.multiply {
 		bm := ast.PdfName("Normal")
@@ -852,8 +877,8 @@ func appendPoint(c []byte, p geom.Point) []byte {
 	return appendNum(c, p.Y)
 }
 
-// appendNum writes v with at most four decimals, a hundredth of a pixel at
-// 2400 dpi.
+// appendNum writes v with at most four decimals, finer than a hundredth of a
+// pixel at 2400 dpi.
 func appendNum(c []byte, v float64) []byte {
 	return strconv.AppendFloat(c, math.Round(v*1e4)/1e4, 'f', -1, 64)
 }
@@ -948,9 +973,9 @@ func readBorder(ctx context.Context, doc *document.Document, dict ast.PdfDict) b
 }
 
 // readDash reads a dash array (ISO 32000-1, 8.4.3.6): nil, a solid line,
-// when it is not numbers, holds a negative one, or is all zeros.
+// when it is not numbers, holds a negative one or is all zeros.
 func readDash(ctx context.Context, doc *document.Document, obj ast.PdfObject) []float64 {
-	v, ok := readNumbers(ctx, doc, obj, maxDashEntries)
+	v, ok := readNumbers(ctx, doc, obj, math.MaxInt)
 	if !ok || len(v) == 0 {
 		return nil
 	}
@@ -1025,7 +1050,7 @@ func readNumber(ctx context.Context, doc *document.Document, obj ast.PdfObject, 
 		return def
 	}
 	f, ok := document.Number(r)
-	if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
+	if !ok || !numeric.Finite(f) {
 		return def
 	}
 	return f
@@ -1051,7 +1076,7 @@ func readNumbers(ctx context.Context, doc *document.Document, obj ast.PdfObject,
 			return nil, false
 		}
 		f, ok := document.Number(r)
-		if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
+		if !ok || !numeric.Finite(f) {
 			return nil, false
 		}
 		out[i] = f
@@ -1066,6 +1091,17 @@ func points(v []float64) []geom.Point {
 		out[i] = geom.Point{X: v[2*i], Y: v[2*i+1]}
 	}
 	return out
+}
+
+// polyline returns the open path through pts, at least one, which keeps pts as
+// its points. Both its arrays are sized once, the steps with room for a Close.
+func polyline(pts []geom.Point) geom.Path {
+	ops := make([]geom.Op, len(pts), len(pts)+1)
+	ops[0] = geom.MoveTo
+	for i := 1; i < len(ops); i++ {
+		ops[i] = geom.LineTo
+	}
+	return geom.Path{Ops: ops, Pts: pts}
 }
 
 // segmentFrame returns the rotation and translation that maps (along,

@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/stroke"
@@ -29,13 +30,13 @@ const strokeTolerance = 1.0 / 4000
 
 // strokeOutline returns the outline of ops stroked with s (SVG 1.1, 11.4),
 // to be filled with the nonzero rule, in ops' coordinates, nil when the
-// stroke paints nothing. It reports false for an outline of more points than
-// the stroker makes.
-func strokeOutline(ops []typeset.PathOp, s *typeset.Stroke) ([]typeset.PathOp, bool) {
+// stroke paints nothing. The error is a refusal of mem, which cannot hold the
+// outline, or [stroke.ErrTooComplex] without a budget.
+func strokeOutline(mem *limits.Budget, ops []typeset.PathOp, s *typeset.Stroke) ([]typeset.PathOp, error) {
 	b := opsBBox(ops)
 	diag := detmath.Hypot(b.x1-b.x0, b.y1-b.y0) + s.Width
 	if !b.ok || !numeric.PositiveFinite(diag) {
-		return nil, true
+		return nil, nil
 	}
 	miter := s.Miter
 	if miter == 0 {
@@ -45,26 +46,22 @@ func strokeOutline(ops []typeset.PathOp, s *typeset.Stroke) ([]typeset.PathOp, b
 		Width: s.Width, Cap: stroke.Cap(s.Cap), Join: stroke.Join(s.Join), MiterLimit: miter,
 		Dash: s.Dash, DashPhase: s.DashPhase,
 	}
-	out, err := stroke.Outline(toGeom(ops), st, geom.Identity, diag*strokeTolerance)
-	if err != nil {
-		return nil, !errors.Is(err, stroke.ErrTooComplex)
+	out, err := stroke.Outline(mem, toGeom(ops), st, geom.Identity, diag*strokeTolerance)
+	if limits.Stops(err) || errors.Is(err, stroke.ErrTooComplex) {
+		return nil, err
 	}
-	return fromGeom(out, geom.Identity), true
+	if err != nil {
+		return nil, nil //nolint:nilerr // A stroke of no finite outline paints nothing.
+	}
+	return fromGeom(out, geom.Identity), nil
 }
 
 // emitStrokeOutline paints the stroke s of ops with outline, a gradient or a
-// pattern, as the fill of the stroke's outline. A stroke whose outline takes
-// too many points, as one of millions of dashes does, is stroked in one
-// colour instead, with a warning.
+// pattern, as the fill of the stroke's outline.
 func (r *renderer) emitStrokeOutline(sk sink, ops []typeset.PathOp, s *typeset.Stroke, outline *typeset.Fill) {
-	o, ok := strokeOutline(ops, s)
-	if !ok {
-		r.d.warn(warn.LimitReached, warn.Approximated, "a stroke too detailed for its gradient or its pattern is drawn in one colour")
-		c := *s
-		if c.Color = outline.Color; outline.Shading != nil {
-			c.Color = middleColor(outline.Shading.Stops)
-		}
-		r.emit(sk, &typeset.Path{Ops: ops, Stroke: &c})
+	o, err := strokeOutline(r.d.mem, ops, s)
+	if err != nil {
+		r.err, r.full = err, true
 		return
 	}
 	if len(o) > 0 {
@@ -222,7 +219,11 @@ func (r *renderer) runOutline(t *typeset.Text) []typeset.PathOp {
 			charged += n
 		}
 		p, fm, err := f.glyph(r.ctx, int(g.GID))
-		if err != nil || p.Empty() {
+		if err != nil {
+			r.d.warn(warn.TextNotLaidOut, warn.Omitted, fmt.Sprintf("a glyph drawn as an outline was left out: %v", err))
+			continue
+		}
+		if p.Empty() {
 			continue
 		}
 		// Text space is y upward at one unit per em; the run's space is y

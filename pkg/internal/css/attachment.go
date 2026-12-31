@@ -21,7 +21,7 @@ var attachments = map[string]Attachment{"scroll": AttachScroll, "fixed": AttachF
 // attachmentProp defines background-attachment, an attachment a layer.
 func attachmentProp() propDef {
 	return bgListProp("background-attachment", func(v []token, _ *declCtx) (any, bool) {
-		return bgList(v, func(p []token) (Attachment, bool) {
+		return layerList(v, func(p []token) (Attachment, bool) {
 			k, ok := keyword(p)
 			a, known := attachments[k]
 			return a, ok && known

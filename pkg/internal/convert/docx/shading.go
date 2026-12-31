@@ -81,13 +81,7 @@ func (d *document) shadePattern(e *ooxml.Element) string {
 			fill = css.Color{R: 1, G: 1, B: 1, A: 1}
 		}
 	}
-	return shadeScheme + val + "/" + hexOf(pat) + "/" + hexOf(fill)
-}
-
-// hexOf writes c as six hexadecimal digits.
-func hexOf(c css.Color) string {
-	b := func(v float64) int { return int(math.Round(max(0, min(1, v)) * 255)) }
-	return fmt.Sprintf("%02X%02X%02X", b(c.R), b(c.G), b(c.B))
+	return shadeScheme + val + "/" + hexColor(pat) + "/" + hexColor(fill)
 }
 
 // shadeTiles caches the tiles of a conversion by URL: every cell of one
@@ -179,7 +173,7 @@ func diagonalsURL(down, up *borderSpec) string {
 		if b == nil || b.Style == css.BorderNone || b.Style == css.BorderHidden || b.Width <= 0 {
 			return ""
 		}
-		return hexOf(b.Color) + "/" + strconv.FormatFloat(b.Width, 'g', -1, 64)
+		return hexColor(b.Color) + "/" + strconv.FormatFloat(b.Width, 'g', -1, 64)
 	}
 	a, b := spec(down), spec(up)
 	if a == "" && b == "" {
@@ -189,8 +183,8 @@ func diagonalsURL(down, up *borderSpec) string {
 }
 
 // maxDiagonalWidth bounds the width of a diagonal border in points.
-// Anti-DoS guard, not spec-mandated: the widest border Word draws, a
-// triple line of sz 96, is 60 points.
+// Anti-DoS guard, not spec-mandated: the widest border Word's interface
+// offers, a triple line of sz 96, is 60 points.
 const maxDiagonalWidth = 64
 
 // diagonals returns the picture of the diagonals rest names, after

@@ -71,14 +71,14 @@ func TestRender_NestedPastTheParser(t *testing.T) {
 	t.Parallel()
 	for name, mark := range map[string][2]string{"quotes": {"> ", ""}, "links": {"[", "](u)"}} {
 		for depth, fails := range map[int]bool{20: false, 100: true} {
-			body, _, err := render(t.Context(), []byte(strings.Repeat(mark[0], depth)+"deepest"+strings.Repeat(mark[1], depth)+"\n\nafter\n"))
-			if errors.Is(err, limits.ErrInputTooLarge) != fails || !fails && !bytes.Contains(body, []byte("deepest")) {
+			out, err := render(t.Context(), []byte(strings.Repeat(mark[0], depth)+"deepest"+strings.Repeat(mark[1], depth)+"\n\nafter\n"))
+			if errors.Is(err, limits.ErrInputTooLarge) != fails || !fails && !bytes.Contains(out.body, []byte("deepest")) {
 				t.Errorf("%s, %d deep: %v", name, depth, err)
 			}
 		}
 	}
 	// Empty ones a few levels deep are no sign of it.
-	if _, _, err := render(t.Context(), []byte("- \n- a\n  - \n\n> \n")); err != nil {
+	if _, err := render(t.Context(), []byte("- \n- a\n  - \n\n> \n")); err != nil {
 		t.Errorf("empty items: %v", err)
 	}
 }
@@ -91,7 +91,7 @@ func TestRender_ChargesTheParsersCopies(t *testing.T) {
 	want := parseCost(src)
 	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{})
 	defer done()
-	if _, _, err := render(ctx, src); err != nil || mem.Peak() < want || want < 10*int64(len(src)) {
+	if _, err := render(ctx, src); err != nil || mem.Peak() < want || want < 10*int64(len(src)) {
 		t.Errorf("%v, a peak of %d bytes for %d of source, want %d or more", err, mem.Peak(), len(src), want)
 	}
 }
@@ -100,7 +100,7 @@ func TestDefaultTemplate_WrapsTheRendererOutput(t *testing.T) {
 	t.Parallel()
 	for _, src := range samples {
 		got := toHTML(t, []byte(src))
-		body := md.ToHTML([]byte(src), nil, nil)
+		body := md.ToHTML([]byte(src), newParser(), nil)
 		head, rest, ok := bytes.Cut(got, []byte("<body>"))
 		if !ok || !bytes.HasPrefix(head, []byte(`<!doctype html><html><head><meta charset="utf-8"><title>`)) {
 			t.Errorf("%q: wrapper %q", src, head)
@@ -109,6 +109,28 @@ func TestDefaultTemplate_WrapsTheRendererOutput(t *testing.T) {
 		if want := append(append([]byte{}, body...), "</body></html>"...); !bytes.Equal(rest, want) {
 			t.Errorf("%q: body\n%s\nwant\n%s", src, rest, want)
 		}
+	}
+}
+
+// TestRender_Extensions locks what the parser's extensions make of ordered
+// lists that start past 1 and of dollar signs.
+func TestRender_Extensions(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, src, want string }{
+		{"list from 5", "5. five\n6. six\n", "<ol start=\"5\">\n<li>five</li>\n<li>six</li>\n</ol>\n"},
+		{"list from 3 with parentheses", "3) three\n4) four\n", "<ol start=\"3\">\n<li>three</li>\n<li>four</li>\n</ol>\n"},
+		{"list from 1", "1. one\n1. two\n", "<ol>\n<li>one</li>\n<li>two</li>\n</ol>\n"},
+		{"prices", "$5 and $6\n", "<p>$5 and $6</p>\n"},
+		{"a formula in a line", "so $E = mc^2$ holds\n", "<p>so $E = mc^2$ holds</p>\n"},
+		{"dollars around a formatted word", "$5 and *more* than $6\n", "<p>$5 and <em>more</em> than $6</p>\n"},
+		{"a formula block", "$$\na \\\\\n- b\n$$\n", "<p><span class=\"math display\">\\[\na \\\\\n- b\n\\]</span></p>"},
+	} {
+		if out, err := render(t.Context(), []byte(tt.src)); err != nil || string(out.body) != tt.want {
+			t.Errorf("%s: %v\n%s\nwant\n%s", tt.name, err, out.body, tt.want)
+		}
+	}
+	if out, err := render(t.Context(), []byte("# From $5 to $6\n")); err != nil || out.title != "From $5 to $6" {
+		t.Errorf("title %q, %v", out.title, err)
 	}
 }
 
@@ -309,6 +331,7 @@ func TestConvert_ReadsMarkdownInAnotherEncoding(t *testing.T) {
 	}{
 		"utf-8":               {"# caf\xc3\xa9\n", "", "café", "café", ""},
 		"utf-8 with bom":      {"\xef\xbb\xbf# caf\xc3\xa9\n", "", "café", "café", ""},
+		"utf-16":              {"#\x00 \x00c\x00a\x00f\x00\xe9\x00\n\x00", "", "café", "café", "the text"},
 		"windows-1252":        {"# caf\xe9\n", "", "café", "café", "the text"},
 		"a windows-1252 file": {"# ok\n", `{{ toHTML "latin.md" }}`, "", "café", "latin.md"},
 		"a file with a bom":   {"", `<title>{{ .Title }}</title>{{ toHTML "bom.md" }}`, "Bom", "Bom", ""},

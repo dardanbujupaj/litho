@@ -89,11 +89,9 @@ type Options struct {
 // ctx's budget, limits.ErrTooManyPages past MaxPages, the
 // budget's refusal, and ctx's error when ctx ends first.
 //
-// A page of a TIFF file that does not read or passes the pixel cap is left
-// out with a warning when another prints, and counts against MaxPages all
-// the same. A picture past the pixel cap that cannot be read reduced fails
-// when the file holds nothing else to print, where a document that holds it
-// leaves it out.
+// A page of a TIFF file that does not read is left out with a warning when
+// another prints, and counts against MaxPages all the same. A picture or a page
+// past the pixel cap that cannot be read reduced ends the conversion.
 func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (*typeset.Document, error) {
 	data, err := office.ReadAll(ctx, src, o.MaxInputBytes)
 	if err != nil {
@@ -116,7 +114,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 			return nil, err
 		}
 	case imagefile.PNG, imagefile.JPEG, imagefile.GIF, imagefile.WebP, imagefile.BMP, imagefile.TIFF, imagefile.JPEG2000, imagefile.ICO:
-		info, err := imagefile.Read(ctx, data, format, imagefile.Options{
+		info, err := imagefile.Read(imagefile.Labelled(ctx, "the picture"), data, format, imagefile.Options{
 			PDF14:       o.Version == typeset.Version14,
 			MaxPictures: maxPages,
 			Warn:        c.fileWarning,
@@ -203,13 +201,13 @@ func (c *converter) addPage(ctx context.Context, p *typeset.Page, fig *typeset.S
 	return nil
 }
 
-// flush hands the last page to the sink.
 // fitted reports whether a page takes its picture's size rather than the
 // options' paper: such a page is [typeset.Page.Fitted].
 func (c *converter) fitted() bool {
 	return c.opts.PageWidth <= 0 || c.opts.PageHeight <= 0
 }
 
+// flush hands the last page to the sink.
 func (c *converter) flush(ctx context.Context) error {
 	if c.opts.Sink == nil || c.pending == nil {
 		return nil

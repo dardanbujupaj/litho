@@ -173,7 +173,10 @@ func TestResolveMergeBookmarks_Reconstruct(t *testing.T) {
 	}
 
 	// Ten pages precede this source in the output.
-	got := resolveMergeBookmarks(context.Background(), sources, []int{10}, cfg)
+	got, err := resolveMergeBookmarks(context.Background(), sources, []int{10}, cfg)
+	if err != nil {
+		t.Fatalf("resolveMergeBookmarks: %v", err)
+	}
 
 	if len(askedPage) != 1 || askedPage[0] != 1 {
 		t.Errorf("provider asked for pages %v, want [1]: merge reads SOURCE-LOCAL numbers", askedPage)

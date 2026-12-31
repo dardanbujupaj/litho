@@ -1,6 +1,7 @@
 package mutations
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // clipRedact redacts theTextRegion of a page carrying annots and objects,
@@ -212,5 +215,32 @@ func TestRedactRegions_RemovesThePopupOfARemovedAnnotation(t *testing.T) {
 				t.Errorf("the reply keeps /RT: %v", reply)
 			}
 		})
+	}
+}
+
+// TestAnnotationStraddlesPastTheLimit checks that an annotation too long to draw
+// under MaxStreamBytes, whose place is not known, is an error and not one that
+// lies clear of the region.
+func TestAnnotationStraddlesPastTheLimit(t *testing.T) {
+	t.Parallel()
+	points := make(ast.PdfArray, 0, 40_000)
+	for range 10_000 {
+		points = append(points, ast.PdfInt(0), ast.PdfInt(0), ast.PdfInt(500), ast.PdfInt(700))
+	}
+	ink := ast.PdfDict{
+		"Type": ast.PdfName("Annot"), "Subtype": ast.PdfName("Ink"), "InkList": ast.PdfArray{points},
+		"Rect": ast.PdfArray{ast.PdfInt(0), ast.PdfInt(0), ast.PdfInt(1), ast.PdfInt(1)},
+	}
+	region := [][4]float64{{200, 200, 300, 300}}
+	data := objsPDF("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>")
+	for limit, refused := range map[int64]bool{1 << 16: true, 0: false} {
+		doc, err := document.NewDocument(t.Context(), bytes.NewReader(data), int64(len(data)), nil, document.WithLimits(models.Limits{MaxStreamBytes: limit}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		straddles, err := AnnotationStraddles(t.Context(), doc, ink, 0, region)
+		if refused && (limits.Field(err) != "MaxStreamBytes" || straddles) || !refused && (err != nil || !straddles) {
+			t.Errorf("AnnotationStraddles() = %t, %v with MaxStreamBytes %d", straddles, err, limit)
+		}
 	}
 }

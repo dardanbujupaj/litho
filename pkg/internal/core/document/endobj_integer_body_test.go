@@ -35,7 +35,7 @@ func TestValidateEndobjFormat_IntegerBody(t *testing.T) {
 		{3, []string{"compliance: obj 3: endobj not preceded by EOL marker (0x20)"}},
 		{4, nil},
 	} {
-		got := headerMessages(t, doc.ValidateObjectHeaderFormat(offsets[tc.objNum], tc.objNum))
+		got := headerMessages(t, doc.ValidateObjectHeaderFormat(t.Context(), offsets[tc.objNum], tc.objNum))
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("object %d reports %q, want %q", tc.objNum, got, tc.want)
 		}

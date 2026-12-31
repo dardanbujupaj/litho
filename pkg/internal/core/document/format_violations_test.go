@@ -48,7 +48,6 @@ func formatViolationDoc(data []byte, offsets []int64) *Document {
 			Trailer: ast.PdfDict{"Size": ast.PdfInt(len(offsets)), "Root": ast.PdfIndirectRef{ObjectNum: 1}},
 		},
 		fontCache:    make(map[int]any),
-		cmapCache:    make(map[int]any),
 		maxCacheSize: 50_000,
 		Logger:       NopLogger(),
 	}

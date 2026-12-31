@@ -45,7 +45,7 @@ func TestConvert_ValidatesEveryOption(t *testing.T) {
 		"no room across":            FromMarkdown(src(), fonts, WithMargins(0, 300, 0, 300)),
 		"no room down":              FromText(src(), fonts, WithMargins(500, 0, 500, 0)),
 		"zero font size":            FromText(src(), fonts, WithFontSize(0)),
-		"font size past the limit":  FromText(src(), fonts, WithFontSize(1001)),
+		"font size past the limit":  FromText(src(), fonts, WithFontSize(1441)),
 		"zero line height":          FromText(src(), fonts, WithLineHeight(0)),
 		"line height past limit":    FromText(src(), fonts, WithLineHeight(101)),
 		"NaN line height":           FromText(src(), fonts, WithLineHeight(math.NaN())),

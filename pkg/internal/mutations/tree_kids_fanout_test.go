@@ -55,16 +55,16 @@ func TestTreeWalks_SharedKidsArrayFanOut(t *testing.T) {
 		{"CollectEmbeddedFileEntries", func(t *testing.T) error {
 			doc, alloc := newMutationDoc(t, sharedKidsTreePDF())
 			var out []EFEntry
-			CollectEmbeddedFileEntries(context.Background(), alloc, doc, root, 0, &out)
+			CollectEmbeddedFileEntries(context.Background(), alloc, doc, root, &out)
 			if len(out) != 1 {
 				return fmt.Errorf("collected %d entries, want 1", len(out))
 			}
 			return nil
 		}},
-		{"collectSourceEmbeddedFiles", func(t *testing.T) error {
+		{"CollectEmbeddedFileEntries of a source", func(t *testing.T) error {
 			doc, _ := newMutationDoc(t, sharedKidsTreePDF())
 			var out []EFEntry
-			collectSourceEmbeddedFiles(context.Background(), doc, root, 0, &out)
+			CollectEmbeddedFileEntries(context.Background(), nil, doc, root, &out)
 			if len(out) != 1 {
 				return fmt.Errorf("collected %d entries, want 1", len(out))
 			}
@@ -95,7 +95,7 @@ func TestTreeWalks_SharedKidsArrayFanOut(t *testing.T) {
 		{"structPrune.parentTree", func(t *testing.T) error {
 			doc, alloc := newMutationDoc(t, sharedKidsTreePDF())
 			p := newStructPrune(alloc, doc, func(ast.PdfIndirectRef) bool { return false }, nil, false)
-			p.parentTree(context.Background(), root, 0)
+			p.parentTree(context.Background(), root)
 			return nil
 		}},
 	}

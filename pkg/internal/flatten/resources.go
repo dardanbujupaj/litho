@@ -11,7 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
 )
 
@@ -262,9 +261,9 @@ func (f *flattener) neutralPattern(ctx context.Context, obj ast.PdfObject, keep 
 // textForm returns a copy of the form XObject the Do op names, against
 // resources, that holds only its text: the content a region's image takes
 // over is gone, and its text stays text (see [Region]). The copy of a form
-// is made once. A form deeper than the form-depth budget, or one that paints
-// itself where it recurses, both of which the renderer skips, gives the zero
-// reference: nothing to draw.
+// is made once. A form that paints itself where it recurses, which the renderer
+// skips, and one deeper than [maxFormDepth], which no page the run renders
+// holds, give the zero reference: nothing to draw.
 //
 // hides says which colours the Do paints under a constant alpha of 0. A
 // transparency group composites whole under the alpha in force at its Do
@@ -289,7 +288,7 @@ func (f *flattener) textForm(ctx context.Context, op content.Operation, resource
 			return copied, nil
 		}
 	}
-	if depth > limits.WithDefaults(f.doc.Limits()).MaxFormDepth {
+	if depth > maxFormDepth {
 		return ast.PdfIndirectRef{}, nil
 	}
 	if isRef {
@@ -320,7 +319,7 @@ type copyKey struct {
 // with them. The copy has no transparency group, and its graphics states set
 // no transparency.
 func (f *flattener) copyTextForm(ctx context.Context, stream ast.PdfStream, parent ast.PdfDict, depth int, hides paints) (ast.PdfIndirectRef, error) {
-	data, err := f.doc.DecodeStream(ctx, stream)
+	data, err := f.doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return ast.PdfIndirectRef{}, fmt.Errorf("decoding a form showing text: %w", err)
 	}

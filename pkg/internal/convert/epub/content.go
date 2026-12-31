@@ -1,6 +1,7 @@
 package epub
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/url"
@@ -57,6 +58,24 @@ func parseContent(ctx context.Context, data []byte) (*dom.Node, []typeset.Warnin
 	}
 	return doc, guessed, nil
 }
+
+// isBinary reports whether data, the content document of a book, is a file of
+// another kind that no parser reads as text: a PDF file, or one that holds a
+// zero byte in its first [binaryLook] and is not UTF-16.
+func isBinary(data []byte) bool {
+	if bytes.HasPrefix(data, []byte("%PDF-")) {
+		return true
+	}
+	if len(data) >= 2 && (data[0] == 0 || data[1] == 0 || data[0] == 0xFE && data[1] == 0xFF || data[0] == 0xFF && data[1] == 0xFE) {
+		return false
+	}
+	return bytes.IndexByte(data[:min(binaryLook, len(data))], 0) >= 0
+}
+
+// binaryLook is how many bytes [isBinary] reads: the header of a picture, a sound
+// or an archive holds a zero byte there. A text may hold one further on, or be
+// padded with them.
+const binaryLook = 64
 
 // newElement returns an element of the HTML namespace.
 func newElement(a atom.Atom, attrs ...dom.Attribute) *dom.Node {

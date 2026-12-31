@@ -58,7 +58,7 @@ func (p *pageWriter) measure(ctx context.Context, f Fragment) error {
 	if parent == nil {
 		return nil
 	}
-	t := multiply(Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y}, p.ctm)
+	t := Translate(p.off.X, p.off.Y).Then(p.ctm)
 	b := newBounds()
 	known := true
 	if v, ok := f.(*Text); ok {
@@ -91,9 +91,8 @@ func (p *pageWriter) measure(ctx context.Context, f Fragment) error {
 }
 
 // runBounds adds to b the box of the run v under t, false when its face
-// gives no glyph box: the face's glyph box at the run's first and last
-// glyph positions, as [pageWriter.textBounds] places it at each glyph,
-// spanned once in text space and mapped as one rectangle.
+// gives no glyph box: the box [pageWriter.textBounds] spans over the run's
+// glyphs in the run's coordinates, mapped by t as one rectangle.
 func (p *pageWriter) runBounds(ctx context.Context, b *bounds, v *Text, t Matrix) (bool, error) {
 	if len(v.Glyphs) == 0 {
 		return true, nil

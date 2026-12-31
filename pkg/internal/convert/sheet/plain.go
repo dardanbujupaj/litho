@@ -116,13 +116,16 @@ type plainGroup struct {
 
 // plainRegion adds the cells of the region rg, nil for one the layout engine
 // lays out, to the page's plain text, clipped to the region's box of height
-// h, and an element for each.
+// h, and, on a tagged page, an element for each.
 func (b *pageBuilder) plainRegion(rg *region, h float64, cells []*plainCell) {
 	content := make([]typeset.Fragment, len(cells))
 	groups := make([]typeset.Group, len(cells))
 	paths := make([]typeset.Path, len(cells))
 	texts := make([][1]typeset.Fragment, len(cells))
 	holes := 0
+	if !b.untagged {
+		b.plainAt, b.plainElems = slices.Grow(b.plainAt, len(cells)), slices.Grow(b.plainElems, len(cells))
+	}
 	for i, c := range cells {
 		if c == nil {
 			holes++
@@ -137,13 +140,13 @@ func (b *pageBuilder) plainRegion(rg *region, h float64, cells []*plainCell) {
 			content[i] = c.text
 			continue
 		}
-		paths[i] = typeset.Path{Ops: rectOps(c.clip.X, c.clip.Y, c.clip.Width, c.clip.Height), Fill: &plainFill}
+		paths[i] = typeset.Path{Ops: typeset.RectOps(c.clip), Fill: &plainFill}
 		texts[i][0] = c.text
 		groups[i] = typeset.Group{Transform: typeset.Identity, Clip: &paths[i], Opacity: 1, Content: texts[i][:]}
 		content[i] = &groups[i]
 	}
 	b.plain = append(b.plain, plainGroup{holes: holes, group: &typeset.Group{
-		Transform: typeset.Identity, Clip: &typeset.Path{Ops: rectOps(rg.x0, rg.y0, max(rg.w, 0.01), h), Fill: &plainFill},
+		Transform: typeset.Identity, Clip: &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: rg.x0, Y: rg.y0, Width: max(rg.w, 0.01), Height: h}), Fill: &plainFill},
 		Opacity: 1, Content: content,
 	}})
 }
@@ -186,7 +189,7 @@ func (b *pageBuilder) plainFragments() []typeset.Fragment {
 // shape, it stands under the plain text, whole.
 func (b *pageBuilder) plainPage(height float64, laid []typeset.Fragment) []typeset.Fragment {
 	page := &typeset.Group{
-		Transform: typeset.Identity, Clip: &typeset.Path{Ops: rectOps(0, 0, max(b.dataW, 1), height), Fill: &plainFill},
+		Transform: typeset.Identity, Clip: &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: max(b.dataW, 1), Height: height}), Fill: &plainFill},
 		Opacity: 1,
 	}
 	regions, ok := b.laidRegions(laid)
@@ -260,12 +263,45 @@ const (
 	longText     = 4096
 )
 
-// para returns the text s shaped in the font f, the last one shaped when it
-// is asked again: a cell's text is measured, then set. It is nil for a text
-// that cannot be shaped.
+// maxShapedTexts caps the texts a measurer keeps shaped, of maxShapedLen
+// bytes at most each: about 2 MB. Anti-DoS guard, not spec-mandated: a full
+// set is emptied and fills again.
+const (
+	maxShapedTexts = 1 << 10
+	maxShapedLen   = 32
+)
+
+// keeps reports whether the texts of the font f, of that key, may be shaped
+// once for many cells. The report of the fonts names the family that drew most
+// of a missing one's characters ([text.Substitution]), and shaping counts them:
+// the count decides nothing for a family that is there, or one that a
+// metric-compatible family alone stands in for.
+func (m *measurer) keeps(f font, key string) bool {
+	if ok, known := m.repeats[key]; known {
+		return ok
+	}
+	var missing text.Substitutions
+	_, _, err := m.fonts.Recording(&missing).Shape(m.ctx, []text.ParagraphRun{{Text: "0", Style: m.textStyle(f)}}, text.ParagraphOptions{Direction: text.LeftToRight})
+	ok := err == nil && !slices.ContainsFunc(missing.List(), func(s text.Substitution) bool { return !s.Compatible })
+	if m.repeats == nil {
+		m.repeats = map[string]bool{}
+	}
+	if len(m.repeats) < maxMeasureStyles {
+		m.repeats[key] = ok
+	}
+	return ok
+}
+
+// para returns the text s shaped in the font f, once for the last one shaped,
+// as a cell's text is measured, then set, and for the short ones it keeps, as
+// many cells hold the same text. It is nil for a text that cannot be shaped.
 func (m *measurer) para(f font, s string) (*text.Paragraph, text.Report) {
 	k := measureKey{font: m.key(f), text: s}
-	if m.last == nil || m.lastKey != k {
+	if m.last != nil && m.lastKey == k {
+		return m.last, m.lastReport
+	}
+	kept, ok := m.shaped[k]
+	if !ok {
 		fonts := m.fonts
 		if len(f.families) > 0 && symbolfont.Recodes(f.families[0]) {
 			// The layout sets it, in the face that draws the symbols
@@ -277,13 +313,20 @@ func (m *measurer) para(f font, s string) (*text.Paragraph, text.Report) {
 			return nil, text.Report{}
 		}
 		p.Release()
-		mem := limits.BudgetFrom(m.ctx)
-		mem.Release(m.lastCost)
-		m.lastCost = 0
-		if cost := int64(p.Len()) * keptRuneCost; p.Len() >= longText && mem.Take(1, cost, "text being measured") {
-			m.lastCost = cost
+		kept = shapedText{p: p, report: rep}
+		if len(s) <= maxShapedLen && m.keeps(f, k.font) {
+			if m.shaped == nil || len(m.shaped) >= maxShapedTexts {
+				m.shaped = map[measureKey]shapedText{}
+			}
+			m.shaped[k] = kept
 		}
-		m.last, m.lastKey, m.lastReport = p, k, rep
 	}
+	mem := limits.BudgetFrom(m.ctx)
+	mem.Release(m.lastCost)
+	m.lastCost = 0
+	if cost := int64(kept.p.Len()) * keptRuneCost; kept.p.Len() >= longText && mem.Take(1, cost, "text being measured") {
+		m.lastCost = cost
+	}
+	m.last, m.lastKey, m.lastReport = kept.p, k, kept.report
 	return m.last, m.lastReport
 }

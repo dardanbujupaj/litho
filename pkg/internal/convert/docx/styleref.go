@@ -36,8 +36,8 @@ func (r *styleRefs) setAnchors(anchors map[string]typeset.Dest) {
 }
 
 // refIndex is the paragraphs of one style that landed, by page, for the
-// lookups of [styleRefs.onPage]: each field of each page asks, so that a
-// scan of every paragraph a field costs the product of the fields, the
+// lookups of [styleRefs.onPage]: each field of each page asks, and a scan
+// of every paragraph for each would cost the product of the fields, the
 // pages and the paragraphs.
 type refIndex struct {
 	// byPage holds the paragraphs' pages and their indexes in
@@ -159,12 +159,7 @@ func parseStyleRef(instr string) (styleRef, bool) {
 //     SECTIONPAGES fields.
 func (d *document) scanStyleRefs() {
 	names := map[string]bool{}
-	rels, err := d.pkg.Relationships(d.ctx, d.main)
-	if err != nil {
-		// A package whose main part's relationships do not read has no
-		// header to scan; the sections say so as they read them.
-		d.stop(err)
-	}
+	rels, _ := d.pkg.Relationships(d.ctx, d.main) // the package reports a part that does not parse
 	for _, rel := range rels {
 		if rel.External || rel.Type != ooxml.RelHeader && rel.Type != ooxml.RelFooter {
 			continue

@@ -27,12 +27,13 @@ type Grid struct {
 // largest resolution at most the rule's at which morph is a whole number
 // of pixels: [effect.Dilate] and [effect.Erode] move by whole pixels, and
 // a rounded distance would move the edge by up to half a pixel. It
-// returns false for an area too small to draw.
+// returns false for a box with a coordinate that is not finite, or a side
+// that is not positive.
 func PlanGrid(box typeset.Rect, sigma, morph float64) (g Grid, reduced, ok bool) {
 	if !usable(box) {
 		return Grid{}, false, false
 	}
-	res, ok := effect.Plan(sigma, box.Width, box.Height)
+	res, ok := plan(sigma, box.Width, box.Height)
 	if !ok {
 		return Grid{}, false, false
 	}
@@ -42,6 +43,25 @@ func PlanGrid(box typeset.Rect, sigma, morph float64) (g Grid, reduced, ok bool)
 	}
 	box.Width, box.Height = float64(res.W)/res.Scale, float64(res.H)/res.Scale
 	return Grid{Box: box, W: res.W, H: res.H, Unit: res.Scale}, res.Reduced, true
+}
+
+// planSide is the longest side, in points, [effect.Plan] gives a grid.
+const planSide = 1 << 20
+
+// pastPlan returns how many times too long for [effect.Plan] the longer of
+// two sides is, 1 for sides it takes. Sides past it always meet the
+// engine's surface cap, whatever the scale: a grid planned over the sides
+// divided by the factor, its scale divided by it too, is theirs.
+func pastPlan(w, h float64) float64 {
+	return max(w/planSide, h/planSide, 1)
+}
+
+// plan is [effect.Plan] for sides of any length.
+func plan(sigma, w, h float64) (effect.Resolution, bool) {
+	far := pastPlan(w, h)
+	res, ok := effect.Plan(sigma/far, w/far, h/far)
+	res.Scale /= far
+	return res, ok
 }
 
 // Fit takes g's pixels from pixels and returns it, or a coarser grid over the
@@ -106,7 +126,7 @@ func (g Grid) Coverage(ctx context.Context, paths []effect.Path, tr typeset.Matr
 	if err != nil {
 		return nil, err
 	}
-	if err := effect.Fill(ctx, cov, paths, mul(g.Pixels(), tr)); err != nil {
+	if err := effect.Fill(ctx, cov, paths, tr.Then(g.Pixels())); err != nil {
 		cov.Release()
 		return nil, err
 	}
@@ -173,7 +193,12 @@ func Straight(ctx context.Context, s *effect.Surface) (*image.NRGBA, error) {
 	img := image.NewNRGBA(image.Rect(0, 0, s.W, s.H))
 	for i := 0; i < len(s.Pix); i += 4 {
 		px, out := s.Pix[i:i+4:i+4], img.Pix[i:i+4:i+4]
-		if a := px[3]; a != 0 {
+		switch a := px[3]; a {
+		case 0:
+		case 255:
+			// Premultiplied by 1 is straight already.
+			out[0], out[1], out[2], out[3] = px[0], px[1], px[2], a
+		default:
 			out[0], out[1], out[2], out[3] = Unpremultiply(px[0], a), Unpremultiply(px[1], a), Unpremultiply(px[2], a), a
 		}
 	}

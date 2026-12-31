@@ -47,8 +47,8 @@ func (p *painter) embedded(b *box, box typeset.Rect) {
 		}
 		content = adoptAll(content, parent, 0)
 	}
-	clip := &typeset.Path{Ops: rectOps(typeset.Rect{Width: view.Width, Height: view.Height}), Fill: &typeset.Fill{}}
-	var f typeset.Fragment = &typeset.Group{Opacity: 1, Transform: typeset.Matrix{A: 1, D: 1, E: view.X, F: view.Y}, Clip: clip, Content: content}
+	clip := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: view.Width, Height: view.Height}), Fill: &typeset.Fill{}}
+	var f typeset.Fragment = &typeset.Group{Opacity: 1, Transform: typeset.Translate(view.X, view.Y), Clip: clip, Content: content}
 	if turn != nil {
 		f = &typeset.Group{Opacity: 1, Transform: *turn, Content: []typeset.Fragment{f}}
 	}
@@ -56,14 +56,21 @@ func (p *painter) embedded(b *box, box typeset.Rect) {
 	if p.mono >= 0 {
 		page = p.mono
 	}
-	c := p.holder(b, false)
-	c.kids = append(c.kids, &ditem{frag: f, y0: box.Y, y1: box.Y + box.Height, page: page})
+	draw := func() {
+		c := p.holder(b, false)
+		c.kids = append(c.kids, &ditem{frag: f, y0: box.Y, y1: box.Y + box.Height, page: page})
+	}
+	if curve := pictureCurve(b, box); curve != nil {
+		p.clipped(b, &typeset.Path{Ops: curve, Fill: &typeset.Fill{}}, draw)
+	} else {
+		draw()
+	}
 	if p.artifact {
 		return
 	}
 	cx, cy := box.X+float64(box.Width/2), box.Y+float64(box.Height/2)
 	for _, l := range doc.Links {
-		r, ok := intersect(l.Rect, typeset.Rect{Width: view.Width, Height: view.Height})
+		r, ok := l.Rect.Intersect(typeset.Rect{Width: view.Width, Height: view.Height})
 		if !ok {
 			continue
 		}

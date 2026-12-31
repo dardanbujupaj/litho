@@ -7,8 +7,9 @@ import (
 
 // fieldOf makes the drawing d, a form control of box rc on the sheet, the
 // form field of the page when one of regs holds it whole and it is not
-// laid out from the right: what stays on the page under its widget, in
-// the coordinates of the page's cells, and the elements of the control:
+// laid out from the right, and returns what stays on the page under its
+// widget, in the coordinates of the page's cells, and the elements of the
+// control:
 // the Form element of its widget, which holds the widget alone (ISO
 // 14289-1, 7.18.4), after a P element of what stays on the page, its
 // caption, when anything does. The field waits in b.fields until the page places it. It returns

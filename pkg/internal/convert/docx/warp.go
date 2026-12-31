@@ -2,7 +2,7 @@ package docx
 
 import (
 	"context"
-	"fmt"
+	"sync/atomic"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -42,7 +42,7 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 	if !(inner.Width > 0) || !(inner.Height > 0) {
 		return nil
 	}
-	if lanes := shape.WarpLanes(warp, inner); lanes == nil {
+	if lanes := d.warpLanes(warp, inner); lanes == nil {
 		if warp.Custom != nil || warp.Preset != "textNoShape" {
 			d.warn(warn.ContentUnsupported, warn.Approximated, "warped text of an unknown shape is drawn unwarped")
 		}
@@ -85,23 +85,28 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 			dy = inner.Height - e.Height
 		}
 	}
-	m := typeset.Matrix{A: 1, D: 1, E: inner.X, F: inner.Y + dy}
+	m := typeset.Translate(inner.X, inner.Y+dy)
 	fit := ooxml.OnOff(attrOr(bodyPr, "fromWordArt"), false)
 	text, notes, err := officefx.WarpText(d.ctx, res.Pages[0].Content, m, &officefx.Warp{Lanes: shape.WarpLanes(warp, inner), Fit: fit, Block: inner.Width, LinesOutside: true}, &d.outlines)
 	if err != nil {
 		d.stop(err)
 		return nil
 	}
-	if notes.Capped {
-		d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("warped text of more than %d glyphs is drawn unwarped", officefx.MaxWarpGlyphs))
+	d.warnWarp(notes)
+	// The picture keeps the text, its runs beside what a page that shows it
+	// is charged.
+	cost := typeset.ContentCost(text)
+	if err := d.mem.Charge(cost+typeset.TextHeld(&typeset.Page{Content: text}), "warped text"); err != nil {
+		d.stop(err)
+		return nil
 	}
-	if notes.Effects {
-		d.warn(warn.ContentUnsupported, warn.Omitted, "the effects of warped text are not drawn")
-	}
+	held := new(atomic.Int64)
+	held.Store(cost)
 	spPr := sp.Child(ooxml.NSWPS, "spPr")
 	g := ooxml.ParseGeometry(spPr)
 	n := d.vectorShape(st, g, ss, w, h)
 	paint := n.Picture.Vector
+	n.Picture.Held = held
 	n.Picture.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
 		out := paint(ctx, r)
 		if len(text) == 0 {
@@ -122,4 +127,23 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 		setTransform(n.Style, rot, fh, fv)
 	}
 	return n
+}
+
+// warpLanes returns the lanes of warp fitted to r, warning of those cut.
+func (d *document) warpLanes(warp *shape.TextWarp, r typeset.Rect) []shape.WarpLane {
+	lanes, cut := shape.WarpLanesCut(warp, r)
+	if cut {
+		d.warn(warn.LimitReached, warn.Approximated, shape.WarpCut)
+	}
+	return lanes
+}
+
+// warnWarp warns of what a warp of text left out.
+func (d *document) warnWarp(notes officefx.WarpNotes) {
+	if notes.Unwarped != "" {
+		d.warn(warn.LimitReached, warn.Approximated, notes.Unwarped)
+	}
+	if notes.Effects {
+		d.warn(warn.ContentUnsupported, warn.Omitted, "the effects of warped text are not drawn")
+	}
 }

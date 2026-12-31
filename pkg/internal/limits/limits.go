@@ -86,7 +86,10 @@ const DefaultMaxEmbeddedFileBytes = 50 << 20
 // set of its own, since a depth bound survives a cycle without detecting it.
 //
 // Text extraction, image listing, compliance validation and auto-tagging read
-// the same budget, so a form too deep for one of them is too deep for all.
+// the same budget, so a form too deep for one of them is too deep for all. The
+// calls that read a page's text, and the auto-tagging a caller asks for, fail on
+// one.
+// Rendering does not: it draws to [MaxFormDepthCeiling].
 // Compliance also counts a tiling pattern and a Type 3 glyph description as a
 // level. Real documents nest far shallower: a form invoking a form is already
 // uncommon.
@@ -101,8 +104,9 @@ const DefaultMaxEmbeddedFileBytes = 50 << 20
 //     depth 4, so image listing, which read 16 levels, lists the same images
 //     under this budget.
 //   - verapdf PDF_A-1b__veraPDF_test_suite_6-1-12-t08-pass-c.pdf: the only
-//     file the cap cuts short, a chain of 33 forms whose innermost form paints
-//     a rectangle and no text. Its sibling pass-a.pdf nests 9 deep.
+//     file past the cap, a chain of 33 forms whose innermost form paints a
+//     rectangle and no text: reading its text fails, and 33 reads it. Its
+//     sibling pass-a.pdf nests 9 deep.
 const DefaultMaxFormDepth = 10
 
 // DefaultMaxCachedObjects is the number of parsed objects a document keeps,
@@ -294,7 +298,8 @@ const (
 
 	// MaxFormDepthCeiling is 256, the depth guard of the page tree. Each level
 	// costs a few stack frames in every walk that reads it, which keeps the
-	// deepest walk far from the goroutine stack limit.
+	// deepest walk far from the goroutine stack limit. A render draws to this
+	// depth whatever MaxFormDepth says.
 	MaxFormDepthCeiling = 256
 
 	// MaxCachedObjectsCeiling is 8,388,607, the most indirect objects a PDF
@@ -458,6 +463,15 @@ func ScaleImageCap(l models.Limits, base int64) int64 {
 	return max(base*pixels/DefaultMaxImagePixels, 1)
 }
 
+// ScaleStreamCap returns base, a cap on what a reader makes of one stream under
+// the default stream budget, scaled by MaxStreamBytes over
+// [DefaultMaxStreamBytes] and never below base: MaxStreamBytes itself bounds
+// the stream under a lowered budget. The product stays within int64 for any base
+// up to 2^30, under [MaxStreamBytesCeiling].
+func ScaleStreamCap(l models.Limits, base int64) int64 {
+	return max(base*WithDefaults(l).MaxStreamBytes/DefaultMaxStreamBytes, base)
+}
+
 // pageContentShare divides the stream budget into the page content bound:
 // [MaxPageContentBytes] is MaxStreamBytes over it. That function says why
 // a page gets a quarter.
@@ -480,6 +494,10 @@ const pageContentShare = 4
 // source when it is written, and only MaxStreamBytes, the bound of the one
 // stream the form is, refuses it.
 //
+// It bounds the forms a page draws too, their content counted at each drawing
+// ([ErrFormContentTooLarge]): one form drawn a thousand times is the work of a
+// page that writes its content a thousand times.
+//
 // It moves with MaxStreamBytes: a caller that raises the stream budget to read
 // a heavy page reads it whole, and one that lowers the budget bounds pages too.
 // It is a quarter of the budget, not the whole of it, because a page is held
@@ -501,8 +519,64 @@ const pageContentShare = 4
 //     pdfjs pdf.pdf: eight pages about 10; a single text stream of 540 KB
 //     5.5.
 //   - pdfjs issue21089.pdf: page 1 comes within 16% of a 32 MB bound.
+//   - All corpora: the forms one page draws, counted at each drawing, take at
+//     most 5,341,990 bytes (govdocs/pdf thread_400_400008.pdf), a twelfth of the
+//     default, and 2,670,377 (pdfjs issue14724.pdf) when only those that show
+//     text run.
 func MaxPageContentBytes(l models.Limits) int64 {
 	return max(WithDefaults(l).MaxStreamBytes/pageContentShare, 1)
+}
+
+// pageGlyphs is what [MaxPageGlyphs] returns under the default stream budget.
+const pageGlyphs = 1 << 21
+
+// MaxPageGlyphs returns the bound on the glyphs one page shows, those of the
+// forms and annotations it draws included, each counted every time it is drawn:
+// 2,097,152 under the default budget. It is an anti-DoS guard, not
+// spec-mandated.
+//
+// A glyph takes a byte of its page's content at the least (ISO 32000-1, 9.4.3),
+// and compressed content a small part of one of its file, while what a reader of
+// the page's text keeps of it takes hundreds: without this bound a page within
+// [MaxPageContentBytes], of a few kilobytes of file, asks for tens of gigabytes.
+//
+// It moves with a raised MaxStreamBytes, as the content bound does, so the
+// caller of a page past it raises one budget. A lowered one leaves it in place
+// ([ScaleStreamCap]), since the content bound then stops the page first.
+//
+// # Corpus evidence
+//
+//   - All corpora: the page that shows the most is page 25 of pdfjs
+//     issue1721.pdf, at 89,728 glyphs, so the default leaves 23 times its size.
+//     Next are a page of verapdf PDF_A-1b 6-1-12-t03-fail-c.pdf at 65,538, of
+//     litho/html single-page-tall at 55,047 and of govdocs/pdf
+//     thread_100_100512.pdf at 38,490.
+func MaxPageGlyphs(l models.Limits) int64 {
+	return ScaleStreamCap(l, pageGlyphs)
+}
+
+// tableCells is what [MaxTableCells] returns under the default stream budget:
+// at the 16 bytes of an empty Go string, 64 MiB of cells, the default of
+// [MaxPageContentBytes].
+const tableCells = 1 << 22
+
+// MaxTableCells returns the bound on the cells of a table read from a page:
+// 4,194,304 under the default budget. It is an anti-DoS guard, not
+// spec-mandated: the lines a page rules part it into as many cells as the
+// product of their numbers, so a few thousand each way, of a few kilobytes of
+// file, ask for gigabytes of empty cells.
+//
+// It moves with a raised MaxStreamBytes, as [MaxPageGlyphs] does.
+//
+// # Corpus evidence
+//
+//   - All corpora: the table of the most cells is on a page of pdfjs
+//     bug1753983.pdf, 160 rows of 186, 29,760 cells of which 383 hold text, so
+//     the default leaves 140 times its size. Next are pdfjs issue19624.pdf at
+//     24,000 and bug1077808.pdf at 20,592, and govdocs/pdf
+//     thread_400_400230.pdf at 18,476.
+func MaxTableCells(l models.Limits) int64 {
+	return ScaleStreamCap(l, tableCells)
 }
 
 // formTextShare divides the stream budget into the bound on the text a listing
@@ -645,6 +719,50 @@ func MaxFormCacheBytes(l models.Limits) int64 {
 	return max(WithDefaults(l).MaxStreamBytes/formCacheShare, 1)
 }
 
+// cmapCacheShare divides the stream budget into the CMap cache bound:
+// [MaxCMapCacheBytes] is MaxStreamBytes over it. That function says why the
+// cache gets a quarter.
+const cmapCacheShare = 4
+
+// MaxCMapCacheBytes returns the bound on the parsed /ToUnicode CMaps a document
+// keeps cached, counted in the bytes their mappings retain: a quarter of
+// MaxStreamBytes and never below 1, so 64 MiB under the default budget. It is
+// an anti-DoS guard, not spec-mandated: a CMap (ISO 32000-1, 9.10.3) of a few
+// bytes maps up to 65536 codes, so a crafted file can hold many small streams
+// that parse to megabytes each, and the cache empties rather than grows
+// without bound. A CMap larger than the bound is not cached and is parsed
+// again at each use, which costs time, never a wrong answer.
+//
+// It moves with MaxStreamBytes, which bounds each program a CMap is parsed
+// from, and takes a quarter of it, as the form content cache does. A CMap
+// mapping every two-byte code to one character counts about 5 MB, so the
+// default holds several of the largest and thousands of ordinary ones.
+func MaxCMapCacheBytes(l models.Limits) int64 {
+	return max(WithDefaults(l).MaxStreamBytes/cmapCacheShare, 1)
+}
+
+// shadingCacheShare divides the stream budget into the compiled shading cache
+// bound: [MaxShadingCacheBytes] is MaxStreamBytes over it. That function says
+// why the cache gets a quarter.
+const shadingCacheShare = 4
+
+// MaxShadingCacheBytes returns the bound on the compiled shadings one render
+// keeps, counted in the bytes they hold: a quarter of MaxStreamBytes and never
+// below 1, so 64 MiB under the default budget. It is an anti-DoS guard, not
+// spec-mandated: vertex data that compresses well makes meshes of a hundred
+// megabytes each (ISO 32000-1, 8.7.4.5.5 to 8.7.4.5.8), so the shadings not used
+// lately make room. The last one used stays, whatever it holds. A shading that
+// made room is compiled again at its next use, which costs time, never a wrong
+// answer.
+//
+// It moves with MaxStreamBytes, which bounds the vertex data each mesh is
+// compiled from. It is a quarter of the budget, as the form content cache is.
+// The ramp of a gradient takes 24 KiB in an RGB space, so the default holds
+// 2,700 of them.
+func MaxShadingCacheBytes(l models.Limits) int64 {
+	return max(WithDefaults(l).MaxStreamBytes/shadingCacheShare, 1)
+}
+
 // textVisibilityCacheShare divides the stream budget into the text visibility
 // cache bound: [MaxTextVisibilityCacheBytes] is MaxStreamBytes over it.
 // That function says why the cache gets a sixty-fourth.
@@ -691,15 +809,16 @@ const minObjectBytes = 16 << 20
 // bound on the syntax would either refuse dense objects that hold little or
 // let tiny dictionaries hold several times more. Under the default budget a
 // flat array may hold 2,097,151 references (24 MB of syntax), or 190,110
-// dictionaries <</A 1>> (1.5 MB); one string is bounded by the lexer at 10
-// MB. A stream's data is not charged: its loader reads it when asked. An
-// object an object stream stores is charged the same way, so a small file
-// that inflates to a large object meets the same bound.
+// dictionaries <</A 1>> (1.5 MB), and one string takes at most the bound as
+// written, two bytes a byte in hexadecimal. A stream's data is not charged: its
+// loader reads it when asked. An object an object stream stores is charged the
+// same way, so a small file that inflates to a large object meets the same
+// bound.
 //
 // Past it the object reads as a damaged one: resolving it fails with
 // ErrMalformedPDF. A page tree root past it leaves no page tree, and a call
-// that needs the pages returns that error; a page, a field, an annotation, a
-// font or an outline item past it is skipped as a damaged one is. A trailer
+// that needs the pages returns that error, as does one that reads a page made of
+// the object ([Whole]) or copies it. A trailer
 // and the dictionary of a cross-reference stream are bounded the same way.
 //
 // A quarter, as the page content bound is, so that the object cache holds
@@ -729,7 +848,8 @@ const minObjectBytes = 16 << 20
 //     counted.
 //   - probe, pdf: the running charge reads 0.91 of the live heap for an
 //     array of references, 1.00 for dictionaries of one entry, 0.93 for
-//     reals and 0.85 for strings of 45 bytes.
+//     reals and 0.85 for strings of 45 bytes. [ast.LeafBytes] states how close
+//     the sizes come for each kind of value.
 func MaxObjectBytes(l models.Limits) int64 {
 	return max(WithDefaults(l).MaxStreamBytes/objectShare, minObjectBytes)
 }
@@ -750,8 +870,8 @@ const objectCacheObjects = 4
 // What an object holds is what the parser charged for it, taken when it is
 // cached, and a stream's data at the length the file gives it, which its
 // loader keeps once read for as long as the stream is cached. The count stays
-// within a tenth of the live heap of parsed dictionaries, arrays and numbers,
-// and above it for strings and for the data of streams nothing reads.
+// as close to the live heap as [ast.LeafBytes] states, and above it for the data
+// of streams nothing reads.
 //
 // It moves with MaxStreamBytes, as the object bound does. Four times that
 // bound, so that every object that parses fits in the cache, a stream's data

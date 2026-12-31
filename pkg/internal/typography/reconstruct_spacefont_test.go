@@ -24,15 +24,15 @@ func TestReconstructText_SpaceGlyphInAnotherFont(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name  string
-		space runFont
+		space *runFont
 		want  string
 	}{
-		{"space in another font", runFont{name: "TT1", font: spaces, size: 1, height: 12}, "Of"},
-		{"space in the same font", runFont{name: "TT2", font: letters, size: 1, height: 12}, "O f"},
+		{"space in another font", &runFont{name: "TT1", font: spaces, size: 1, height: 12}, "Of"},
+		{"space in the same font", &runFont{name: "TT2", font: letters, size: 1, height: 12}, "O f"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fonts := []runFont{
+			fonts := []*runFont{
 				{name: "TT2", font: letters, size: 1, height: 8.88},
 				tc.space,
 				{name: "TT2", font: letters, size: 1, height: 8.88},

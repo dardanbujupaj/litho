@@ -208,7 +208,7 @@ func TestType3ColouredAndUncoloured(t *testing.T) {
 func TestType3RecursionIsBounded(t *testing.T) {
 	t.Parallel()
 	// The glyph shows itself: each level is drawn smaller, and the nesting
-	// stops at maxType3Depth.
+	// stops at maxType3Loop.
 	objs := type3Objs("1000 0 d0 0 0 500 500 re f BT /F 1000 Tf 500 0 Td (a) Tj ET")
 	objs[0] = strings.Replace(objs[0], ">>", "/Resources << /Font << /F 5 0 R >> >> >>", 1)
 	img, report := draw(t, fixture{page: textPage, content: "0 g BT /F 20 Tf 10 50 Td (a) Tj ET", objs: objs})

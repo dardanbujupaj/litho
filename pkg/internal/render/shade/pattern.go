@@ -49,13 +49,22 @@ func NewPattern(ctx context.Context, doc *document.Document, obj ast.PdfObject, 
 	}
 	sh, err := New(ctx, doc, shObj, components)
 	if err != nil {
-		return nil, fmt.Errorf("compiling pattern shading: %w", err)
+		return nil, err
 	}
+	return NewPatternOf(ctx, doc, dict, sh)
+}
+
+// NewPatternOf is [NewPattern] for a caller that has compiled sh, the /Shading
+// of the shading pattern dict.
+func NewPatternOf(ctx context.Context, doc *document.Document, dict ast.PdfDict, sh *Shading) (*Pattern, error) {
 	pat := &Pattern{shading: sh, matrix: geom.Identity, extGState: dict["ExtGState"]}
 	if m, present := dict["Matrix"]; present {
 		vals, err := numbers(ctx, doc, m)
-		if err != nil || len(vals) != 6 {
-			return nil, fmt.Errorf("%w: pattern /Matrix holds 6 numbers", ErrMalformed)
+		if err != nil {
+			return nil, fmt.Errorf("%w: pattern /Matrix: %w", ErrMalformed, err)
+		}
+		if len(vals) != 6 {
+			return nil, fmt.Errorf("%w: pattern /Matrix holds %d numbers, want 6", ErrMalformed, len(vals))
 		}
 		copy(pat.matrix[:], vals)
 	}
@@ -69,8 +78,8 @@ func (p *Pattern) Shading() *Shading { return p.shading }
 // default coordinate space of the pattern's parent content stream (8.7.3.1).
 func (p *Pattern) Matrix() geom.Matrix { return p.matrix }
 
-// ExtGState returns the pattern's /ExtGState entry, nil when absent. The
-// integrator applies it; [Pattern.Fill] does not read it.
+// ExtGState returns the pattern's /ExtGState entry, nil when absent.
+// [Pattern.Fill] does not read it.
 func (p *Pattern) ExtGState() ast.PdfObject { return p.extGState }
 
 // Fill paints the pattern as the fill of a shape: t.Clip carries the

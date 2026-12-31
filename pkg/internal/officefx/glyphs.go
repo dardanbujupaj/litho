@@ -14,8 +14,9 @@ import (
 // glyphEffects returns the bitmaps of fx under the glyphs t on
 // PowerPoint's rules, in paint order: the reflection, the shadow, the
 // glow, each drawn from what the glyphs paint ([effect.Paint]) by the
-// rules of a shape's ([PowerPoint]), its scales and skews about the point
-// of the glyphs' ink that its alignment names. A shadow without a blur is
+// rules of a shape's ([PowerPoint]), the shadow mapped about the glyphs'
+// ink ([glyphMatrix]) and the reflection about the run's box
+// ([glyphReflection]). A shadow without a blur is
 // a copy of the glyphs in its colour: outlines, the glyphs' paths in the
 // page's coordinates, paint it, or the glyphs' text when nil. It returns
 // the errors of [Under].
@@ -143,7 +144,7 @@ func pptScale(size, full float64) float64 {
 	if !numeric.PositiveFinite(size) {
 		return 1
 	}
-	return detmath.Pow(min(size, maxFontSize)/full, 2.0/3)
+	return detmath.Pow(size/full, 2.0/3)
 }
 
 // take returns the grid of an effect over box blurred by sigma after a
@@ -158,7 +159,7 @@ func take(box typeset.Rect, sigma, morph float64, pixels *effect.Page) (Grid, No
 	return g, Notes{Reduced: reduced || coarse}, true
 }
 
-// glyphMatrix returns the map of a run's shadow or reflection whose ink
+// glyphMatrix returns the map of a run's shadow whose ink
 // is b: skewed by kx and ky about the ink's centre, scaled by sx and sy
 // about the point of the ink align names, then moved dist along dir. A
 // shape's skews about the point its alignment names ([Rules.ShadowMatrix]).
@@ -178,11 +179,11 @@ func glyphMatrix(b typeset.Rect, align css.RectAlign, sx, sy, kx, ky, dist, dir 
 	// Scaling about the alignment point is scaling about the centre and
 	// moving by the alignment point's offset from the centre times 1 less
 	// the scale.
-	dx += float64((unit(align.X) - 0.5) * b.Width * (1 - sx))
-	dy += float64((unit(align.Y) - 0.5) * b.Height * (1 - sy))
+	dx += float64((numeric.Unit(align.X) - 0.5) * b.Width * (1 - sx))
+	dy += float64((numeric.Unit(align.Y) - 0.5) * b.Height * (1 - sy))
 	// x' = sx (x + tx y), y' = sy (ty x + y), about the centre.
 	m := typeset.Matrix{A: sx, B: float64(sy * ty), C: float64(sx * tx), D: sy}
-	return mul(translate(cx+dx, cy+dy), mul(m, translate(-cx, -cy)))
+	return typeset.Translate(-cx, -cy).Then(m).Then(typeset.Translate(cx+dx, cy+dy))
 }
 
 // inkScale is the resolution, in pixels a point, the bounds of what a
@@ -213,10 +214,12 @@ func inkBounds(ctx context.Context, t *typeset.Text, pixels *effect.Page) (ink t
 	if !usable(box) {
 		return typeset.Rect{}, false, nil
 	}
-	res, ok := effect.PlanAt(inkScale, box.Width, box.Height)
+	far := pastPlan(box.Width, box.Height)
+	res, ok := effect.PlanAt(inkScale, box.Width/far, box.Height/far)
 	if !ok {
 		return typeset.Rect{}, false, nil
 	}
+	res.Scale /= far
 	res = pixels.Fit(res)
 	w, h, k := res.W, res.H, res.Scale
 	surfaces, err := effect.Paint(ctx, []effect.Content{{Fragments: []typeset.Fragment{t}, Grid: effect.Grid{X: box.X, Y: box.Y, Scale: k}, W: w, H: h}})
@@ -285,7 +288,7 @@ func glyphShadow(ctx context.Context, t *typeset.Text, outlines []effect.Path, s
 		cp.Color = opaque
 		return &typeset.Group{Transform: tr, Opacity: c.A, Content: []typeset.Fragment{&cp}}, Notes{}, nil
 	}
-	g, notes, ok := take(Grow(MapRect(ink, tr), blurRad), blurRad/3, 0, pixels)
+	g, notes, ok := take(tr.Bounds(ink).Grow(blurRad), blurRad/3, 0, pixels)
 	if !ok {
 		return nil, notes, nil
 	}
@@ -315,7 +318,7 @@ func glyphGlow(ctx context.Context, t *typeset.Text, gl *css.OfficeGlow, ink typ
 		return nil, Notes{}, nil
 	}
 	sigma, morph := PowerPoint.GlowSize(r)
-	g, notes, ok := take(Grow(ink, r), sigma, morph, pixels)
+	g, notes, ok := take(ink.Grow(r), sigma, morph, pixels)
 	if !ok {
 		return nil, notes, nil
 	}
@@ -441,19 +444,19 @@ func glyphReflection(ctx context.Context, t *typeset.Text, rf *css.OfficeReflect
 	if h := float64(pptRunBox * t.Size); numeric.PositiveFinite(h) {
 		run.Y, run.Height = t.Origin.Y-h, h
 	}
-	dist := float64(radius(rf.Dist)*min(t.Size, maxFontSize)) / pptReflectionDist
+	dist := float64(radius(rf.Dist)*t.Size) / pptReflectionDist
 	grown := run
 	grown.Height += float64(dist / 2)
 	sin, cos := sincosDeg(rf.Dir)
-	mirror := mul(translate(float64(dist*cos), float64(dist*sin)), skewScale(run, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY))
-	fade := mapRect(grown, mirror)
-	copied := mapRect(ink, mirror)
+	mirror := skewScale(run, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY).Then(typeset.Translate(float64(dist*cos), float64(dist*sin)))
+	fade := mirror.Bounds(grown)
+	copied := mirror.Bounds(ink)
 	if top := fade.Y; copied.Y < top {
 		copied.Height = max(copied.Height-(top-copied.Y), 0)
 		copied.Y = top
 	}
 	blurRad := radius(rf.Blur)
-	g, notes, ok := take(Grow(copied, blurRad), blurRad/3, 0, pixels)
+	g, notes, ok := take(copied.Grow(blurRad), blurRad/3, 0, pixels)
 	if !ok {
 		return nil, notes, nil
 	}
@@ -471,9 +474,9 @@ func glyphReflection(ctx context.Context, t *typeset.Text, rf *css.OfficeReflect
 	}
 	x0, y0, x1, y1 := FadeLine(fade, rf)
 	px := g.Pixels()
-	sx0, sy0 := apply(px, x0, y0)
-	sx1, sy1 := apply(px, x1, y1)
-	if err := effect.AlphaRamp(ctx, s, sx0, sy0, sx1, sy1, unit(rf.StartAlpha), unit(rf.EndAlpha)); err != nil {
+	sx0, sy0 := px.ApplyXY(x0, y0)
+	sx1, sy1 := px.ApplyXY(x1, y1)
+	if err := effect.AlphaRamp(ctx, s, sx0, sy0, sx1, sy1, numeric.Unit(rf.StartAlpha), numeric.Unit(rf.EndAlpha)); err != nil {
 		return nil, Notes{}, err
 	}
 	img, err := Straight(ctx, s)
@@ -529,7 +532,7 @@ func glyphInner(ctx context.Context, t *typeset.Text, sh *css.OfficeShadow, ink 
 	dx, dy := offset(sh.Dist, sh.Dir)
 	blurRad := radius(sh.Blur)
 	margin := float64(detmath.Hypot(dx, dy)) + blurRad
-	g, notes, ok := take(Grow(ink, margin), blurRad/3, 0, pixels)
+	g, notes, ok := take(ink.Grow(margin), blurRad/3, 0, pixels)
 	if !ok {
 		return nil, notes, nil
 	}

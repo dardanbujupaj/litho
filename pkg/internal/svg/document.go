@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
+	"golang.org/x/text/encoding/unicode"
 
-	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -56,6 +56,8 @@ type Context struct {
 	Italic bool
 	// Lang is the BCP 47 language of the text, "" for unknown.
 	Lang string
+	// Hidden reports a visibility other than visible.
+	Hidden bool
 }
 
 // Options parametrises [Parse] and [FromNode].
@@ -74,12 +76,10 @@ type Options struct {
 	Image func(ctx context.Context, href string) (*Raster, error)
 	// Context is the inherited state of the embedding document.
 	Context Context
-	// Sheets are style sheets that apply to the drawing before its own
-	// style elements: the style sheets of the HTML document an inline SVG
-	// sits in, parsed once for all its drawings by [ParseStyleSheet]. A
-	// sheet read from a style element inside the drawing's tree is left
-	// out: the drawing reads its own.
-	Sheets []*StyleSheet
+	// Page is the document an inline SVG sits in, which gives it its
+	// context too. nil makes the drawing a document of its own, styled by
+	// its own style elements.
+	Page *Page
 	// Logger receives diagnostics, nil for none.
 	Logger *slog.Logger
 	// Foreign lays out the content of the foreignObject element n in a
@@ -125,31 +125,25 @@ type Document struct {
 	// none: it is charged what the drawing holds.
 	mem *limits.Budget
 	ids map[string]*html.Node
-	// rules holds the rules of the drawing's own style elements, which
-	// apply after the outer rules of [Options.Sheets]; own holds the style
-	// elements of the drawing's tree, whose sheets the outer rules leave
-	// out, nil for none.
-	rules []rule
-	own   map[*html.Node]bool
-	size  Size
+	// page is [Options.Page], or the drawing's own.
+	page *Page
+	size Size
 	// viewBox is the root's viewBox, ok false for none.
 	viewBox viewBox
 	par     aspect
-	// transform is the root's transform, applied in the viewport after
-	// the viewBox mapping (SVG 2, 8.5); background its background colour;
-	// disabled marks a root that draws nothing.
-	transform  typeset.Matrix
-	background typeset.Color
-	disabled   bool
-	images     map[string]*Raster
+	// rootStyle is the root's style: its transform applies in the viewport
+	// after the viewBox mapping (SVG 2, 8.5), and its background colour
+	// paints it. disabled marks a root that draws nothing.
+	rootStyle *style
+	disabled  bool
+	// drawn is set once the drawing was drawn at its default size.
+	drawn  bool
+	images map[string]*Raster
 
-	mu       sync.Mutex
-	decls    map[*html.Node][]declaration
-	domStyle map[*html.Node]*style
-	matcher  *css.Matcher
-	cache    map[[2]float64]rendering
-	warns    []typeset.Warning
-	warned   map[string]bool
+	mu     sync.Mutex
+	cache  map[[2]float64]rendering
+	warns  []typeset.Warning
+	warned map[string]bool
 }
 
 // Parse parses a standalone SVG document. The text is read with the HTML
@@ -225,7 +219,8 @@ func parseDeep(ctx context.Context, data []byte) (*html.Node, error) {
 	doc := &html.Node{Type: html.DocumentNode}
 	for cur, depth := doc, 0; ; {
 		tok, err := d.Token()
-		if errors.Is(err, io.EOF) {
+		// io.EOF alone ends the document: a failed read may wrap it.
+		if err == io.EOF {
 			return doc, nil
 		}
 		if err != nil {
@@ -258,8 +253,21 @@ var pseudoHref = regexp.MustCompile(`\shref\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 
 // decodeXML returns data in UTF-8: as it is, unless its XML declaration
 // names another encoding the WHATWG Encoding Standard knows (XML 1.0,
-// 4.3.3), which decodes it. A byte order mark decides first.
+// 4.3.3), which decodes it. A byte order mark decides first, that of UTF-16,
+// which every file in it opens with, among them. A declaration
+// that reads as ASCII is not in UTF-16, whatever it says: programs that
+// write XML into a string of theirs name UTF-16, and save it in UTF-8.
+//
+// # Corpus evidence
+//
+//   - probe, svg: Chromium 156 draws a file in UTF-8 whose declaration names
+//     UTF-16.
 func decodeXML(data []byte) []byte {
+	if bytes.HasPrefix(data, []byte("\xff\xfe")) || bytes.HasPrefix(data, []byte("\xfe\xff")) {
+		if out, err := unicode.UTF16(unicode.BigEndian, unicode.ExpectBOM).NewDecoder().Bytes(data); err == nil {
+			return out
+		}
+	}
 	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) || !bytes.HasPrefix(data, []byte("<?xml")) {
 		return data
 	}
@@ -272,7 +280,7 @@ func decodeXML(data []byte) []byte {
 		return data
 	}
 	enc, name := charset.Lookup(string(m[1]))
-	if enc == nil || name == "utf-8" {
+	if enc == nil || name == "utf-8" || strings.HasPrefix(name, "utf-16") {
 		return data
 	}
 	out, err := enc.NewDecoder().Bytes(data)
@@ -310,7 +318,7 @@ func unprefixSVG(data []byte) []byte {
 // FromNode builds a drawing from an svg element of an already parsed
 // HTML document: inline SVG (HTML Standard, 4.8.16). The tree is read,
 // never modified, and must not change while the Document is used.
-// Selectors of [Options.Sheets] match through the HTML ancestors too.
+// Selectors match through the HTML ancestors too.
 func FromNode(ctx context.Context, n *html.Node, opts Options) (*Document, error) {
 	if n == nil || n.Type != html.ElementNode || n.Namespace != "svg" || n.Data != "svg" {
 		return nil, ErrNotSVG
@@ -348,10 +356,9 @@ func findSVG(n *html.Node, depth int) *html.Node {
 func newDocument(ctx context.Context, root *html.Node, opts Options, image bool) (*Document, error) {
 	d := &Document{
 		root: root, opts: opts, mem: limits.BudgetFrom(ctx), ids: map[string]*html.Node{}, images: map[string]*Raster{},
-		decls: map[*html.Node][]declaration{}, domStyle: map[*html.Node]*style{},
-		cache: map[[2]float64]rendering{}, warned: map[string]bool{},
+		cache: map[[2]float64]rendering{}, warned: map[string]bool{}, page: opts.Page,
 	}
-	var sheets []string
+	var sheets []sheetText
 	limit := d.mem.Limits().MaxConvertDepth
 	tooDeep := false
 	// walk indexes the descendants of n, the element depth levels deep.
@@ -371,7 +378,7 @@ func newDocument(ctx context.Context, root *html.Node, opts Options, image bool)
 			}
 			if c.Data == "style" {
 				if t := strings.ToLower(strings.TrimSpace(attrOf(c, "type"))); t == "" || t == "text/css" {
-					sheets = append(sheets, styleText(c))
+					sheets = append(sheets, sheetText{text: styleText(c), media: attrOf(c, "media")})
 				}
 				continue
 			}
@@ -385,29 +392,17 @@ func newDocument(ctx context.Context, root *html.Node, opts Options, image bool)
 	if tooDeep {
 		return nil, d.mem.Refuse(limits.TooDeep(limit))
 	}
-	if len(opts.Sheets) > 0 {
-		if own := stylesWithin(root); len(own) > 0 {
-			d.own = own
-		}
-	}
-	var dropped func(name string)
-	if image {
-		// The at-rules of inline SVG are the HTML document's, which reads
-		// them.
-		dropped = d.droppedRule
-	}
-	for _, s := range sheets {
-		d.rules = append(d.rules, parseSheet(d.mem, s, dropped)...)
-	}
-	d.matcher = css.NewMatcher("")
 	d.size, d.viewBox, d.par, d.disabled = rootGeometry(root)
-	d.transform = identity
-	if t, ok := attrOK(root, "transform"); ok {
-		if m, good := parseTransform(t); good {
-			d.transform = m
+	if d.page == nil {
+		var err error
+		if d.page, err = d.ownPage(ctx, sheets); err != nil {
+			return nil, err
 		}
 	}
-	d.background = d.computeStyle(root, initialStyle(opts.Context)).background
+	d.rootStyle = d.styleOf(ctx, root)
+	if opts.Page == nil {
+		d.page.Units.RootFontSize = d.rootStyle.fontSize
+	}
 	if s := d.size; image && !d.viewBox.ok && s.HasWidth && s.HasHeight && s.Width > 0 && s.Height > 0 {
 		d.viewBox = viewBox{w: s.Width / ptPerPx, h: s.Height / ptPerPx, ok: true}
 		d.par = aspect{none: true}
@@ -416,11 +411,31 @@ func newDocument(ctx context.Context, root *html.Node, opts Options, image bool)
 	if _, err := d.render(ctx, w, h); err != nil {
 		return nil, err
 	}
+	d.drawn = true
 	return d, nil
 }
 
 // Size returns the drawing's natural size.
 func (d *Document) Size() Size { return d.size }
+
+// ViewBox returns the width and height of the root's view box in CSS
+// pixels, false for a root without one.
+func (d *Document) ViewBox() (w, h float64, ok bool) {
+	return d.viewBox.w, d.viewBox.h, d.viewBox.ok
+}
+
+// maxDescription bounds the characters of a title or a description read.
+// Anti-DoS guard, not spec-mandated: a description is read by people, a
+// few hundred characters.
+const maxDescription = 4096
+
+// Title returns the title of the drawing, the root's title child (SVG 2,
+// 5.9), its white space collapsed, "" for none.
+func (d *Document) Title() string { return childText(d.root, "title", maxDescription) }
+
+// Description returns the description of the drawing, the root's desc
+// child (SVG 2, 5.9), its white space collapsed, "" for none.
+func (d *Document) Description() string { return childText(d.root, "desc", maxDescription) }
 
 // Warnings returns what the drawing holds that is not drawn as the source
 // means it, in the order met. The slice is a copy.
@@ -467,7 +482,7 @@ const ptPerPx = 0.75
 // cannot be drawn, yields nil.
 func (d *Document) Draw(ctx context.Context, r typeset.Rect) []typeset.Fragment {
 	rd, m, w, h, ok := d.placed(ctx, r)
-	if !ok || len(rd.content) == 0 && d.background.A <= 0 {
+	if !ok || len(rd.content) == 0 && d.rootStyle.background.A <= 0 {
 		return nil
 	}
 	// The clip and the background are in the group's coordinates, the
@@ -477,12 +492,12 @@ func (d *Document) Draw(ctx context.Context, r typeset.Rect) []typeset.Fragment 
 		return nil
 	}
 	content := rd.content
-	clip := transformOps(rectOps(0, 0, w, h), inv)
-	if d.background.A > 0 {
-		content = append([]typeset.Fragment{&typeset.Path{Ops: clip, Fill: &typeset.Fill{Color: d.background}}}, content...)
+	clip := typeset.MapOps(typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: w, Height: h}), inv)
+	if bg := d.rootStyle.background; bg.A > 0 {
+		content = append([]typeset.Fragment{&typeset.Path{Ops: clip, Fill: &typeset.Fill{Color: bg}}}, content...)
 	}
 	return []typeset.Fragment{&typeset.Group{
-		Transform: mul(mul(translate(r.X, r.Y), scale(ptPerPx, ptPerPx)), m),
+		Transform: m.Then(scale(ptPerPx, ptPerPx).Then(typeset.Translate(r.X, r.Y))),
 		Clip:      &typeset.Path{Ops: clip, Fill: &typeset.Fill{}},
 		Opacity:   1,
 		Content:   content,
@@ -511,7 +526,7 @@ func (d *Document) Links(ctx context.Context, r typeset.Rect) []typeset.Link {
 	if !ok || len(rd.links) == 0 || !numeric.Positive(w) || !numeric.Positive(h) {
 		return nil
 	}
-	return placeLinks(rd.links, mul(mul(translate(r.X, r.Y), scale(ptPerPx, ptPerPx)), m), r)
+	return placeLinks(rd.links, m.Then(scale(ptPerPx, ptPerPx).Then(typeset.Translate(r.X, r.Y))), r)
 }
 
 // placed returns the rendering of the drawing for the viewport r, the
@@ -530,13 +545,16 @@ func (d *Document) placed(ctx context.Context, r typeset.Rect) (rendering, types
 	// The root's transform turns about the centre of its viewport, the
 	// initial transform-origin of an element with a CSS layout box (CSS
 	// Transforms 1, 6).
-	m := mul(translate(w/2, h/2), mul(d.transform, translate(-w/2, -h/2)))
+	m := identity
+	if d.rootStyle.transforms != nil {
+		m = d.place(d.rootStyle, bbox{x1: w, y1: h}, 0.5)
+	}
 	if d.viewBox.ok {
 		vbm, ok := viewBoxTransform(d.viewBox, d.par, w, h)
 		if !ok {
 			return rendering{}, identity, 0, 0, false
 		}
-		m = mul(m, vbm)
+		m = vbm.Then(m)
 	}
 	return rd, m, w, h, true
 }
@@ -595,17 +613,6 @@ func (d *Document) render(ctx context.Context, w, h float64) (rendering, error) 
 	return rd, nil
 }
 
-// droppedRule warns of the at-rule name of the drawing's style sheets when
-// it names a resource: a drawing loads none.
-func (d *Document) droppedRule(name string) {
-	switch name {
-	case "@import":
-		d.warn(warn.ContentUnsupported, warn.Omitted, "an @import rule of an SVG drawing was left out: the style sheet it names is not loaded")
-	case "@font-face":
-		d.warn(warn.ContentUnsupported, warn.Approximated, "an @font-face rule of an SVG drawing was left out: the font it names is not loaded")
-	}
-}
-
 // warn records a warning once per effect and message.
 func (d *Document) warn(code warn.Code, effect warn.Effect, msg string) {
 	d.mu.Lock()
@@ -647,15 +654,4 @@ func href(n *html.Node) string {
 		}
 	}
 	return ""
-}
-
-// rectOps returns the path of the rectangle at (x, y) of size w by h.
-func rectOps(x, y, w, h float64) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x, Y: y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x + w, Y: y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x + w, Y: y + h}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x, Y: y + h}}},
-		{Kind: typeset.ClosePath},
-	}
 }

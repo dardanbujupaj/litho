@@ -9,13 +9,19 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/shape"
 )
 
+// maxParagraphLevel is the deepest level a paragraph's lvl takes
+// (21.1.2.2.7 pPr), a bound of the format: [DiagramShape.TextBody] holds a
+// deeper paragraph to it.
+const maxParagraphLevel = 8
+
 // Element returns the laid out shape s as the shape element a diagram's
 // saved drawing holds (MS-ODRAWXML, 2.4 dsp:sp), in the namespace space:
-// its spPr with the geometry a point states, else the preset geometry
-// unless a rectangle, and the fill, line and effects of its data when
-// draws is set; its style, each style matrix
+// its spPr, empty unless draws is set, with the geometry a point states,
+// else the preset geometry unless a rectangle, the fill, line and effects
+// of its data, and its 3-D properties; its style, each style matrix
 // reference carrying the colour the colour definition gives it; and its
-// text as [DiagramShape.TextBody] returns it.
+// text as [DiagramShape.TextBody] returns it. The element shares subtrees
+// with s: don't change them.
 func (s *DiagramShape) Element(space, preset string, draws bool) *Element {
 	sp := &Element{Space: space, Local: "sp"}
 	pr := &Element{Space: space, Local: "spPr"}
@@ -61,8 +67,8 @@ func (s *DiagramShape) Element(space, preset string, draws bool) *Element {
 
 // threeD returns the 3-D scene and shape the shape takes as DrawingML
 // shape properties (20.1.4.1.26 scene3d, 20.1.5.12 sp3d): its data
-// point's own, else its style label's when the label gives the shape a
-// depth, a bevel or a camera other than the front one (21.4.4.8
+// point's own, else its style label's when the label's sp3d states an
+// attribute or a child, or its camera is not the front one (21.4.4.8
 // styleLbl); nil for none. A label's front camera over a flat shape
 // changes nothing PowerPoint prints, and is left out.
 func (s *DiagramShape) threeD() []*Element {
@@ -94,11 +100,11 @@ func (s *DiagramShape) threeD() []*Element {
 	return out
 }
 
-// avLst returns the adjust values of the shape's layout shape as the
-// avLst of its preset (21.4.3.1 adj; 20.1.9.5 avLst): an angle in
-// degrees written in 60000ths of a degree, any other value, a share of
-// the shape's size, in 100000ths. An index the preset does not have is
-// left out.
+// avLst returns the shape's adjust values, its own when it has some, else
+// its layout shape's, as the avLst of its preset (21.4.3.1 adj; 20.1.9.5
+// avLst): an angle in degrees written in 60000ths of a degree, any other
+// value, a share of the shape's size, in 100000ths. An index the preset does
+// not have is left out.
 //
 // # Corpus evidence
 //
@@ -206,7 +212,8 @@ func attrList(kv ...string) []xml.Attr {
 	return out
 }
 
-// withAttrSet returns list with the attribute name set to v.
+// withAttrSet returns list with the attribute name set to v. It may change
+// list's array.
 func withAttrSet(list []xml.Attr, name, v string) []xml.Attr {
 	for i := range list {
 		if list[i].Name.Local == name {
@@ -232,8 +239,9 @@ func pPrWith(e *Element, name, v string) *Element {
 // TextBody returns the shape's text as a txBody in the namespace space:
 // its data's body properties with the anchor, insets and autofit the text
 // algorithm set, its data's list style, and its paragraphs with the level,
-// margin, indent, alignment, spacing and bullet the algorithm set; nil for
-// no text.
+// margin, indent, alignment, spacing and bullet the algorithm set, a run
+// that states no size taking FontSize or ChildFontSize; nil for no text.
+// The body shares subtrees with s: don't change them.
 func (s *DiagramShape) TextBody(space string) *Element {
 	if len(s.Paragraphs) == 0 {
 		return nil
@@ -270,7 +278,7 @@ func (s *DiagramShape) TextBody(space string) *Element {
 		tb.Children = append(tb.Children, s.ListStyle)
 	}
 	for _, p := range s.Paragraphs {
-		ppr := pPrWith(p.PPr, "lvl", strconv.Itoa(max(0, min(p.Level, 8))))
+		ppr := pPrWith(p.PPr, "lvl", strconv.Itoa(max(0, min(p.Level, maxParagraphLevel))))
 		if p.HasMarL {
 			ppr.Attrs = withAttrSet(ppr.Attrs, "marL", strconv.FormatInt(p.MarL, 10))
 		}

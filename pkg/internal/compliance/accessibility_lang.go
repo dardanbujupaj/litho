@@ -10,7 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
-	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // langTagAlphaNum and langTagAlphaOnly encode the two language-tag grammars the
@@ -136,11 +136,11 @@ type markedContentProps struct {
 	// parentTree is the structure tree's ParentTree when the scan judges
 	// MCID-owned text through the tree, nil otherwise; owners caches the entry
 	// page's /StructParents selects in it.
-	parentTree     ast.PdfDict
+	parentTree     ast.PdfObject
 	owners         ast.PdfArray
 	ownersResolved bool
 	// ownersComplete reports whether the ParentTree read that filled owners
-	// finished. A read the depth bound stopped cannot say what owns an MCID.
+	// finished. One the context ended cannot say what owns an MCID.
 	ownersComplete bool
 }
 
@@ -256,23 +256,22 @@ func spanMarkedContentLangCheck(ctx context.Context, doc *document.Document, cat
 		return pageCheck{}, false
 	}
 
-	var parentTree ast.PdfDict
-	if treeRoot, err := document.ResolveDict(ctx, doc, catalog["StructTreeRoot"]); err == nil && treeRoot != nil {
-		// Best-effort: without a resolvable ParentTree no sequence reaches a
-		// structure element, which is veraPDF's null struct-parent language.
-		parentTree, _ = document.ResolveDict(ctx, doc, treeRoot["ParentTree"])
-	}
+	// Best-effort: without a resolvable ParentTree no sequence reaches a
+	// structure element, which is veraPDF's null struct-parent language.
+	treeRoot, _ := document.ResolveDict(ctx, doc, catalog["StructTreeRoot"])
+	parentTree := treeRoot["ParentTree"]
+	langAbove := make(map[int]bool)
 
 	return pageCheck{step: pageContentOpsStep(doc, func(pageIdx int, page *pageCtx, ops []content.Operation) {
-		*results = append(*results, spanLangViolations(ctx, doc, parentTree, page.dict, page.resources, pageIdx, ops)...)
+		*results = append(*results, spanLangViolations(ctx, doc, parentTree, langAbove, page.dict, page.resources, pageIdx, ops)...)
 	})}, true
 }
 
 // spanLangViolations scans one page's operations for /Span marked-content
 // sequences whose natural language cannot be determined, following the Form
 // XObjects the page draws.
-func spanLangViolations(ctx context.Context, doc *document.Document, parentTree, page, res ast.PdfDict, pageIdx int, ops []content.Operation) []Violation {
-	scan := spanLangScan{doc: doc, parentTree: parentTree, pageRes: res, pageIdx: pageIdx, seen: make(map[int]bool)}
+func spanLangViolations(ctx context.Context, doc *document.Document, parentTree ast.PdfObject, langAbove map[int]bool, page, res ast.PdfDict, pageIdx int, ops []content.Operation) []Violation {
+	scan := spanLangScan{doc: doc, parentTree: parentTree, pageRes: res, pageIdx: pageIdx, seen: make(map[int]bool), langAbove: langAbove}
 	return scan.ops(ctx, ops, page, res, false, 0)
 }
 
@@ -283,10 +282,12 @@ func spanLangViolations(ctx context.Context, doc *document.Document, parentTree,
 // invocation chain is walked once.
 type spanLangScan struct {
 	doc        *document.Document
-	parentTree ast.PdfDict
+	parentTree ast.PdfObject
 	pageRes    ast.PdfDict
 	pageIdx    int
 	seen       map[int]bool
+	// langAbove is the document's, see [structElemChainHasLang].
+	langAbove map[int]bool
 }
 
 // ops scans one content stream. owner is the dictionary the stream belongs to (the
@@ -309,16 +310,8 @@ func (s *spanLangScan) ops(ctx context.Context, ops []content.Operation, owner, 
 		// stated or inherited.
 		props = markedContentProps{doc: s.doc, page: owner, resources: res}
 	}
-	// Completeness is not threaded here: this scan asks only whether a language
-	// covers a sequence, and a truncated read withholds languages rather than
-	// inventing a missing one. Measured on a ParentTree nested past the bound,
-	// which adds no span-language finding.
-	entries, _ := pageParentTreeEntries(ctx, s.doc, s.parentTree, owner)
-	owners := structElemLang{
-		doc:     s.doc,
-		entries: entries,
-		cache:   make(map[int]bool),
-	}
+	entries, _ := parentTreeEntries(ctx, s.doc, s.parentTree, owner)
+	owners := structElemLang{doc: s.doc, entries: entries, known: s.langAbove}
 
 	// open records, per open marked-content sequence, whether it supplies a
 	// language; inScope counts the ones that do, so testing the whole enclosing
@@ -392,11 +385,10 @@ func (s *spanLangScan) form(ctx context.Context, op content.Operation, res ast.P
 	if subtype, _ := document.ResolveName(ctx, s.doc, stream.Dict["Subtype"]); subtype != "Form" {
 		return nil
 	}
-	data, reads := decodeContentStream(ctx, s.doc, stream)
+	reading, reads, err := readContentStream(ctx, s.doc, xobjects[name], stream)
 	if !reads {
 		return nil
 	}
-	formOps, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		s.doc.Logger.Debug("compliance.accessibility: cannot parse Form XObject content stream", "error", err)
 		return nil
@@ -407,7 +399,7 @@ func (s *spanLangScan) form(ctx context.Context, op content.Operation, res ast.P
 	if err != nil || subRes == nil {
 		subRes = res
 	}
-	return s.ops(ctx, formOps, stream.Dict, subRes, covered, depth+1)
+	return s.ops(ctx, reading.ops, stream.Dict, subRes, covered, depth+1)
 }
 
 // spanPropLangViolations reports §7.2 t30/t31/t32 for a marked-content sequence
@@ -440,7 +432,8 @@ func spanPropLangViolations(ctx context.Context, doc *document.Document, op cont
 type structElemLang struct {
 	doc     *document.Document
 	entries ast.PdfArray
-	cache   map[int]bool
+	// known is the document's, see [structElemChainHasLang].
+	known map[int]bool
 }
 
 // hasLang reports whether the structure element owning the /MCID in pd, or one
@@ -457,65 +450,18 @@ func (s *structElemLang) hasLang(ctx context.Context, pd ast.PdfDict) bool {
 	if !ok || mcid < 0 || mcid >= len(s.entries) {
 		return false
 	}
-	if found, ok := s.cache[mcid]; ok {
-		return found
-	}
-	elem, err := document.ResolveDict(ctx, s.doc, s.entries[mcid])
-	found := err == nil && elem != nil && structElemChainHasLang(ctx, s.doc, elem)
-	s.cache[mcid] = found
-	return found
+	return structElemChainHasLang(ctx, s.doc, s.entries[mcid], s.known)
 }
 
 // structElemChainHasLang reports whether elem or one of its /P ancestors carries
 // a /Lang key. Presence decides, not the value, matching veraPDF's
-// COSObject.getStringKey walk. seen breaks a crafted /P cycle and
-// maxStructTreeWalkDepth bounds a long chain.
-func structElemChainHasLang(ctx context.Context, doc *document.Document, elem ast.PdfDict) bool {
-	seen := make(map[int]bool)
-	for depth := 0; elem != nil && depth <= maxStructTreeWalkDepth; depth++ {
-		if hasStringKeyPresent(ctx, doc, elem, "Lang") {
-			return true
-		}
-		parentObj, ok := elem["P"]
-		if !ok {
-			return false
-		}
-		if ref, ok := parentObj.(ast.PdfIndirectRef); ok {
-			if seen[ref.ObjectNum] {
-				return false
-			}
-			seen[ref.ObjectNum] = true
-		}
-		parent, err := document.ResolveDict(ctx, doc, parentObj)
-		if err != nil {
-			return false
-		}
-		elem = parent
-	}
-	return false
-}
-
-// pageParentTreeEntries returns the ParentTree array a page's /StructParents key
-// selects, or nil when the page declares none or the lookup fails. The array is
-// indexed by marked-content identifier (ISO 32000-1 §14.7.4.4).
-//
-// complete reports whether the lookup read the tree whole. A page that declares
-// no entry returns nil and complete: nothing owns its marked content, and that
-// is an answer. A read [maxEFNameTreeDepth] stopped returns nil and incomplete,
-// which is not.
-func pageParentTreeEntries(ctx context.Context, doc *document.Document, parentTree, page ast.PdfDict) (entries ast.PdfArray, complete bool) {
-	if parentTree == nil {
-		return nil, true
-	}
-	spObj, ok := page["StructParents"]
-	if !ok {
-		return nil, true
-	}
-	key, err := document.ResolveInt(ctx, doc, spObj)
-	if err != nil {
-		return nil, true
-	}
-	return numberTreeLookup(ctx, doc, parentTree, intconv.Clamp(key), 0, make(map[int]bool))
+// COSObject.getStringKey walk. known keeps the answer of each element climbed
+// ([climbParents]).
+func structElemChainHasLang(ctx context.Context, doc *document.Document, elem ast.PdfObject, known map[int]bool) bool {
+	return climbParents(ctx, doc, known, elem, func(d ast.PdfDict) (has, ok bool) {
+		has = hasStringKeyPresent(ctx, doc, d, "Lang")
+		return has, has
+	}, false)
 }
 
 // langRequiredCheck returns the page checks that ensure the catalog has a
@@ -759,8 +705,7 @@ func checkAnnotFormLang(ctx context.Context, doc *document.Document, catalog ast
 	acroForm, err := document.ResolveDict(ctx, doc, catalog["AcroForm"])
 	if err == nil && acroForm != nil {
 		if fields, err := document.ResolveArray(ctx, doc, acroForm["Fields"]); err == nil {
-			seen := make(map[int]bool)
-			checkFieldTULang(ctx, doc, treeRoot, fields, seen, 0, &results)
+			checkFieldTULang(ctx, doc, treeRoot, fields, &results)
 		}
 	}
 
@@ -794,19 +739,8 @@ func structElementLang(ctx context.Context, doc *document.Document, treeRoot, ob
 	if treeRoot == nil {
 		return ""
 	}
-	spObj, ok := obj["StructParent"]
-	if !ok {
-		return ""
-	}
-	key, err := document.ResolveInt(ctx, doc, spObj)
-	if err != nil {
-		return ""
-	}
-	ptDict, err := document.ResolveDict(ctx, doc, treeRoot["ParentTree"])
-	if err != nil || ptDict == nil {
-		return ""
-	}
-	elem, err := document.ResolveDict(ctx, doc, numberTreeLookupObj(ctx, doc, ptDict, intconv.Clamp(key), 0, make(map[int]bool)))
+	elemObj, _ := structParentEntry(ctx, doc, treeRoot, obj)
+	elem, err := document.ResolveDict(ctx, doc, elemObj)
 	if err != nil || elem == nil {
 		return ""
 	}
@@ -814,40 +748,19 @@ func structElementLang(ctx context.Context, doc *document.Document, treeRoot, ob
 }
 
 // checkFieldTULang walks the form-field tree, reporting §7.2 t25 for a field
-// whose /TU entry is present but whose language is undeterminable. seen and
-// depth bound a shared or cyclic /Kids tree: seen holds the fields, and the
-// /Kids arrays written as objects of their own, already walked
-// ([document.VisitedBefore]).
-func checkFieldTULang(ctx context.Context, doc *document.Document, treeRoot ast.PdfDict, fields ast.PdfArray, seen map[int]bool, depth int, results *[]Violation) {
-	if ctx.Err() != nil || depth > maxFieldTreeDepth {
-		return
-	}
-	for _, fieldObj := range fields {
-		if ref, ok := fieldObj.(ast.PdfIndirectRef); ok {
-			if seen[ref.ObjectNum] {
-				continue
-			}
-			seen[ref.ObjectNum] = true
-		}
-		field, err := document.ResolveDict(ctx, doc, fieldObj)
-		if err != nil || field == nil {
-			continue
-		}
+// whose /TU entry is present but whose language is undeterminable.
+func checkFieldTULang(ctx context.Context, doc *document.Document, treeRoot ast.PdfDict, fields ast.PdfArray, results *[]Violation) {
+	walkFieldTree(ctx, doc, fields, struct{}{}, func(node fieldNode[struct{}]) struct{} {
 		// veraPDF's test is TU == null || ..., and its getStringKey returns null
 		// only for an absent or non-string entry, so an empty /TU still needs a
 		// determinable language.
-		if tuObj, ok := field["TU"]; ok {
-			if _, err := document.ResolveString(ctx, doc, tuObj); err == nil && !objLangDeterminable(ctx, doc, treeRoot, field) {
+		if tuObj, ok := node.field["TU"]; ok {
+			if _, err := document.ResolveString(ctx, doc, tuObj); err == nil && !objLangDeterminable(ctx, doc, treeRoot, node.field) {
 				*results = append(*results, fail(Rule_14289_1_7_2_t25, "form field /TU")...)
 			}
 		}
-		if document.VisitedBefore(field["Kids"], seen) {
-			continue
-		}
-		if kids, err := document.ResolveArray(ctx, doc, field["Kids"]); err == nil && len(kids) > 0 {
-			checkFieldTULang(ctx, doc, treeRoot, kids, seen, depth+1, results)
-		}
-	}
+		return struct{}{}
+	})
 }
 
 // structureTreeLangCoverageCheck returns the page checks that verify that all
@@ -934,14 +847,14 @@ func structureTreeLangCoverageCheck(ctx context.Context, doc *document.Document,
 func judgeStructureTreeLangCoverage(ctx context.Context, doc *document.Document, treeRoot ast.PdfDict, langRule, validRule Rule, textElems map[int]mcidText, unowned undeterminedText) []Violation {
 	results := newViolationSink(ctx)
 	walkStructureElementsWithLang(ctx, doc, treeRoot, hasStringKeyPresent(ctx, doc, treeRoot, "Lang"),
-		func(elem ast.PdfDict, path string, objNum int, ancestorLang bool) {
+		func(elem ast.PdfDict, path *treewalk.Path, objNum int, ancestorLang bool) {
 			// A present-but-empty /Lang on a structure element is an invalid
 			// Language-Tag for PDF/UA (UA-1 §7.2 t29 / UA-2 §8.4.4 t2), not an
 			// absent one. Report it and stop, so the element is not also counted
 			// toward the undeterminable-language path below.
 			if langPresentButEmpty(ctx, doc, elem) {
 				s, ok := langString(ctx, doc, elem)
-				results.add(Violation{Rule: validRule, Context: fmt.Sprintf("empty /Lang, %s", path), values: []any{langEntryValue(ctx, doc, elem)}, where: path, located: ok && langStated(s, "")})
+				results.addAtPath(validRule, []any{langEntryValue(ctx, doc, elem)}, path, ok && langStated(s, ""), "empty /Lang, %s", path)
 				return
 			}
 			elemLang := resolveNonEmptyLang(ctx, doc, elem)
@@ -950,7 +863,7 @@ func judgeStructureTreeLangCoverage(ctx context.Context, doc *document.Document,
 				// still a present one, so it determines the language for veraPDF
 				// (Lang != null) and only the format rule fires.
 				s, ok := langString(ctx, doc, elem)
-				results.add(Violation{Rule: validRule, Context: fmt.Sprintf("lang=%s, %s", elemLang, path), values: []any{langEntryValue(ctx, doc, elem)}, where: path, located: ok && langStated(s, elemLang)})
+				results.addAtPath(validRule, []any{langEntryValue(ctx, doc, elem)}, path, ok && langStated(s, elemLang), "lang=%s, %s", elemLang, path)
 				return
 			}
 			if ancestorLang || elemLang != "" {
@@ -965,13 +878,13 @@ func judgeStructureTreeLangCoverage(ctx context.Context, doc *document.Document,
 			// path), veraPDF reports the source-specific test (ISO 14289-1 §7.2
 			// t21/t22/t23) regardless of whether a sibling carries /Lang.
 			if _, ok := elem["ActualText"]; ok {
-				results.add(Violation{Rule: Rule_14289_1_7_2_t21, Context: path})
+				results.addf(Rule_14289_1_7_2_t21, "%s", path)
 			}
 			if _, ok := elem["Alt"]; ok {
-				results.add(Violation{Rule: Rule_14289_1_7_2_t22, Context: path})
+				results.addf(Rule_14289_1_7_2_t22, "%s", path)
 			}
 			if _, ok := elem["E"]; ok {
-				results.add(Violation{Rule: Rule_14289_1_7_2_t23, Context: path})
+				results.addf(Rule_14289_1_7_2_t23, "%s", path)
 			}
 
 			// Determinability is per element, never per document: veraPDF resolves
@@ -982,7 +895,7 @@ func judgeStructureTreeLangCoverage(ctx context.Context, doc *document.Document,
 			// /Lang covers fails once for each text item it owns.
 			if owned := textElems[objNum]; owned.shows && !owned.covered {
 				for range max(owned.uncovered, 1) {
-					results.add(Violation{Rule: langRule, Context: path})
+					results.addf(langRule, "%s", path)
 				}
 			}
 		})
@@ -1046,9 +959,7 @@ func structElemsShowingText(ctx context.Context, doc *document.Document, treeRoo
 	// shows its text items once.
 	counted := make(map[int]bool)
 	return pageCheck{step: pageContentOpsStep(doc, func(_ int, page *pageCtx, ops []content.Operation) {
-		// Truncation empties arr, which drops elements from textElems
-		// entirely, so no finding is manufactured.
-		arr, _ := pageParentTreeEntries(ctx, doc, ptDict, page.dict)
+		arr, _ := parentTreeEntries(ctx, doc, treeRoot["ParentTree"], page.dict)
 		props := &markedContentProps{doc: doc, page: page.dict, resources: page.resources}
 		count := firstContentVisit(counted, page.dict["Contents"])
 		for mcid, text := range mcidTextItems(ctx, ops, props) {
@@ -1191,14 +1102,12 @@ func (u *undeterminedText) add(o undeterminedText) {
 // once, so a page content stream or a form met before adds no item: a content
 // stream two pages share, or a form two streams draw, shows its text once.
 func documentUndeterminedText(ctx context.Context, doc *document.Document, catalog ast.PdfDict, mcidCovers bool, found *undeterminedText) pageCheck {
-	var parentTree ast.PdfDict
+	var parentTree ast.PdfObject
 	if mcidCovers {
 		// Best-effort: a missing or unresolvable tree or ParentTree leaves it nil,
 		// and then no MCID owns its text (markedContentHasMCID).
 		treeRoot, _ := document.ResolveDict(ctx, doc, catalog["StructTreeRoot"])
-		if treeRoot != nil {
-			parentTree, _ = document.ResolveDict(ctx, doc, treeRoot["ParentTree"])
-		}
+		parentTree = treeRoot["ParentTree"]
 	}
 	counted := make(map[int]bool)
 	return pageCheck{step: func(ctx context.Context, _ int, po *pageCtx) {
@@ -1297,12 +1206,12 @@ func markedContentHasMCID(ctx context.Context, props *markedContentProps, op con
 		return false
 	}
 	if !props.ownersResolved {
-		props.owners, props.ownersComplete = pageParentTreeEntries(ctx, props.doc, props.parentTree, props.page)
+		props.owners, props.ownersComplete = parentTreeEntries(ctx, props.doc, props.parentTree, props.page)
 		props.ownersResolved = true
 	}
-	// A read the depth bound stopped cannot show this MCID has no owner. Count
-	// the content as owned: the §7.2 t34 finding the caller draws from a false
-	// answer here would be manufactured by the bound rather than by the file.
+	// A read the context ended cannot show this MCID has no owner. Count the
+	// content as owned: the §7.2 t34 finding the caller draws from a false
+	// answer here would not come from the file.
 	if !props.ownersComplete {
 		return true
 	}
@@ -1367,11 +1276,10 @@ func (s *textLangScan) form(ctx context.Context, op content.Operation, res ast.P
 	}
 	// A stream veraPDF reads no operator from shows no text
 	// ([decodeContentStream]).
-	data, reads := decodeContentStream(ctx, s.doc, stream)
+	reading, reads, err := readContentStream(ctx, s.doc, xobjects[name], stream)
 	if !reads {
 		return none
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		s.doc.Logger.Debug("compliance.accessibility: cannot parse Form XObject content stream", "error", err)
 		return undeterminedText{shows: true}
@@ -1384,7 +1292,7 @@ func (s *textLangScan) form(ctx context.Context, op content.Operation, res ast.P
 		subRes = res
 	}
 	props := &markedContentProps{doc: s.doc, page: stream.Dict, pageResources: outer.pageRes(ctx), parentTree: outer.parentTree}
-	return s.ops(ctx, ops, props, subRes, covered, depth+1, count)
+	return s.ops(ctx, reading.ops, props, subRes, covered, depth+1, count)
 }
 
 // walkStructureElementsWithLang is like walkStructureElements but tracks /Lang
@@ -1395,84 +1303,18 @@ func (s *textLangScan) form(ctx context.Context, op content.Operation, res ast.P
 // is empty or malformed (GFPDStructElem.getparentLang, GFOp_BDC
 // .getStructParentLang).
 func walkStructureElementsWithLang(ctx context.Context, doc *document.Document, root ast.PdfDict, rootLang bool, fn structLangVisitor) {
-	kidsObj, ok := root["K"]
-	if !ok {
-		return
-	}
-	walkStructKidsWithLang(ctx, doc, kidsObj, "root", make(map[int]bool), 0, rootLang, fn)
+	walkStructTree(ctx, doc, root, rootLang, func(node structNode[bool]) bool {
+		// A structure element with no /S still carries its /Lang to its kids,
+		// and its kids still show text veraPDF judges (isStructElemDict).
+		fn(node.elem, node.path, node.objNum, node.state)
+		return node.state || hasStringKeyPresent(ctx, doc, node.elem, "Lang")
+	})
 }
 
 // structLangVisitor receives each structure element of a /Lang-tracking walk.
 // objNum is the element's object number, or 0 when a direct /K entry embeds it
 // inline and no ParentTree entry can name it.
-type structLangVisitor func(elem ast.PdfDict, path string, objNum int, ancestorLang bool)
-
-// walkStructKidsWithLang is the /Lang-tracking twin of [walkStructKids]; seen
-// gives it the same one-visit guard, per element and per /K array written as an
-// object of its own, against a fan-out denial of service.
-func walkStructKidsWithLang(ctx context.Context, doc *document.Document, obj ast.PdfObject, path string, seen map[int]bool, depth int, ancestorLang bool, fn structLangVisitor) {
-	if ctx.Err() != nil || depth > maxStructTreeWalkDepth {
-		return
-	}
-
-	arr, err := document.ResolveArray(ctx, doc, obj)
-	if err != nil {
-		objNum := 0
-		if ref, ok := obj.(ast.PdfIndirectRef); ok {
-			if seen[ref.ObjectNum] {
-				return
-			}
-			seen[ref.ObjectNum] = true
-			objNum = ref.ObjectNum
-		}
-		dict, err := document.ResolveDict(ctx, doc, obj)
-		if err != nil || dict == nil {
-			return
-		}
-		visitStructElemWithLang(ctx, doc, dict, path, seen, depth, objNum, ancestorLang, fn)
-		return
-	}
-	if document.VisitedBefore(obj, seen) {
-		return
-	}
-
-	for i, kid := range arr {
-		if ctx.Err() != nil {
-			return
-		}
-		objNum := 0
-		if ref, ok := kid.(ast.PdfIndirectRef); ok {
-			if seen[ref.ObjectNum] {
-				continue
-			}
-			seen[ref.ObjectNum] = true
-			objNum = ref.ObjectNum
-		}
-		kidDict, err := document.ResolveDict(ctx, doc, kid)
-		if err != nil || kidDict == nil {
-			continue
-		}
-		childPath := fmt.Sprintf("%s[%d]", path, i)
-		visitStructElemWithLang(ctx, doc, kidDict, childPath, seen, depth, objNum, ancestorLang, fn)
-	}
-}
-
-func visitStructElemWithLang(ctx context.Context, doc *document.Document, elem ast.PdfDict, path string, seen map[int]bool, depth, objNum int, ancestorLang bool, fn structLangVisitor) {
-	// A structure element with no /S still carries its /Lang to its kids, and
-	// its kids still show text veraPDF judges (isStructElemDict).
-	if !isStructElemDict(ctx, doc, elem) {
-		return
-	}
-	typeName, _ := document.ResolveName(ctx, doc, elem["S"])
-	elemPath := fmt.Sprintf("%s/%s", path, string(typeName))
-
-	fn(elem, elemPath, objNum, ancestorLang)
-
-	childLang := ancestorLang || hasStringKeyPresent(ctx, doc, elem, "Lang")
-	if kidsObj, ok := elem["K"]; ok {
-		walkStructKidsWithLang(ctx, doc, kidsObj, elemPath, seen, depth+1, childLang, fn)
-	}
-}
+type structLangVisitor func(elem ast.PdfDict, path *treewalk.Path, objNum int, ancestorLang bool)
 
 // checkOutlineLang verifies that outline entries (bookmarks) have a determinable
 // natural language. Per ISO 14289-1:2014 §7.2 t2, an outline item's /Title text
@@ -1481,6 +1323,11 @@ func visitStructElemWithLang(ctx context.Context, doc *document.Document, elem a
 // defines no /Lang entry, and ISO 32000-1:2008 §14.9.2 attaches language to the
 // catalog, to structure elements, and to marked content, none of which covers an
 // outline title. So the catalog /Lang decides the whole outline tree.
+//
+// # Corpus evidence
+//
+//   - pdfjs issue10880.pdf: points /Outlines /First at a page object; veraPDF
+//     reports it and litho, which stopped at the missing /Title, did not.
 func checkOutlineLang(ctx context.Context, doc *document.Document, catalog ast.PdfDict, profile string) []Violation {
 	if profile != "PDF/UA-1" {
 		return nil
@@ -1507,71 +1354,26 @@ func checkOutlineLang(ctx context.Context, doc *document.Document, catalog ast.P
 
 	// The catalog declares no /Lang, so no outline item's language is
 	// determinable: report one violation per item, as veraPDF does per PDOutline.
+	//
+	// Every dictionary-based object reached through /First and /Next is an
+	// item, whatever keys it carries. ISO 32000-1, Table 153 requires /Title,
+	// but veraPDF models an item without one (OutlinesHelper walks
+	// PDOutlineDictionary.getOutlineItem, which asks only isDictionaryBased),
+	// and a non-dictionary value ends the chain, so a page object in that
+	// place is an item too. Measured against veraPDF on an untitled item, on
+	// a page in that place, and on an untitled item followed by a titled
+	// one.
+	//
+	// A /Lang on the item itself grants no exemption: ISO 32000-1:2008
+	// Table 153 defines no /Lang entry on an outline item dictionary, so a
+	// consumer has no defined way to read one. ISO 14289-1:2014 §7.2 t2 is
+	// therefore unsatisfiable here once the catalog omits /Lang.
 	var results []Violation
-	walkOutlineItemsForLang(ctx, doc, outlines["First"], &results, 0, make(map[int]bool))
+	walkOutlineItems(ctx, doc, outlines["First"], func(ast.PdfDict, bool) bool {
+		results = append(results, fail(Rule_14289_1_7_2_t02, "outline item")...)
+		return true
+	})
 	return results
-}
-
-// walkOutlineItemsForLang reports every outline item as undeterminable-language,
-// walking siblings iteratively via /Next and recursing into children via /First.
-// The caller established that the catalog declares no /Lang.
-// visited tracks resolved item object numbers across the whole walk: a crafted
-// /Next or /First cycle would otherwise recurse forever (a 700-byte file
-// exhausts the goroutine stack, which is not recoverable in Go), and a long flat
-// /Next chain must not recurse one frame per sibling.
-//
-// # Corpus evidence
-//
-//   - pdfjs issue10880.pdf: points /Outlines /First at a page object; veraPDF
-//     reports it and litho, which stopped at the missing /Title, did not.
-func walkOutlineItemsForLang(ctx context.Context, doc *document.Document, itemObj ast.PdfObject, results *[]Violation, depth int, visited map[int]bool) {
-	if depth > maxStructTreeWalkDepth {
-		return
-	}
-	for itemObj != nil {
-		if ctx.Err() != nil {
-			return
-		}
-		if ref, ok := itemObj.(ast.PdfIndirectRef); ok {
-			if visited[ref.ObjectNum] {
-				return
-			}
-			visited[ref.ObjectNum] = true
-		}
-
-		// Every dictionary-based object reached through /First and /Next is an
-		// item, whatever keys it carries. ISO 32000-1, Table 153 requires /Title,
-		// but veraPDF models an item without one (OutlinesHelper walks
-		// PDOutlineDictionary.getOutlineItem, which asks only isDictionaryBased),
-		// and a non-dictionary value ends the chain, so a page object in that
-		// place is an item too. Measured against veraPDF on an untitled item, on
-		// a page in that place, and on an untitled item followed by a titled
-		// one.
-		resolved, err := document.ResolveObject(ctx, doc, itemObj)
-		if err != nil {
-			return
-		}
-		var item ast.PdfDict
-		switch v := resolved.(type) {
-		case ast.PdfDict:
-			item = v
-		case ast.PdfStream:
-			item = v.Dict
-		}
-		if item == nil {
-			return
-		}
-
-		// A /Lang on the item itself grants no exemption: ISO 32000-1:2008
-		// Table 153 defines no /Lang entry on an outline item dictionary, so a
-		// consumer has no defined way to read one. ISO 14289-1:2014 §7.2 t2 is
-		// therefore unsatisfiable here once the catalog omits /Lang.
-		*results = append(*results, fail(Rule_14289_1_7_2_t02, "outline item")...)
-
-		// Recurse into children; siblings continue the loop.
-		walkOutlineItemsForLang(ctx, doc, item["First"], results, depth+1, visited)
-		itemObj = item["Next"]
-	}
 }
 
 // validateStructureLangs walks the structure tree and validates any /Lang entries.
@@ -1582,7 +1384,7 @@ func validateStructureLangs(ctx context.Context, doc *document.Document, catalog
 	}
 
 	results := newViolationSink(ctx)
-	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path string) {
+	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path *treewalk.Path) {
 		// An absent /Lang, or one that resolves to null or to no string, carries
 		// no tag to validate (langString).
 		langStr, ok := langString(ctx, doc, elem)
@@ -1594,11 +1396,11 @@ func validateStructureLangs(ctx context.Context, doc *document.Document, catalog
 			// A present-but-empty /Lang is an invalid Language-Tag for PDF/UA
 			// (this walk runs only under PDF/UA via checkAccessibilityGroup).
 			// UA-1 §7.2 t29 / UA-2 §8.4.4 t2.
-			results.add(Violation{Rule: rule, Context: fmt.Sprintf("empty /Lang, %s", path), values: []any{langValue(langStr)}, where: path, located: langStated(langStr, "")})
+			results.addAtPath(rule, []any{langValue(langStr)}, path, langStated(langStr, ""), "empty /Lang, %s", path)
 			return
 		}
 		if !IsValidUALangTag(langStr) {
-			results.add(Violation{Rule: rule, Context: fmt.Sprintf("lang=%s, %s", trimmed, path), values: []any{langValue(langStr)}, where: path, located: langStated(langStr, trimmed)})
+			results.addAtPath(rule, []any{langValue(langStr)}, path, langStated(langStr, trimmed), "lang=%s, %s", trimmed, path)
 		}
 	})
 

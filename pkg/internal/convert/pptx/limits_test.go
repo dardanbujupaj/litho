@@ -204,17 +204,23 @@ func TestRead_PastTheDepthAcrossParts(t *testing.T) {
 	}
 }
 
-// TestRead_PastTheMemory stops at a master whose shapes, read again for every
-// slide, the memory budget cannot hold.
+// TestRead_PastTheMemory stops at a master whose shapes, filled with the
+// background of each slide and so read again for every one, the memory budget
+// cannot hold, and reads one whose shapes the slides share.
 func TestRead_PastTheMemory(t *testing.T) {
 	t.Parallel()
-	d := testDeck{slides: make([]testSlide, 40), masterTree: defaultMasterTree + strings.Repeat(textBox("M", 0, 0, 12700, 12700, `<a:bodyPr/><a:p/>`), 300)}
-	data := zipFiles(t, deckFiles(d))
-	for _, limit := range []int64{0, 8 << 20} {
-		ctx, _, end := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: limit})
-		_, _, _, err := load(ctx, bytes.NewReader(data), testFonts(t), office.Options{})
-		if refused := err != nil && errors.Is(context.Cause(ctx), limits.ErrMemoryBudget); refused != (limit > 0) {
-			t.Errorf("limit %d: error %v", limit, err)
+	shared := textBox("M", 0, 0, 12700, 12700, `<a:bodyPr/><a:p/>`)
+	own := strings.Replace(shared, "<p:sp>", `<p:sp useBgFill="1">`, 1)
+	for _, tc := range []struct {
+		shape  string
+		limit  int64
+		refuse bool
+	}{{own, 0, false}, {own, 8 << 20, true}, {shared, 8 << 20, false}} {
+		d := testDeck{slides: make([]testSlide, 40), masterTree: defaultMasterTree + strings.Repeat(tc.shape, 300)}
+		ctx, _, end := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: tc.limit})
+		_, _, _, err := load(ctx, bytes.NewReader(zipFiles(t, deckFiles(d))), testFonts(t), office.Options{})
+		if refused := err != nil && errors.Is(context.Cause(ctx), limits.ErrMemoryBudget); refused != tc.refuse {
+			t.Errorf("limit %d of %.24s: error %v, want it refused: %v", tc.limit, tc.shape, err, tc.refuse)
 		}
 		end()
 	}

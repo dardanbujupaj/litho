@@ -3,7 +3,6 @@ package textfile
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"unicode/utf8"
@@ -80,8 +79,7 @@ func Open(ctx context.Context, src io.Reader, locale models.Locale, o office.Sou
 	if err != nil {
 		return nil, fmt.Errorf("reading the source: %w", err)
 	}
-	// A file that grew since the passes over it gives what they read.
-	t.r = decoded(io.LimitReader(r, t.size), t.page)
+	t.r = decoded(&sizedReader{r: r, left: t.size}, t.page)
 	return t, nil
 }
 
@@ -132,11 +130,7 @@ func Decode(ctx context.Context, data []byte, locale models.Locale) (string, []t
 		return "", nil, err
 	}
 	if p.enc == nil {
-		data = bytes.TrimPrefix(data, utf8Mark)
-		if !utf8.Valid(data) {
-			data = bytes.ToValidUTF8(data, []byte("\uFFFD"))
-		}
-		return string(data), warnings, nil
+		return string(bytes.TrimPrefix(data, utf8Mark)), warnings, nil
 	}
 	mem := limits.BudgetFrom(ctx)
 	if err := mem.ChargeUnits(int64(len(data)), utf8.UTFMax-1, "the source"); err != nil {
@@ -159,10 +153,29 @@ func decoded(r io.Reader, p page) io.Reader {
 	head := make([]byte, len(utf8Mark))
 	n, err := io.ReadFull(r, head)
 	head = bytes.TrimPrefix(head[:n], utf8Mark)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return io.MultiReader(bytes.NewReader(head), failedReader{err})
 	}
 	return io.MultiReader(bytes.NewReader(head), r)
+}
+
+// sizedReader reads the bytes the passes over a source counted: what the
+// source gained since is left out, and one that lost some fails.
+type sizedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (s *sizedReader) Read(p []byte) (int, error) {
+	if s.left <= 0 {
+		return 0, io.EOF
+	}
+	n, err := s.r.Read(p[:min(int64(len(p)), s.left)])
+	s.left -= int64(n)
+	if err == io.EOF && s.left > 0 { // a failed read may wrap it
+		err = fmt.Errorf("the source lost %d bytes while it was read: %w", s.left, io.ErrUnexpectedEOF)
+	}
+	return n, err
 }
 
 // failedReader fails every read with err.
@@ -190,7 +203,7 @@ func scan(ctx context.Context, r io.Reader, maxBytes int64, read func(piece []by
 			return 0, limits.SourceTooLong(maxBytes)
 		}
 		read(buf[:n])
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF { // a failed read may wrap it
 			return size, nil
 		}
 		if err != nil {
@@ -200,17 +213,26 @@ func scan(ctx context.Context, r io.Reader, maxBytes int64, read func(piece []by
 }
 
 // detect returns the encoding of a text of locale, its zero value UTF-8, and
-// the warning for one nothing in the text names. pass goes over the text once,
-// for s and then for each encoding tried.
+// the warning for one nothing in the text names or some bytes of which are not
+// in it. pass goes over the text once, for s and then for each encoding tried.
 func detect(s *survey, locale string, pass func(read func(piece []byte)) error) (page, []typeset.Warning, error) {
 	if err := pass(s.read); err != nil {
 		return page{}, nil, err
 	}
 	if p, ok := s.marked(); ok {
+		if p == damagedUTF8 {
+			return p, damaged(s), nil
+		}
 		return p, nil, nil
 	}
-	if s.valid() {
+	if p, ok := s.unmarked(); ok {
+		return p, guessed("the text names no encoding, and is read as " + p.name), nil
+	}
+	if s.invalid() == 0 {
 		return page{}, nil, nil
+	}
+	if s.mostlyUTF8() {
+		return damagedUTF8, damaged(s), nil
 	}
 	p := pageOf(locale)
 	if p != windows1252 && !p.wide {
@@ -233,5 +255,15 @@ func detect(s *survey, locale string, pass func(read func(piece []byte)) error) 
 	} else {
 		msg += "; write the file as UTF-8 if some characters are wrong"
 	}
-	return windows1252, []typeset.Warning{{Code: warn.EncodingGuessed, Effect: warn.Approximated, Message: msg}}, nil
+	return windows1252, guessed(msg), nil
+}
+
+// damaged returns the warning for a text some of whose bytes are not UTF-8.
+func damaged(s *survey) []typeset.Warning {
+	return guessed(fmt.Sprintf("the text is read as UTF-8, but %d of its bytes are not: each prints as U+FFFD", s.invalid()))
+}
+
+// guessed returns the warning msg of an encoding the text does not settle.
+func guessed(msg string) []typeset.Warning {
+	return []typeset.Warning{{Code: warn.EncodingGuessed, Effect: warn.Approximated, Message: msg}}
 }

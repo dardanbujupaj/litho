@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // maxCMapCodeBytes is the widest character code a CMap program may declare:
@@ -176,7 +177,7 @@ func renderEncoding(ctx context.Context, name string, m *CIDMap, reg, ord string
 	// validator checks that /Encoding points at a CMap stream, never that the
 	// stream maps what the name did, so nothing downstream would catch a
 	// short or shifted copy.
-	back := parseCIDMapOver(ctx, buf.Bytes(), Base{}, func(string) Base { return Base{Unresolved: true} })
+	back := parseCIDMapOver(ctx, buf.Bytes(), Base{}, models.Limits{}, func(string) Base { return Base{Unresolved: true} })
 	if err := ctx.Err(); err != nil {
 		return nil, false, fmt.Errorf("re-reading the rendered %s CMap: %w", name, err)
 	}

@@ -158,6 +158,9 @@ type pageAttributes struct {
 	resources         ast.PdfDict
 	mediaBox, cropBox ast.PdfArray
 	rotate            int
+	// cut reports that the chain they are inherited through goes on past the
+	// bound, so they are not known whole.
+	cut bool
 }
 
 // instantiates reports whether page copies one of the signed revision's
@@ -214,7 +217,7 @@ func (m *templateMatch) copies(ctx context.Context, page *document.Page, t *temp
 	}
 
 	attrs := m.attributes(ctx, t)
-	if page.Rotate != attrs.rotate ||
+	if attrs.cut || page.Rotate != attrs.rotate ||
 		!m.budget.same(ctx, m.doc, arrayObject(page.MediaBox), m.rev, arrayObject(attrs.mediaBox)) ||
 		!m.budget.same(ctx, m.doc, arrayObject(page.DeclaredCropBox), m.rev, arrayObject(attrs.cropBox)) ||
 		!m.paints(ctx, page, t, attrs) {
@@ -260,7 +263,7 @@ func (m *templateMatch) copies(ctx context.Context, page *document.Page, t *temp
 // its resources (ISO 32000-1, 7.8.2, 7.8.3).
 func (m *templateMatch) paints(ctx context.Context, page *document.Page, t *templatePage, attrs pageAttributes) bool {
 	if m.budget.same(ctx, m.doc, page.Dict["Contents"], m.rev, t.dict["Contents"]) &&
-		m.budget.same(ctx, m.doc, dictObject(page.Resources), m.rev, dictObject(attrs.resources)) {
+		m.budget.same(ctx, m.doc, dictObject(page.MergedResources(ctx, m.doc)), m.rev, dictObject(attrs.resources)) {
 		return true
 	}
 	return !m.budget.exhausted && m.wraps(ctx, page, t, attrs)
@@ -286,7 +289,8 @@ func (m *templateMatch) listedBy(ctx context.Context, t *templatePage) map[int]b
 // inherits them through its /Parent chain (ISO 32000-1, 7.7.3.4), the nearest
 // node that states one giving it, up to [document.MaxPageTreeDepth] nodes,
 // the depth the reader walks: the chain climbs the same kind of page tree
-// nodes, and a visited set ends a cycle before it.
+// nodes, and a visited set ends a cycle before it. Past it the attributes are
+// marked cut.
 func (m *templateMatch) attributes(ctx context.Context, t *templatePage) pageAttributes {
 	if attrs, ok := m.attrs[t]; ok {
 		return attrs
@@ -296,14 +300,18 @@ func (m *templateMatch) attributes(ctx context.Context, t *templatePage) pageAtt
 	}
 	var attrs pageAttributes
 	if p := m.signed[t.num]; t.num > 0 && p != nil {
-		attrs = pageAttributes{resources: p.Resources, mediaBox: p.MediaBox, cropBox: p.DeclaredCropBox, rotate: p.Rotate}
+		attrs = pageAttributes{resources: p.MergedResources(ctx, m.rev), mediaBox: p.MediaBox, cropBox: p.DeclaredCropBox, rotate: p.Rotate}
 		m.attrs[t] = attrs
 		return attrs
 	}
 
 	found := make(map[ast.PdfName]bool, len(inheritedEntries))
 	seen := map[int]bool{t.num: true}
-	for depth, node := 0, t.dict; depth < document.MaxPageTreeDepth; depth++ {
+	for depth, node := 0, t.dict; ; depth++ {
+		if depth == document.MaxPageTreeDepth {
+			attrs.cut = true
+			break
+		}
 		for key := range inheritedEntries {
 			value, ok := node[key]
 			if !ok || found[key] {

@@ -1,12 +1,16 @@
 package shade
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
+	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
 // gray8 is the layout of the 8-bit DeviceGray test meshes: coordinates
@@ -174,14 +178,140 @@ func TestPatchContinuation(t *testing.T) {
 	}
 }
 
-// TestMeshTooLarge checks the maxMeshValues bound: each 1-bit lattice vertex
-// fills one byte and stores three values.
-func TestMeshTooLarge(t *testing.T) {
+// parseMesh reads a mesh whole.
+func parseMesh(ctx context.Context, data []byte, p meshParams) (*mesh, error) {
+	m := &mesh{}
+	return m, newMeshReader(data, p, maxMeshValues).next(ctx, m)
+}
+
+// randomMesh returns the data of a mesh of n records of p's layout, whose
+// flags continue the record before more often than not.
+func randomMesh(p meshParams, n int) []byte {
+	rng := rand.New(rand.NewPCG(uint64(p.kind), 7))
+	var out []byte
+	for i := range n {
+		values, flag := 2+p.nvals, uint64(rng.IntN(3))
+		if p.kind >= 6 {
+			if flag = uint64(rng.IntN(4)); i == 0 {
+				flag = 0
+			}
+			values = 2*12 + 4*p.nvals
+			if flag != 0 {
+				values = 2*8 + 2*p.nvals
+			}
+			if p.kind == 7 {
+				values += 2 * 4
+			}
+		}
+		if p.kind != 5 {
+			out = append(out, byte(flag))
+		}
+		for range values {
+			out = append(out, byte(rng.IntN(256)))
+		}
+	}
+	return out
+}
+
+// TestMeshInParts checks that a mesh read in parts paints as one held whole, at
+// whatever record a part ends, and that no part holds more than it may.
+func TestMeshInParts(t *testing.T) {
 	t.Parallel()
-	p := meshParams{kind: 5, coordBits: 1, compBits: 1, perRow: 2, nvals: 1, decode: []float64{0, 1, 0, 1, 0, 1}}
-	data := make([]byte, maxMeshValues/3+1)
-	if _, err := parseMesh(context.Background(), data, p); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("parseMesh = %v, want ErrTooLarge", err)
+	for _, tc := range []struct {
+		kind, perRow, records int
+		limits                []int
+	}{
+		{kind: 4, records: 400, limits: []int{20, 21, 50, 333}},
+		{kind: 5, perRow: 2, records: 400, limits: []int{20, 50, 333}},
+		{kind: 5, perRow: 7, records: 400, limits: []int{20, 50, 60, 333}},
+		{kind: 5, perRow: 180, records: 400, limits: []int{20, 50, 333}},
+		{kind: 6, records: 60, limits: []int{56, 57, 100, 333}},
+		{kind: 7, records: 60, limits: []int{56, 100, 333}},
+	} {
+		p := gray8(tc.kind)
+		p.nvals, p.decode = 3, []float64{0, 100, 0, 100, 0, 1, 0, 1, 0, 1}
+		p.perRow = tc.perRow
+		data := randomMesh(p, tc.records)
+		paint := func(limit int) []float32 {
+			t.Helper()
+			s := &Shading{kind: tc.kind, ncomp: 3, nvals: 3}
+			if err := s.readMesh(t.Context(), data, p, limit); err != nil {
+				t.Fatal(err)
+			}
+			if (s.long != nil) != (limit < maxMeshValues) {
+				t.Fatalf("type %d, limit %d: held whole is %v", tc.kind, limit, s.long == nil)
+			}
+			canvas, err := surface.NewCanvas(pageSide, pageSide, pageSide*pageSide)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := Target{Canvas: canvas, Convert: deviceRGB{}, MaxVisits: 1 << 30}
+			if s.long == nil {
+				err = s.Paint(t.Context(), target, pageToDevice)
+			} else {
+				inv, _ := pageToDevice.Invert()
+				pt := &painter{s: s, t: target, toDevice: pageToDevice, inv: inv, area: clipBounds(target), comps: make([]float64, 3)}
+				err = pt.paintLong(t.Context(), pt.newMeshBuffer(pt.area), newMeshReader(data, p, limit))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return canvas.Pix
+		}
+		want := paint(maxMeshValues)
+		if !slices.ContainsFunc(want, func(v float32) bool { return v != 0 }) {
+			t.Fatalf("type %d: the mesh painted nothing", tc.kind)
+		}
+		for _, limit := range tc.limits {
+			if got := paint(limit); !slices.Equal(got, want) {
+				t.Errorf("type %d, %d a row: parts of %d values paint another picture", tc.kind, tc.perRow, limit)
+			}
+			r, m := newMeshReader(data, p, limit), &mesh{}
+			for !r.done {
+				if err := r.next(t.Context(), m); err != nil {
+					t.Fatal(err)
+				}
+				if held := 2*len(m.points) + len(m.colors) + patchValues*len(m.patches); held > limit {
+					t.Fatalf("type %d: a part of %d values, past %d", tc.kind, held, limit)
+				}
+			}
+		}
+	}
+}
+
+// TestLongMesh checks the maxMeshValues boundary through [New]: a mesh of one
+// more vertex than may be held paints as the one that is held.
+func TestLongMesh(t *testing.T) {
+	t.Parallel()
+	const vertices = maxMeshValues / 3
+	paint := func(n int) (*Shading, *surface.Canvas) {
+		t.Helper()
+		// Each vertex fills a byte. The last three span the page, black.
+		data := bytes.Repeat([]byte{0}, n)
+		data[n-2], data[n-1] = 0b0010_0000, 0b0001_0000
+		ctx, doc := openFixture(t, fixture{content: "/Sh sh", shading: streamObj("/ShadingType 4 /ColorSpace /DeviceGray"+
+			" /BitsPerCoordinate 1 /BitsPerComponent 1 /BitsPerFlag 2 /Decode [0 200 0 200 0 1]", string(data))}.bytes())
+		sh, err := New(ctx, doc, ast.PdfIndirectRef{ObjectNum: 5}, deviceComponents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		canvas, err := surface.NewCanvas(pageSide, pageSide, pageSide*pageSide)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sh.Paint(ctx, Target{Canvas: canvas, Convert: deviceRGB{}}, pageToDevice); err != nil {
+			t.Fatal(err)
+		}
+		return sh, canvas
+	}
+	// Both lengths leave the last three vertices one triangle.
+	held, want := paint(vertices - vertices%3)
+	long, got := paint(vertices - vertices%3 + 3)
+	if held.long != nil || long.long == nil || long.mesh.points != nil {
+		t.Errorf("held whole: %v and %v, want the first alone", held.long == nil, long.long == nil)
+	}
+	if want.Pix[3] == 0 || !slices.Equal(want.Pix, got.Pix) {
+		t.Error("the mesh past the bound paints another picture, or none")
 	}
 }
 
@@ -206,5 +336,22 @@ func TestCoonsInterior(t *testing.T) {
 		if dx*dx+dy*dy > 1e-18 {
 			t.Errorf("interior point %d = %v, want %v", k, pt.p[k], want.p[k])
 		}
+	}
+}
+
+// TestBitReaderPastInt32Bits reads at the end of data whose bits a 32-bit int
+// does not count, the most a stream decodes to by default. The data is never
+// written, so it takes address space alone.
+func TestBitReaderPastInt32Bits(t *testing.T) {
+	r := bitReader{data: make([]byte, 1<<28)}
+	if _, ok := r.read(8); !ok {
+		t.Error("no bit read from 256 MiB")
+	}
+	r.off = len(r.data) - 1
+	if _, ok := r.read(8); !ok {
+		t.Error("the last byte does not read")
+	}
+	if _, ok := r.read(1); ok {
+		t.Error("a bit read past the end")
 	}
 }

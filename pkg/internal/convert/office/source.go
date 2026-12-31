@@ -18,9 +18,10 @@ import (
 // costs the conversion what it parses, not its size. The bytes read are
 // the same wherever they lie, so the output is too.
 //
-// A Source belongs to one conversion. Its reads are safe for concurrent
-// use until [Source.Close], which removes its file and gives back its
-// charge.
+// A Source belongs to one conversion. [Source.Size], [Source.InMemory],
+// [Source.ReadAt] and [Source.Head] are safe for concurrent use until
+// [Source.Close], which removes its file and gives back its charge.
+// [Source.Bytes] and Close change the charge, and are not.
 type Source struct {
 	// data is the source when it is held in memory, nil when it lies in
 	// file.
@@ -37,7 +38,7 @@ type Source struct {
 
 // SourceOptions say how [ReadSource] reads a source.
 type SourceOptions struct {
-	// MaxBytes caps the source, [DefaultMaxInputBytes] when zero.
+	// MaxBytes caps the source, [DefaultMaxInputBytes] when zero or less.
 	MaxBytes int64
 	// Hold is the most bytes the source keeps in memory; past it the
 	// source goes to a temp file. Zero or less holds every byte.
@@ -81,7 +82,7 @@ func ReadSource(ctx context.Context, src io.Reader, o SourceOptions) (_ *Source,
 	if o.Hold > 0 {
 		hold = min(o.Hold, maxBytes)
 	}
-	in := io.LimitReader(src, maxBytes+1)
+	in := io.LimitReader(ctxReader{ctx: ctx, r: src}, maxBytes+1)
 	// One growing buffer, as [ReadAll] reads: a copy through a second
 	// buffer would allocate the source twice.
 	head, err := io.ReadAll(&chargingReader{r: io.LimitReader(in, hold+1), s: s})
@@ -106,7 +107,7 @@ func ReadSource(ctx context.Context, src io.Reader, o SourceOptions) (_ *Source,
 	}
 	s.mem.Release(s.charged)
 	s.charged = 0
-	m, err := io.Copy(f, ctxReader{ctx: ctx, r: in})
+	m, err := io.Copy(f, in)
 	if err != nil {
 		if errors.Is(err, errSourceRead) {
 			return nil, readError(err)
@@ -130,7 +131,8 @@ func (s *Source) checkSize(maxBytes int64) error {
 // one of the temp file it is copied to.
 var errSourceRead = errors.New("reading the source")
 
-// readError wraps an error met reading the source as [ReadAll] does.
+// readError marks an error met reading the source with [errSourceRead],
+// once.
 func readError(err error) error {
 	if errors.Is(err, errSourceRead) {
 		return err
@@ -158,7 +160,7 @@ func (c *chargingReader) Read(p []byte) (int, error) {
 // ctxReader reads r until ctx ends, marking r's errors with
 // [errSourceRead].
 type ctxReader struct {
-	ctx context.Context //nolint:containedctx // lives for one ReadSource call
+	ctx context.Context //nolint:containedctx // lives for one ReadSource or ReadAll call
 	r   io.Reader
 }
 
@@ -167,7 +169,8 @@ func (c ctxReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	n, err := c.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
+	// io.EOF alone ends the data: a failed read may wrap it.
+	if err != nil && err != io.EOF {
 		return n, fmt.Errorf("%w: %w", errSourceRead, err)
 	}
 	return n, err
@@ -200,8 +203,9 @@ func (s *Source) Head(n int) []byte {
 
 // Bytes returns the whole source, for a reader that needs it in one
 // piece: a compound file, a flat XML document. A source in a temp file is
-// read back, charged to ctx's budget as "the source" until
-// [Source.Close]; one in memory is returned as it is.
+// read back, charged as "the source" to [ReadSource]'s budget until
+// [Source.Close], and returns ctx's error when ctx has ended. One in memory
+// is returned as it is.
 func (s *Source) Bytes(ctx context.Context) ([]byte, error) {
 	if s.file == nil {
 		return s.data, nil

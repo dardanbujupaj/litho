@@ -50,58 +50,73 @@ type Limits struct {
 	// [github.com/gotenberg/litho/pkg/pdf.ErrStreamTooLarge]:
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.DecodeImage], an image's
 	// Decode function and the Open function of an image or an embedded file
-	// return that error, and a stream litho reads for its own use, such as a
-	// content stream, is skipped as a damaged one would be. The image codecs,
+	// return that error, and so does a call that reads or draws a page made of
+	// one, its content, a form, a pattern, a glyph procedure or a font program:
+	// the stream is sound, and the page is not returned without it. Validation
+	// answers for a content stream past it as for a damaged one, and reports it
+	// as not checked
+	// ([github.com/gotenberg/litho/pkg/pdf.WithUncheckedReport]). The image, mask
+	// or shading of a page past it ends the drawing of the page with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrRenderTooLarge]. The image codecs,
 	// DCTDecode, JPXDecode and JBIG2Decode, are bounded by MaxImagePixels
 	// instead. An Open function streams a single FlateDecode, LZWDecode or
 	// BrotliDecode filter without holding its output, and a read past the
 	// bound fails with [github.com/gotenberg/litho/pkg/pdf.ErrStreamTooLarge]
 	// as well. Default 256 MiB, at most 4 GiB.
 	//
-	// Seven further bounds move with it. The content of one page, summed across
+	// Ten further bounds move with it. The content of one page, summed across
 	// the streams of its /Contents array, may take a quarter of it, 64 MiB by
 	// default: text extraction, validation, remediation, auto-tagging and
-	// redaction refuse a page with more, as they refuse a damaged one, and a
-	// call that fails on it returns
-	// [github.com/gotenberg/litho/pkg/pdf.ErrPageContentTooLarge]. The
-	// redaction scan reads no more than that from any one stream. A quarter
-	// and not the whole, because the operators parsed from a page hold several
-	// times its bytes: about three and a half on a very large page, up to ten
-	// on a page of short operators.
+	// redaction refuse a page with more, as they refuse a damaged one, and a call
+	// that fails on it returns
+	// [github.com/gotenberg/litho/pkg/pdf.ErrPageContentTooLarge]. The redaction
+	// scan reads no more than that from any one stream. A quarter and not the
+	// whole, because the operators parsed from a page hold several times its
+	// bytes: about three and a half on a very large page, up to ten on a page of
+	// short operators. The forms a page draws may take as much again, each counted
+	// every time it is drawn as if the page held its content there: forms that draw
+	// one another several times multiply, and the calls that read the page's text,
+	// auto-tagging and redaction fail past it with the same error. A form that
+	// draws nothing the call reads is not counted. The same calls fail with it too
+	// on a page that shows more than 2,097,152 glyphs, those of its forms counted
+	// each time they are drawn, and
+	// [github.com/gotenberg/litho/pkg/pdf.Reader.ExtractTables] on a page whose
+	// lines part it into more than 4,194,304 cells: those two bounds rise with a
+	// raised MaxStreamBytes, and a lowered one leaves them in place.
 	// [github.com/gotenberg/litho/pkg/pdf.Writer.StampPDF] and
-	// [github.com/gotenberg/litho/pkg/pdf.Compose] parse none: they draw a
-	// source page as one form XObject, which may take the whole of
-	// MaxStreamBytes, and a form past a quarter of it is read from the source
-	// while the output is written rather than held until then. The decoded object streams the
-	// [github.com/gotenberg/litho/pkg/pdf.Reader] keeps cached may take the
-	// whole of it, and the decoded font programs and the colour transforms
-	// built from ICC profiles it keeps cached a quarter each, 64 MiB by
-	// default: when one would take more, its cache is emptied and refilled,
-	// which costs re-decoding, never a wrong answer. The text one listing of
-	// the interactive form makes, its fields' names, values, calculate
-	// scripts, options and states, may take a sixteenth of it, 16 MiB by
-	// default:
+	// [github.com/gotenberg/litho/pkg/pdf.Compose] parse none: they draw a source
+	// page as one form XObject, which may take the whole of MaxStreamBytes, and a
+	// form past a quarter of it is read from the source while the output is
+	// written rather than held until then. The decoded object streams the
+	// [github.com/gotenberg/litho/pkg/pdf.Reader] keeps cached may take the whole
+	// of it, and the decoded font programs and the colour transforms built from
+	// ICC profiles it keeps cached a quarter each, 64 MiB by default: when one
+	// would take more, its cache is emptied and refilled, which costs re-decoding,
+	// never a wrong answer. One ICC profile may take a sixteenth of it and never
+	// less than 16 MiB, 16 MiB by default: a call that draws a page or decodes an
+	// image it colours fails past it with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrStreamTooLarge]. The text one listing
+	// of the interactive form makes, its fields' names, values, calculate scripts,
+	// options and states, may take a sixteenth of it, 16 MiB by default:
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.FormFields] and
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.FormData] fail with
-	// [github.com/gotenberg/litho/pkg/pdf.ErrFormTooLarge] past it, as they
-	// do past 262,144 of its nodes, and so does
-	// [github.com/gotenberg/litho/pkg/pdf.Reader.ExtractSignatures] when the
-	// names of its signature fields pass it. What the parse of one object
-	// holds may take a quarter of it and never less than 16 MiB, 64 MiB by
-	// default, a stream's data aside: an object that would hold more reads
-	// as a damaged one, so a call that needs it fails with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrFormTooLarge] past it, as they do
+	// past 262,144 of its nodes, and so does
+	// [github.com/gotenberg/litho/pkg/pdf.Reader.ExtractSignatures] when the names
+	// of its signature fields pass it. What the parse of one object holds may take
+	// a quarter of it and never less than 16 MiB, 64 MiB by default, a stream's
+	// data aside: a call that needs, reads a page made of, or copies an object
+	// that would hold more fails with
 	// [github.com/gotenberg/litho/pkg/pdf.ErrObjectTooLarge], which wraps
-	// [github.com/gotenberg/litho/pkg/pdf.ErrMalformedPDF], and one that
-	// reads past damage skips it. The parsed objects the
-	// [github.com/gotenberg/litho/pkg/pdf.Reader] keeps cached, a stream's
-	// data counted at its length, may hold four times that bound, the whole
-	// of it by default: past it, objects not used lately make room, as they
-	// do once MaxCachedObjects are kept. The streams a write copies from a
-	// document, a merge, a split, a full rewrite, keep their data within that
-	// bound together until the output is written; past it, a copy reads its
-	// data from its source when it is written and keeps none, so what a
-	// write holds does not grow with the pages it copies. The output is the
-	// same either way.
+	// [github.com/gotenberg/litho/pkg/pdf.ErrMalformedPDF]. The parsed objects the
+	// [github.com/gotenberg/litho/pkg/pdf.Reader] keeps cached, a stream's data
+	// counted at its length, may hold four times that bound, the whole of it by
+	// default: past it, objects not used lately make room, as they do once
+	// MaxCachedObjects are kept. The streams a write copies from a document, a
+	// merge, a split, a full rewrite, keep their data within that bound together
+	// until the output is written; past it, a copy reads its data from its source
+	// when it is written and keeps none, so what a write holds does not grow with
+	// the pages it copies. The output is the same either way.
 	MaxStreamBytes int64 `json:"maxStreamBytes"`
 
 	// MaxImagePixels bounds Width x Height of one image.
@@ -113,12 +128,16 @@ type Limits struct {
 	// held to the same budget whatever its dictionary declares. JBIG2Decode,
 	// one bit a pixel, is held to its bytes: a bitmap may take a byte for each
 	// pixel of the budget, so a mask past it, which is read reduced to the
-	// size it is drawn at, still decodes.
+	// size it is drawn at, still decodes. What its segments draw and hold
+	// together, however many symbols and instances they state, may take four
+	// times that, and what they code the pixels of one such bitmap, eight times
+	// the budget. The code-blocks of a JPEG 2000 image scale with a raised budget.
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.RenderPage] reads an image
-	// past it reduced to about the resolution the page draws it at, but for
-	// a JPEG 2000 or progressive JPEG one, and
+	// past it reduced to about the resolution the page draws it at, and
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.RenderPageReport] counts it
-	// in [RenderReport.ReducedImages].
+	// in [RenderReport.ReducedImages]. It fails with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrRenderTooLarge] on one that
+	// cannot be read so, such as a JPEG 2000 or progressive JPEG one.
 	// [github.com/gotenberg/litho/pkg/pdf.WithMaxImageDPI] downsamples an
 	// image past it to within it a row at a time. A
 	// [github.com/gotenberg/litho/pkg/pdf.Conversion] holds each picture of
@@ -151,16 +170,24 @@ type Limits struct {
 	// and reported whatever its size. Default 50 MiB, at most 4 GiB.
 	MaxEmbeddedFileBytes int64 `json:"maxEmbeddedFileBytes"`
 
-	// MaxFormDepth bounds how many form XObjects nest below the page: a form
-	// the page paints directly, or an annotation's appearance, is at depth 1,
-	// and a form that form paints at depth 2. Text extraction, image listing,
-	// compliance validation and auto-tagging read forms down to depth
-	// MaxFormDepth, and skip deeper ones without an error: their text is not
-	// extracted, their images are not listed and their content is not
-	// checked. Compliance counts a tiling pattern and a Type 3 glyph
-	// description as one level each, as a form. Forms that share sub-forms
-	// cost work that grows with the depth, so raise it only as far as the
-	// documents need. Default 10, at most 256.
+	// MaxFormDepth bounds how many form XObjects nest below the page: a form the
+	// page paints directly, or an annotation's appearance, is at depth 1, and a
+	// form that form paints at depth 2. The calls that read a page's text, its
+	// text elements, tables, Markdown, contrast and generated bookmarks among
+	// them, fail when the page draws a deeper one, with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrPageContentTooLarge] and an error
+	// that names this field, and so does auto-tagging. A redaction fails when a
+	// deeper one may draw in a region. Compliance validation reads forms down to
+	// depth MaxFormDepth and tells the caller that asks what it did not check, and
+	// a remediation leaves deeper ones as they are and reports them as not
+	// checked. Compliance counts a tiling pattern and a Type 3 glyph description
+	// as one level each, as a form. What forms that share sub-forms cost is bounded
+	// by MaxStreamBytes, whatever their depth. Default 10, at most 256.
+	//
+	// Rendering and the listings of a page's images and color spaces do not
+	// read it: they take whatever the content nests, to 256 levels, past which
+	// they fail, [github.com/gotenberg/litho/pkg/pdf.Reader.RenderPage] with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrRenderTooLarge].
 	MaxFormDepth int `json:"maxFormDepth"`
 
 	// MaxCachedObjects bounds how many parsed objects the
@@ -179,6 +206,10 @@ type Limits struct {
 	// [github.com/gotenberg/litho/pkg/pdf.ErrRenderTooLarge] before anything
 	// is drawn. The renderer holds 16 bytes a pixel for the page. Default
 	// 50,000,000, a US Letter or A4 page at 600 dpi, at most 2^30.
+	//
+	// It bounds what drawing a page costs too: content that paints the page over
+	// and over fails with the same error. A bound above the default allows as
+	// much more work, and one below it no less.
 	//
 	// It bounds flattening transparency the same way
 	// ([github.com/gotenberg/litho/pkg/pdf.Writer.FlattenTransparency], and

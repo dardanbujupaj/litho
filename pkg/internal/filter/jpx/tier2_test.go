@@ -259,7 +259,7 @@ func TestHeaderReader_Stuffing(t *testing.T) {
 // the tile decoders.
 func decodeTiers(t *testing.T, data []byte) []*tileDecoder {
 	t.Helper()
-	stream, _, err := readFile(data)
+	stream, _, _, err := readFile(data)
 	if err != nil {
 		t.Fatalf("readFile: %v", err)
 	}
@@ -267,7 +267,7 @@ func decodeTiers(t *testing.T, data []byte) []*tileDecoder {
 	if err != nil {
 		t.Fatalf("parseCodestream: %v", err)
 	}
-	budget := &blockBudget{}
+	budget := &blockBudget{limit: maxCodeBlocks, tileSkips: maxSkips}
 	var out []*tileDecoder
 	for _, tl := range cs.tiles {
 		if tl == nil {
@@ -381,10 +381,8 @@ func TestDecodePackets_Consumes(t *testing.T) {
 				read, slots := 0, 0
 				for _, c := range d.comps {
 					for _, r := range c.resolutions {
-						for _, p := range r.precincts {
-							read += p.layers
-							slots += d.layers
-						}
+						read += r.layers * len(r.precincts)
+						slots += d.layers * len(r.precincts)
 					}
 				}
 				if d.truncated || read != slots || d.pos != len(d.t.data) || (d.t.packetHeaders != nil && d.headerPos != len(d.t.packetHeaders)) {
@@ -449,7 +447,7 @@ func TestProgression_Volumes(t *testing.T) {
 	}
 	var got []string
 	w := &progression{
-		ctx: context.Background(), comps: comps, dx: []int{1}, dy: []int{1},
+		ctx: context.Background(), comps: comps, dx: []int{1}, dy: []int{1}, maxSkips: maxSkips,
 		visit: func(s packetSlot) error {
 			got = append(got, fmt.Sprintf("l%dr%d", s.layer, s.r))
 			return nil
@@ -469,42 +467,113 @@ func TestProgression_Volumes(t *testing.T) {
 	}
 }
 
-// TestDecodePackets_StepLimit gives one precinct 65 535 empty packets, then a
-// POC of thousands of volumes that each walk all of them again. Every
-// repeated slot is skipped at no cost in data, so only maxPacketSteps stops
-// the walk.
-func TestDecodePackets_StepLimit(t *testing.T) {
+// TestDecodePackets_RepeatedVolumes gives a tile thousands of volumes that each
+// cover packets the first one read. A volume passes over them a component at a
+// time, whatever precincts and layers the component has, so the walk stays
+// within a few steps a packet and a volume, in every progression order.
+func TestDecodePackets_RepeatedVolumes(t *testing.T) {
 	t.Parallel()
 
-	cod := []byte{0, 0, 0xFF, 0xFF, 0, 0, 4, 4, 0, 1}
-	var poc []byte
-	for range 9000 {
-		poc = append(poc, 0, 0, 0xFF, 0xFF, 1, 1, 0)
-	}
-	main := slices.Concat(seg(markerSIZ, sizBody(1, 1, 1, 1, 1)...), seg(markerCOD, cod...), seg(markerQCD, 0x40, 0x40), seg(markerPOC, poc...))
-	b := codestreamOf(main, tilePart(0, 0, nil, make([]byte, 0xFFFF)))
-	if _, err := Decode(context.Background(), b, DefaultMaxSamples); !errors.Is(err, ErrLimit) {
-		t.Errorf("Decode = %v, want %v", err, ErrLimit)
+	const volumes = 9000
+	for name, tc := range map[string]struct {
+		width   uint32
+		layers  uint16
+		packets int
+	}{
+		"8192 precincts of one layer":   {8192, 1, 8192},
+		"one precinct of 65,535 layers": {1, 65535, 65535},
+	} {
+		for order := byte(orderLRCP); order <= orderCPRL; order++ {
+			// No levels, maximal code-blocks, precincts of 2^0 samples.
+			cod := []byte{0x01, 0, byte(tc.layers >> 8), byte(tc.layers), 0, 0, 4, 4, 0, 1, 0x00}
+			poc := bytes.Repeat([]byte{0, 0, byte(tc.layers >> 8), byte(tc.layers), 1, 1, order}, volumes)
+			main := slices.Concat(seg(markerSIZ, sizBody(tc.width, 1, tc.width, 1, 1)...), seg(markerCOD, cod...), seg(markerQCD, 0x40, 0x40), seg(markerPOC, poc...))
+			cs, err := parseCodestream(codestreamOf(main, tilePart(0, 0, nil, make([]byte, tc.packets))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := cs.newTileDecoder(cs.tiles[0], &blockBudget{limit: maxCodeBlocks, tileSkips: maxSkips})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := d.progression(context.Background(), cs)
+			for i := range d.volumes {
+				if err := w.run(d.volume(i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if d.pos != tc.packets || w.steps > tc.packets+2*volumes {
+				t.Errorf("%s, order %d: %d of %d packets in %d steps, want a step a packet and two a volume at most", name, order, d.pos, tc.packets, w.steps)
+			}
+		}
 	}
 }
 
-// TestDecodePackets_PositionStepLimit gives each of 8192 one-sample precincts
-// one packet, then thousands of position-order volumes that walk every
-// precinct again with nothing left to read. The walk costs no data, so only
-// maxPacketSteps stops it.
-func TestDecodePackets_PositionStepLimit(t *testing.T) {
+// TestDecodePackets_SkipLimit gives a tile of 16,384 components volumes that
+// pass over every one, which costs no data: past the tile's share, the walk is
+// refused with the error a larger image budget lifts, and a larger cap raises
+// the share.
+func TestDecodePackets_SkipLimit(t *testing.T) {
 	t.Parallel()
 
-	// One layer, no levels, maximal code-blocks, precincts of 2^0 samples.
-	cod := []byte{0x01, 0, 0, 1, 0, 0, 4, 4, 0, 1, 0x00}
-	var poc []byte
-	for range 9000 {
-		poc = append(poc, 0, 0, 0, 1, 1, 1, orderPCRL)
+	poc := bytes.Repeat([]byte{0, 0, 0, 0, 1, 1, maxComponents >> 8, 0, orderRPCL}, 7)
+	main := slices.Concat(seg(markerSIZ, sizBody(1, 1, 1, 1, maxComponents)...), seg(markerCOD, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1), seg(markerQCD, 0x40, 0x40), seg(markerPOC, poc...))
+	b := codestreamOf(main, tilePart(0, 0, nil, make([]byte, maxComponents)))
+	for skips, want := range map[int]error{6*maxComponents + 100: nil, 6 * maxComponents: ErrTooLarge} {
+		cs, err := parseCodestream(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := cs.newTileDecoder(cs.tiles[0], &blockBudget{limit: maxCodeBlocks, tileSkips: skips})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.decodePackets(context.Background(), cs); !errors.Is(err, want) {
+			t.Errorf("%d skips: %v, want %v", skips, err, want)
+		}
 	}
-	main := slices.Concat(seg(markerSIZ, sizBody(8192, 1, 8192, 1, 1)...), seg(markerCOD, cod...), seg(markerQCD, 0x40, 0x40), seg(markerPOC, poc...))
-	b := codestreamOf(main, tilePart(0, 0, nil, make([]byte, 8192)))
-	if _, err := Decode(context.Background(), b, DefaultMaxSamples); !errors.Is(err, ErrLimit) {
-		t.Errorf("Decode = %v, want %v", err, ErrLimit)
+	for limit, want := range map[int64]int{1: maxSkips, DefaultMaxSamples: maxSkips, 4 * DefaultMaxSamples: 5 * maxSkips / 2} {
+		img, err := Describe(b, max(limit, maxComponents))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := img.newBlockBudget(0).tileSkips; got < want {
+			t.Errorf("a cap of %d samples: %d skips, want %d at least", limit, got, want)
+		}
+	}
+}
+
+// TestLayout_TilesOfManyComponents lays out an image whose tiles hold no sample
+// of most of its components: those cost no level, and their number counts
+// against the budget of the layout, which refuses the image at last with the
+// error a larger image budget lifts.
+func TestLayout_TilesOfManyComponents(t *testing.T) {
+	t.Parallel()
+
+	const tiles, comps = 1024, 4096
+	siz := sizBody(tiles, 1, 1, 1, comps)
+	for c := 1; c < comps; c++ {
+		siz[sizFixedBytes+3*c+1] = 255 // XRsiz: a sample every 255 tiles
+	}
+	main := slices.Concat(seg(markerSIZ, siz...), seg(markerCOD, 0, 0, 0, 1, 0, maxLevels, 4, 4, 0, 1), seg(markerQCD, append([]byte{0x40}, make([]byte, 3*maxLevels+1)...)...))
+	parts := make([][]byte, tiles)
+	for i := range parts {
+		parts[i] = tilePart(uint16(i), 0, nil, []byte{0})
+	}
+	img, err := Describe(codestreamOf(main, parts...), DefaultMaxSamples)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := img.newBlockBudget(0)
+	d, err := img.cs.newTileDecoder(img.cs.tiles[1], budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.comps[1].resolutions) != 0 || budget.used < comps {
+		t.Errorf("%d levels for a component of no sample, and %d of the budget used; want 0 and %d at least", len(d.comps[1].resolutions), budget.used, comps)
+	}
+	if _, err := img.Check(context.Background(), []Channel{{PaletteColumn: -1}}); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("Check = %v, want %v", err, ErrTooLarge)
 	}
 }
 
@@ -573,7 +642,7 @@ func TestNewTileDecoder_Precedence(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		d, err := cs.newTileDecoder(cs.tiles[0], &blockBudget{})
+		d, err := cs.newTileDecoder(cs.tiles[0], &blockBudget{limit: maxCodeBlocks, tileSkips: maxSkips})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -584,8 +653,8 @@ func TestNewTileDecoder_Precedence(t *testing.T) {
 					tc.name, c, tcomp.style.levels, tcomp.quant.steps[0].exponent, tcomp.roi, tc.levels[c], tc.exponent[c], tc.roi[c])
 			}
 		}
-		if len(d.volumes) != 1 || d.volumes[0] != tc.volume {
-			t.Errorf("%s: volumes %+v, want [%+v]", tc.name, d.volumes, tc.volume)
+		if len(d.volumes) != 1 || d.volume(0) != tc.volume {
+			t.Errorf("%s: volumes %+v, bounded %+v, want one bounded %+v", tc.name, d.volumes, d.volume(0), tc.volume)
 		}
 	}
 }

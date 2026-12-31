@@ -77,8 +77,8 @@ func (e *Element) Attr(local string) (string, bool) {
 	if e == nil {
 		return "", false
 	}
-	for _, a := range e.Attrs {
-		if a.Name.Local == local && (a.Name.Space == "" || a.Name.Space == e.Space) {
+	for i := range e.Attrs {
+		if a := &e.Attrs[i]; a.Name.Local == local && (a.Name.Space == "" || a.Name.Space == e.Space) {
 			return a.Value, true
 		}
 	}
@@ -91,8 +91,8 @@ func (e *Element) AttrNS(space, local string) (string, bool) {
 	if e == nil {
 		return "", false
 	}
-	for _, a := range e.Attrs {
-		if a.Name.Local == local && a.Name.Space == space {
+	for i := range e.Attrs {
+		if a := &e.Attrs[i]; a.Name.Local == local && a.Name.Space == space {
 			return a.Value, true
 		}
 	}
@@ -153,10 +153,34 @@ func attrOr(e *Element, local string) string {
 // with [ErrNoPart] for a missing part, office.ErrMalformed for XML that
 // does not parse or declares a document type, and limits.ErrInputTooLarge
 // past office.EntryRoom, [models.Limits.MaxConvertDepth] or the memory
-// budget.
+// budget. From its second parse with the same understood on, or its first for
+// a part [office.PaddedPart] reports, a part returns the same tree, which the
+// caller does not change, and a malformed part the same error.
 func (p *Package) ParseXML(ctx context.Context, name string, understood []string) (*Element, error) {
+	key := treeKey(name, understood)
+	if kept, ok := p.kept[key]; ok {
+		return kept.root, kept.err
+	}
 	root, _, err := p.parseXML(ctx, name, understood)
+	switch {
+	case err != nil:
+	case p.asked[key]:
+		// The document names the part from many places: the budget holds the
+		// charge of each of its trees until the conversion ends.
+		p.keep(key, root, nil)
+	default:
+		if p.asked == nil {
+			p.asked = map[string]bool{}
+		}
+		p.asked[key] = true
+	}
 	return root, err
+}
+
+// treeKey is what tells apart the trees of a package's parts: the part name
+// and the namespaces understood.
+func treeKey(name string, understood []string) string {
+	return partKey(name) + "\x00" + strings.Join(understood, "\x00")
 }
 
 // ParseXMLReleasable is [Package.ParseXML] for a caller that drops the
@@ -181,12 +205,12 @@ func (p *Package) parseXML(ctx context.Context, name string, understood []string
 	if root, hold, ok, err := p.takeTree(name); ok {
 		return root, hold, err
 	}
-	// The decoder reads the part as it inflates, one token at a time: no
-	// copy of the part is held, only the tree and one token.
-	key := partKey(name) + "\x00" + strings.Join(understood, "\x00")
-	if kept, ok := p.padded[key]; ok {
+	key := treeKey(name, understood)
+	if kept, ok := p.kept[key]; ok {
 		return kept.root, office.TreeHold{}, kept.err
 	}
+	// The decoder reads the part as it inflates, one token at a time: no
+	// copy of the part is held, only the tree and one token.
 	rc, err := p.open(ctx, name)
 	if err != nil {
 		return nil, office.TreeHold{}, err
@@ -194,8 +218,11 @@ func (p *Package) parseXML(ctx context.Context, name string, understood []string
 	defer rc.Close() //nolint:errcheck // a read-only zip entry has nothing to flush
 	root, hold, err := parse(ctx, office.NewTokenReader(rc, limits.BudgetFrom(ctx)), understood, p.elements)
 	if err != nil {
-		err = fmt.Errorf("parsing %s: %w", name, err)
-		if errors.Is(err, office.ErrMalformed) && office.PaddedPart(rc.n, nil) {
+		err = fmt.Errorf("parsing %s: %w", warn.Shown(name), err)
+		// Kept whatever the part's size: a caller that goes on without the
+		// part, such as the relationships of a sheet of hyperlinks, asks for
+		// it again each time. A cancellation says nothing about the part.
+		if errors.Is(err, office.ErrMalformed) && ctx.Err() == nil {
 			p.keep(key, nil, err)
 		}
 		return nil, office.TreeHold{}, err
@@ -209,10 +236,10 @@ func (p *Package) parseXML(ctx context.Context, name string, understood []string
 
 // keep keeps what the part of key was parsed into.
 func (p *Package) keep(key string, root *Element, err error) {
-	if p.padded == nil {
-		p.padded = map[string]parsedPart{}
+	if p.kept == nil {
+		p.kept = map[string]parsedPart{}
 	}
-	p.padded[key] = parsedPart{root, err}
+	p.kept[key] = parsedPart{root, err}
 }
 
 // Parse parses data as [Package.ParseXML] does a part.
@@ -249,6 +276,8 @@ type parseFrame struct {
 	more    []byte
 	split   bool
 	counted int
+	// first is where el's children start among those of the open elements.
+	first int
 }
 
 // scope is the namespaces an element declares, by prefix, in those of the
@@ -295,11 +324,15 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 	mem := limits.BudgetFrom(ctx)
 	maxDepth := mem.Limits().MaxConvertDepth
 	strs := office.NewTextCharge(mem)
-	doc := &Element{}
-	stack := []parseFrame{{el: doc, ns: &scope{uris: map[string]string{"xml": "http://www.w3.org/XML/1998/namespace"}}}}
+	// The first frame stands for the document, which holds the root.
+	stack := []parseFrame{{ns: &scope{uris: map[string]string{"xml": "http://www.w3.org/XML/1998/namespace"}}}}
+	// kids holds the children of the open elements, those of each after
+	// those of the ones around it, so an element takes its own when it ends,
+	// in one slice of their number.
+	var kids []*Element
 	for {
 		tok, err := dec.RawToken()
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF { // a failed read may wrap it
 			break
 		}
 		if errors.Is(err, limits.ErrInputTooLarge) || errors.Is(err, office.ErrMalformed) {
@@ -325,7 +358,9 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 				charged += elementsPerCharge * limits.XMLElementCost
 			}
 			if len(stack) > maxDepth {
-				return nil, office.TreeHold{}, limits.TooDeep(maxDepth)
+				// Refused rather than returned alone: a reader that goes on
+				// without a part it cannot read would leave its content out.
+				return nil, office.TreeHold{}, mem.Refuse(limits.TooDeep(maxDepth))
 			}
 			parent := &stack[len(stack)-1]
 			ns := parent.ns
@@ -342,6 +377,12 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 				}
 			}
 			el := &Element{Space: resolvePrefix(ns, t.Name.Space, true), Local: t.Name.Local}
+			// The decoder makes a slice for each tag and drops it, so an
+			// element that declares no namespace filters that one in place.
+			// One that does copies what it keeps, not to hold the rest.
+			if ns == parent.ns && len(t.Attr) > 0 {
+				el.Attrs = t.Attr[:0]
+			}
 			for _, a := range t.Attr {
 				if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
 					continue
@@ -360,11 +401,11 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 				}
 				el.Attrs = append(el.Attrs, xml.Attr{Name: xml.Name{Local: requiresURIs}, Value: strings.Join(uris, " ")})
 			}
-			if len(parent.el.Children) == 0 && parent.blank() {
-				*parent = parseFrame{el: parent.el, ns: parent.ns, raw: parent.raw}
+			if len(kids) == parent.first && parent.blank() {
+				*parent = parseFrame{el: parent.el, ns: parent.ns, raw: parent.raw, first: parent.first}
 			}
-			parent.el.Children = append(parent.el.Children, el)
-			stack = append(stack, parseFrame{el: el, ns: ns, raw: t.Name})
+			kids = append(kids, el)
+			stack = append(stack, parseFrame{el: el, ns: ns, raw: t.Name, first: len(kids)})
 		case xml.EndElement:
 			if len(stack) <= 1 {
 				return nil, office.TreeHold{}, fmt.Errorf("%w: unbalanced end element", office.ErrMalformed)
@@ -381,15 +422,18 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 			if top.split {
 				el.Text = string(top.more)
 			}
+			if len(kids) > top.first {
+				el.Children = slices.Clone(kids[top.first:])
+				kids = kids[:top.first]
+			}
 			stack = stack[:len(stack)-1]
 			if el.Is(NSMC, "AlternateContent") {
-				parent := stack[len(stack)-1].el
-				parent.Children = parent.Children[:len(parent.Children)-1]
-				parent.Children = append(parent.Children, chooseAlternate(el, understood)...)
+				// el is the last child of its parent so far.
+				kids = append(kids[:len(kids)-1], chooseAlternate(el, understood)...)
 			}
 		case xml.CharData:
 			cur := &stack[len(stack)-1]
-			if len(cur.el.Children) > 0 && len(bytes.TrimSpace(t)) == 0 {
+			if len(kids) > cur.first && len(bytes.TrimSpace(t)) == 0 {
 				continue
 			}
 			switch {
@@ -419,8 +463,8 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 	if err := strs.Settle(); err != nil {
 		return nil, office.TreeHold{}, err
 	}
-	if len(doc.Children) > 0 {
-		return doc.Children[0], strs.Hold(charged + strs.Charged()), nil
+	if len(kids) > 0 {
+		return kids[0], strs.Hold(charged + strs.Charged()), nil
 	}
 	return nil, office.TreeHold{}, fmt.Errorf("%w: no root element", office.ErrMalformed)
 }
@@ -434,7 +478,7 @@ func charsetReader(label string, input io.Reader) (io.Reader, error) {
 	case "utf-8", "utf8", "utf-16", "utf16", "utf-16le", "utf-16be":
 		return input, nil
 	}
-	return nil, fmt.Errorf("%w: the XML encoding %q is not UTF-8 or UTF-16", office.ErrMalformed, warn.Shown(label))
+	return nil, fmt.Errorf("%w: the XML encoding is not UTF-8 or UTF-16", office.ErrMalformed)
 }
 
 // requiresURIs is the attribute the parser adds to an mc:Choice: the

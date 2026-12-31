@@ -29,6 +29,10 @@ func TestHexStringOddCountIncludesInvalidCharacters(t *testing.T) {
 		{"<48 4>", true, false},
 		{"<4848>", false, false},
 		{"<48!>", true, true},
+		// Counted in bytes: the two of an accented letter in UTF-8, the one
+		// it takes in Latin-1.
+		{"<48\u00e9>", false, true},
+		{"<48\xe9>", true, true},
 	} {
 		t.Run(tt.src, func(t *testing.T) {
 			t.Parallel()

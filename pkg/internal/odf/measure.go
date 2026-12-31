@@ -70,9 +70,9 @@ var (
 //   - probe, odt: Writer strokes its hairline dimension lines the same.
 const measureHairline = 0.1
 
-// hairlineArrow is the width a hairline's dashes are sized for: half a
+// hairlineDashWidth is the width a hairline's dashes are sized for: half a
 // point.
-const hairlineArrow = 0.5
+const hairlineDashWidth = 0.5
 
 // The value's font when no style sets one: Liberation Serif at 11.991
 // points, Calc's 12 points as it prints them.
@@ -170,7 +170,7 @@ func MeasureTextStyle(s *Styles, scope Scope, el *Element, generic bool) Measure
 			t.Size = min(v, maxMeasureFont)
 		}
 		if c, ok := ParseColor(l.Get("fo:color")); ok {
-			t.Color = typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}
+			t.Color = typeset.Color(c.CSS())
 		}
 		if l.Get("style:use-window-font-color") == "true" {
 			t.Color = typeset.Color{A: 1}
@@ -352,7 +352,7 @@ func LayMeasure(ctx context.Context, el *Element, p Props, ds *DrawStyles, app M
 		ops := make([]typeset.PathOp, len(e.ops))
 		for k, op := range e.ops {
 			ops[k] = op
-			for j := range op.P {
+			for j := range op.Kind.Points() {
 				// The outline's along runs back from the tip, across is
 				// to the line's left.
 				along, across := op.P[j].X, op.P[j].Y
@@ -401,12 +401,13 @@ func LayMeasure(ctx context.Context, el *Element, p Props, ds *DrawStyles, app M
 // quarter turn it lies on.
 const turnEpsilon = 1e-9
 
-// Draw returns the fragments of m moved by (dx, dy).
+// Draw returns the fragments of m moved by (dx, dy). Every call shares
+// the fragments m holds: don't change them.
 func (m *Measure) Draw(dx, dy float64) []typeset.Fragment {
 	if dx == 0 && dy == 0 {
 		return m.frags
 	}
-	return []typeset.Fragment{&typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, E: dx, F: dy}, Opacity: 1, Content: m.frags}}
+	return []typeset.Fragment{&typeset.Group{Transform: typeset.Translate(dx, dy), Opacity: 1, Content: m.frags}}
 }
 
 // measureBounds returns the box of pts grown by pad.
@@ -452,12 +453,12 @@ func measureStroke(p Props, ds *DrawStyles, kind string) measureLine {
 	if !ok {
 		c = Color{R: 0x34, G: 0x65, B: 0xa4}
 	}
-	l := measureLine{Line: shape.Line{Width: w, Color: typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}, Join: typeset.RoundJoin}}
+	l := measureLine{Line: shape.Line{Width: w, Color: typeset.Color(c.CSS()), Join: typeset.RoundJoin}}
 	if v, ok := Percent(p.Get("svg:stroke-opacity")); ok {
 		l.Color.A = math.Max(0, math.Min(1, v))
 	}
 	if w == 0 {
-		l.Width, l.hairline = hairlineArrow, true
+		l.Width, l.hairline = hairlineDashWidth, true
 	}
 	if kind == "dash" && ds != nil {
 		if d := ds.Dashes[p.Get("draw:stroke-dash")]; d != nil {
@@ -508,7 +509,7 @@ func measureMarker(p Props, ds *DrawStyles, app MeasureApp, end string) *measure
 	placed := make([]typeset.PathOp, len(ops))
 	for i, op := range ops {
 		placed[i] = op
-		for j := range op.P {
+		for j := range op.Kind.Points() {
 			q := op.P[j]
 			placed[i].P[j] = typeset.Point{X: float64((q.Y - vb[1]) / vb[3] * h), Y: float64(((q.X-vb[0])/vb[2] - 0.5) * w)}
 		}
@@ -563,6 +564,24 @@ func measureString(mem *limits.Budget, el *Element, p Props, app MeasureApp, val
 	return sb.String()
 }
 
+// writeCollapsed writes s to sb, each run of white space as one space and
+// none at the start or after a space (ODF 1.3, Part 3, 6.1.2).
+func writeCollapsed(sb *strings.Builder, s string) {
+	space := sb.Len() == 0 || strings.HasSuffix(sb.String(), " ")
+	for _, r := range s {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			if !space {
+				sb.WriteByte(' ')
+			}
+			space = true
+		default:
+			sb.WriteRune(r)
+			space = false
+		}
+	}
+}
+
 // measureRuns writes the text of el to sb as [measureString] says.
 func measureRuns(mem *limits.Budget, el *Element, sb *strings.Builder, value, unit string, depth int) {
 	if depth > MaxDepth {
@@ -571,7 +590,7 @@ func measureRuns(mem *limits.Budget, el *Element, sb *strings.Builder, value, un
 	for _, c := range el.Children {
 		switch {
 		case c.IsText():
-			sb.WriteString(c.Text)
+			writeCollapsed(sb, c.Text)
 		case c.Is(NSText, "s"):
 			sb.WriteString(Spaces(mem, c))
 		case c.Is(NSText, "tab"), c.Is(NSText, "line-break"):

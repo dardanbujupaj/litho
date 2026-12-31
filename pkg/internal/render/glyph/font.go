@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/internal/typography/cmap"
@@ -249,7 +250,7 @@ func Load(ctx context.Context, doc *document.Document, fontObj ast.PdfObject, op
 // loadSimple reads a Type 1, MMType1 or TrueType font.
 func (f *Font) loadSimple(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, opts Options) error {
 	desc := document.ResolveFontDescriptor(ctx, doc, fontDict)
-	flags := fontFlags(desc)
+	flags := fontFlags(ctx, doc, desc)
 	f.symbolic = flags&flagSymbolic != 0
 	baseFont := nameOf(ctx, doc, fontDict["BaseFont"])
 
@@ -302,7 +303,7 @@ func (f *Font) loadSimple(ctx context.Context, doc *document.Document, fontDict 
 		Flags:    flags,
 		Encoding: simpleEncodingName(ctx, doc, fontDict),
 	}
-	return f.substitute(ctx, req, opts)
+	return f.substitute(ctx, req, doc.Limits(), opts)
 }
 
 // implicitEncoding names the base encoding of a simple font whose program
@@ -357,11 +358,11 @@ func (f *Font) loadType0(ctx context.Context, doc *document.Document, fontDict a
 	req := models.FontRequest{
 		BaseFont: nameOf(ctx, doc, cidFont["BaseFont"]),
 		Subtype:  f.subtype,
-		Flags:    fontFlags(desc),
+		Flags:    fontFlags(ctx, doc, desc),
 		Encoding: nameOf(ctx, doc, fontDict["Encoding"]),
 		Ordering: ordering,
 	}
-	return f.substitute(ctx, req, opts)
+	return f.substitute(ctx, req, doc.Limits(), opts)
 }
 
 // encodingCIDMap returns the code-to-CID reading of a Type 0 font's
@@ -459,7 +460,8 @@ func (f *Font) appendCodes(out []Code, data []byte) []Code {
 // Glyph resolves code to the glyph it draws. code holds at least one byte, as
 // the codes [Font.Codes] returns do. It fails only when ctx is done: a glyph
 // the program cannot draw comes back marked [Glyph.Unreadable] with an empty
-// outline.
+// outline, and one a limit refuses ends a reading that must lose nothing
+// ([limits.Refused]).
 func (f *Font) Glyph(ctx context.Context, code Code) (Glyph, error) {
 	if err := ctx.Err(); err != nil {
 		return Glyph{}, fmt.Errorf("resolving glyph: %w", err)
@@ -502,6 +504,7 @@ func (f *Font) embeddedGlyph(ctx context.Context, code Code, g *Glyph) {
 	path, m, _, err := f.prog.draw(ctx, ref)
 	g.Matrix = m
 	if err != nil {
+		limits.Refused(ctx, err)
 		f.logger.Debug("glyph: drawing embedded glyph", slog.Any("err", err))
 		g.Unreadable = true
 		return
@@ -694,8 +697,8 @@ const (
 
 // fontFlags returns a font descriptor's /Flags, an unsigned 32-bit integer
 // (ISO 32000-1, 9.8.2), and 0 when it holds none.
-func fontFlags(desc ast.PdfDict) int {
-	v := document.Float(desc["Flags"])
+func fontFlags(ctx context.Context, doc *document.Document, desc ast.PdfDict) int {
+	v, _ := document.ResolveNumber(ctx, doc, desc["Flags"])
 	// Go leaves the conversion of a float past the int64 range to the platform:
 	// arm64 sets every flag, amd64 none.
 	if math.IsNaN(v) || v < math.MinInt64 || v >= math.MaxInt64 {

@@ -62,6 +62,7 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 	pageRefs := make([]ast.PdfObject, len(pages))
 	placed := make([]ast.PdfIndirectRef, len(pages))
 	firstCopies := make(map[int]ast.PdfIndirectRef)
+	copies := newSourceCopies(doc)
 	var copier *writer.Copier
 	var tree *structOutput
 	var untagged []untaggedCopy
@@ -71,7 +72,7 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 	var firstStructs *structSource
 	for rank, indices := range pageRanks(selected) {
 		rankPages := pagesAt(selected, indices)
-		overrides, late, structs, err := src.copyPlan(ctx, doc, rankPages, kept)
+		overrides, late, structs, err := src.copyPlan(ctx, doc, rankPages, kept, bakeTagged)
 		if err != nil {
 			return err
 		}
@@ -81,8 +82,9 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 		}
 		if rank == 0 {
 			copier = c
+			copies.record(c)
 			firstStructs = structs
-		} else if err := shareRepeatedPages(ctx, doc, copier, c, rankPages, firstCopies); err != nil {
+		} else if err := shareRepeatedPages(ctx, copies, c, rankPages, firstCopies); err != nil {
 			return err
 		}
 		if structs != nil {
@@ -135,7 +137,11 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 	}
 
 	// Copy catalog-level entries that should survive split.
-	copyCatalogEntries(ctx, doc, copier, catalogDict)
+	srcCatalog, err := src.sourceCatalog(ctx)
+	if err != nil {
+		return err
+	}
+	copyCatalogEntries(ctx, doc, srcCatalog.dict, copier, catalogDict)
 	sourceLabels, err := src.pageLabels(ctx)
 	if err != nil {
 		return err
@@ -149,8 +155,7 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 	if err != nil {
 		return err
 	}
-	srcCatalogRef, hasSrcCatalog := CatalogRef(ctx, doc)
-	if catalogDict2, err := document.ResolveDict(ctx, doc, srcCatalogRef); hasSrcCatalog && err == nil && catalogDict2 != nil {
+	if catalogDict2 := srcCatalog.stated; catalogDict2 != nil {
 		if form.dict != nil {
 			// The form is read already, and its /Fields can be as long as the
 			// document.
@@ -158,7 +163,9 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 			catalogDict2["AcroForm"] = form.dict
 		}
 		srcs := []acroFormSource{{Doc: doc, Catalog: catalogDict2, Copier: copier}}
-		rebuildAcroForm(ctx, alloc, pageRefs, srcs, catalogDict)
+		if err := rebuildAcroForm(ctx, alloc, pageRefs, srcs, catalogDict); err != nil {
+			return err
+		}
 		if err := rebuildEmbeddedFiles(ctx, alloc, srcs, catalogDict); err != nil {
 			return err
 		}
@@ -190,6 +197,9 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 	// [outlineTargets]).
 	if bookmarkCfg.Handling != models.BookmarkNone {
 		newBookmarks, err := resolveSplitBookmarks(ctx, doc, src, pages, bookmarkCfg)
+		if outlineRefused(err) {
+			return fmt.Errorf("reading the bookmarks of the source: %w", err)
+		}
 		if err != nil {
 			doc.Logger.Debug("resolving split bookmarks failed",
 				slog.Any("err", err),
@@ -250,25 +260,14 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 }
 
 // copyCatalogEntries copies select catalog-level entries that should survive
-// a split operation (ViewerPreferences, PageLayout, PageMode, Lang, MarkInfo).
+// a split operation (ViewerPreferences, PageLayout, PageMode, Lang, MarkInfo)
+// from catalogDict, the catalog of doc, to dst.
 //
 // # Corpus evidence
 //
 //   - All corpora: split lost /SpiderInfo on 4 of 4 files carrying it, and
 //     merge lost it too, while rotate keeps it because rotate edits in place.
-func copyCatalogEntries(ctx context.Context, doc *document.Document, copier *writer.Copier, dst ast.PdfDict) {
-	catalogRef, ok := CatalogRef(ctx, doc)
-	if !ok {
-		return
-	}
-	catalogDict, err := CatalogDict(ctx, doc, catalogRef)
-	if err != nil {
-		doc.Logger.Debug("resolving catalog for entry copy failed",
-			slog.Any("err", err),
-		)
-		return
-	}
-
+func copyCatalogEntries(ctx context.Context, doc *document.Document, catalogDict ast.PdfDict, copier *writer.Copier, dst ast.PdfDict) {
 	// Page-INDEPENDENT catalog entries only. Each of these describes the
 	// document rather than a particular page, so carrying it into a subset or a
 	// concatenation cannot leave it pointing at a page that is no longer there.

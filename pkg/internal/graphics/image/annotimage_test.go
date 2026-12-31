@@ -4,7 +4,7 @@ import "testing"
 
 // annotImageObjs builds a one-page document whose page draws nothing itself and
 // carries the given annotation as object 5. Object 4 is the image the
-// annotation's appearance stream shows.
+// annotation's appearance stream shows, and object 8 the name /On.
 func annotImageObjs(annot string) []string {
 	return []string{
 		"<< /Type /Catalog /Pages 2 0 R >>",
@@ -17,6 +17,7 @@ func annotImageObjs(annot string) []string {
 			" /Resources << /XObject << /Im0 4 0 R >> >> /Length 0 >>\nstream\n\nendstream",
 		"<< /Type /XObject /Subtype /Form /BBox [0 0 10 10]" +
 			" /Resources << /XObject << /ImOff 4 0 R >> >> /Length 0 >>\nstream\n\nendstream",
+		"/On",
 	}
 }
 
@@ -49,6 +50,12 @@ func TestExtractImagesRecursiveFindsAnnotationImages(t *testing.T) {
 		{
 			"appearance state selected by /AS",
 			"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AS /On" +
+				" /AP << /N << /On 6 0 R /Off 7 0 R >> >> >>",
+			1,
+		},
+		{
+			"appearance state written as a reference",
+			"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AS 8 0 R" +
 				" /AP << /N << /On 6 0 R /Off 7 0 R >> >> >>",
 			1,
 		},
@@ -90,7 +97,7 @@ func TestExtractImagesRecursiveFindsAnnotationImages(t *testing.T) {
 		},
 	} {
 		ctx, doc, page := imagePDF(t, annotImageObjs(tc.annot))
-		got := ExtractImagesRecursive(ctx, doc, page)
+		got := must(ExtractImagesRecursive(ctx, doc, page))
 		if len(got) != tc.want {
 			t.Errorf("%s: reported %d images, want %d", tc.name, len(got), tc.want)
 			continue
@@ -119,7 +126,7 @@ func TestExtractImagesRecursiveReportsAnnotationImageOnce(t *testing.T) {
 		"<< /Type /Annot /Subtype /Stamp /Rect [0 0 20 20] /AP << /N 6 0 R >> >>",
 	})
 
-	if got := ExtractImagesRecursive(ctx, doc, page); len(got) != 1 {
+	if got := must(ExtractImagesRecursive(ctx, doc, page)); len(got) != 1 {
 		t.Errorf("reported %d images for one appearance form shared by two annotations, want 1", len(got))
 	}
 }
@@ -132,7 +139,7 @@ func TestExtractImagesShallowIgnoresAnnotations(t *testing.T) {
 
 	ctx, doc, page := imagePDF(t, annotImageObjs(
 		"<< /Type /Annot /Subtype /Stamp /Rect [0 0 10 10] /AP << /N 6 0 R >> >>"))
-	if got := ExtractImages(ctx, doc, page); len(got) != 0 {
+	if got := must(ExtractImages(ctx, doc, page)); len(got) != 0 {
 		t.Errorf("the shallow reader reported %d annotation images, want 0", len(got))
 	}
 }

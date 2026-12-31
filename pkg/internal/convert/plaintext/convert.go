@@ -3,10 +3,11 @@ package plaintext
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/textfile"
@@ -19,9 +20,10 @@ import (
 // maxParagraphRunes bounds the characters one [text.Fonts.Layout] call lays
 // out. Anti-DoS guard, not spec-mandated: shaping holds a few hundred bytes a
 // character, so a source of one huge line would otherwise ask for gigabytes
-// in one call. A longer source line is laid out in pieces of this length,
-// each starting a new line. 65,536 characters fill some twenty pages, far
-// past any line a person writes.
+// in one call. A longer source line is laid out in pieces of this length, the
+// last line of each left to the next ([layouter.unplaced]), so that its lines
+// break where they would in one piece. 65,536 characters fill some twenty
+// pages.
 const maxParagraphRunes = 1 << 16
 
 // maxMissingGlyphWarnings bounds the distinct characters reported as
@@ -154,11 +156,11 @@ type source struct {
 // false at the end of the source.
 func (s *source) next() (r rune, ok bool, err error) {
 	r, _, err = s.r.ReadRune()
-	if errors.Is(err, io.EOF) {
+	if err == io.EOF { // a failed read may wrap it
 		return 0, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("reading the plain text source: %w", err)
+		return 0, false, fmt.Errorf("reading the source: %w", err)
 	}
 	return r, true, nil
 }
@@ -167,11 +169,11 @@ func (s *source) next() (r rune, ok bool, err error) {
 // CR LF pair.
 func (s *source) skipLF() error {
 	b, err := s.r.ReadByte()
-	if errors.Is(err, io.EOF) {
+	if err == io.EOF { // a failed read may wrap it
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("reading the plain text source: %w", err)
+		return fmt.Errorf("reading the source: %w", err)
 	}
 	if b != '\n' {
 		// A byte just read always goes back.
@@ -236,33 +238,50 @@ func (l *layouter) run(ctx context.Context, src io.Reader) error {
 		buf strings.Builder
 		// runes counts the characters in buf, tabs its tabs.
 		runes, tabs int
-		// formFed records a form feed on the current source line, whose
-		// empty pieces take no line.
-		formFed bool
+		// begun records that a piece of the current source line ended, at a
+		// form feed or at [maxParagraphRunes]: an empty rest takes no line.
+		begun bool
 	)
-	flush := func() error {
+	// flush lays out the piece in buf, which more of its source line follows
+	// when more is set: buf then holds what that piece left to the next.
+	flush := func(more bool) error {
 		if buf.Len() == 0 {
 			return nil
 		}
-		var err error
+		s := buf.String()
+		if last, _ := utf8.DecodeLastRuneInString(s); isForcedBreak(last) {
+			more = false // what follows starts a line whatever this piece does
+		}
+		lay := l.paragraph
 		if tabs > 0 {
-			err = l.tabbed(ctx, buf.String())
-		} else {
-			err = l.paragraph(ctx, buf.String())
+			lay = l.tabbed
+		}
+		rest, err := lay(ctx, s, more)
+		if err != nil {
+			return err
 		}
 		buf.Reset()
-		runes, tabs = 0, 0
-		return err
+		buf.WriteString(rest)
+		runes, tabs = utf8.RuneCountInString(rest), strings.Count(rest, "\t")
+		if more && rest == "" {
+			l.doc.Warnings = append(l.doc.Warnings, typeset.Warning{
+				Code:    warn.LimitReached,
+				Effect:  warn.Approximated,
+				Message: fmt.Sprintf("a source line whose printed lines hold more than %d characters each was laid out in pieces of %d, each starting a new line", maxParagraphRunes/2, maxParagraphRunes),
+				Page:    l.pages,
+			})
+		}
+		return nil
 	}
 	endLine := func() error {
-		if buf.Len() == 0 && !formFed {
+		if buf.Len() == 0 && !begun {
 			if err := l.place(ctx, nil); err != nil {
 				return err
 			}
 		}
-		err := flush()
+		err := flush(false)
 		l.para = nil
-		formFed = false
+		begun = false
 		return err
 	}
 
@@ -288,12 +307,12 @@ func (l *layouter) run(ctx context.Context, src io.Reader) error {
 			}
 			continue
 		case '\f':
-			if err := flush(); err != nil {
+			if err := flush(false); err != nil {
 				return err
 			}
 			l.para = nil
 			l.breaks++
-			formFed = true
+			begun = true
 			continue
 		case '\t':
 			buf.WriteByte('\t')
@@ -304,48 +323,108 @@ func (l *layouter) run(ctx context.Context, src io.Reader) error {
 			runes++
 		}
 		if runes >= maxParagraphRunes {
-			if err := flush(); err != nil {
+			if err := flush(true); err != nil {
 				return err
 			}
-			l.doc.Warnings = append(l.doc.Warnings, typeset.Warning{
-				Code:    warn.LimitReached,
-				Effect:  warn.Approximated,
-				Message: fmt.Sprintf("a source line longer than %d characters was laid out in pieces, each starting a new line", maxParagraphRunes),
-				Page:    l.pages,
-			})
+			begun = true
 		}
 	}
-	return flush()
+	return flush(false)
 }
 
 // paragraph lays s, a piece of one source line, out at the line width and
-// places its lines.
-func (l *layouter) paragraph(ctx context.Context, s string) error {
+// places its lines. more says that more of the source line follows s: the last
+// line is then not placed when [layouter.unplaced] returns its text, which
+// paragraph returns to lay out before what follows.
+func (l *layouter) paragraph(ctx context.Context, s string, more bool) (rest string, err error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return "", err
 	}
 	lines, rep, err := l.fonts.Layout(ctx, []text.Run{{Text: s, Style: l.style}}, l.width, text.Options{Whitespace: text.Preserve})
 	if err != nil {
-		return fmt.Errorf("laying out a line of text: %w", err)
+		return "", fmt.Errorf("laying out a line of text: %w", err)
+	}
+	if more {
+		if rest = l.unplaced(s, lines); rest != "" {
+			lines = lines[:len(lines)-1]
+		}
 	}
 	if len(lines) == 0 {
 		// A piece of characters Layout drops, such as control characters,
 		// draws nothing and takes a line as an empty line does.
 		if err := l.place(ctx, nil); err != nil {
-			return err
+			return "", err
 		}
 	}
 	first := 0
 	for i := range lines {
 		if err := l.place(ctx, lines[i].Runs); err != nil {
-			return err
+			return "", err
 		}
 		if i == 0 {
 			first = l.pages
 		}
 	}
 	l.report(rep, first)
-	return nil
+	return rest, nil
+}
+
+// unplaced returns the end of s the last of lines, the lines of s, draws, and
+// gives the glyphs of that line back to the budget. It returns "" when s has
+// one line, when the last one holds more than half of [maxParagraphRunes],
+// which would be laid out again for few characters more, and when the glyphs
+// do not say which characters they draw.
+func (l *layouter) unplaced(s string, lines []text.Line) string {
+	if len(lines) < 2 {
+		return ""
+	}
+	drawn, last := 0, 0
+	for i := range lines {
+		last = 0
+		for _, run := range lines[i].Runs {
+			for g := range run.Glyphs {
+				last += utf8.RuneCountInString(run.GlyphText(g))
+			}
+		}
+		drawn += last
+	}
+	total := 0
+	for _, r := range s {
+		if takesPlace(r) {
+			total++
+		}
+	}
+	if drawn != total {
+		return ""
+	}
+	rest := lastRunes(s, last)
+	if utf8.RuneCountInString(rest) > maxParagraphRunes/2 {
+		return ""
+	}
+	dropped := typeset.Page{}
+	for _, run := range lines[len(lines)-1].Runs {
+		dropped.Content = append(dropped.Content, run)
+	}
+	l.mem.Release(typeset.TextHeld(&dropped))
+	return rest
+}
+
+// takesPlace reports a character a line draws: neither a control character nor
+// a forced break.
+func takesPlace(r rune) bool { return !unicode.IsControl(r) && !isForcedBreak(r) }
+
+// lastRunes returns the end of s that starts at its n-th last character that
+// takes a place on a line, a tab among them, "" for n of 0.
+func lastRunes(s string, n int) string {
+	at := len(s)
+	for i := len(s); n > 0 && i > 0; {
+		r, size := utf8.DecodeLastRuneInString(s[:i])
+		i -= size
+		if takesPlace(r) || r == '\t' {
+			at, n = i, n-1
+		}
+	}
+	return s[at:]
 }
 
 // report warns of what a laid-out paragraph whose first line is on page

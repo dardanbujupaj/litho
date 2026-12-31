@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -36,26 +36,24 @@ type PageTree struct {
 // from, as written and nil when absent. An inherited crop box is declared on
 // an ancestor /Pages node. Dict holds the page's own entries verbatim.
 //
-// Resources is the page's /Resources merged key by key with every ancestor's,
-// a leniency for reading (see [traversePageTree]): the superset of every name
-// a reader resolves, for callers that must miss none, redaction and change
+// [Page.MergedResources] returns the page's /Resources merged key by key with
+// every ancestor's, a leniency for reading: the superset of every name a
+// reader resolves, for callers that must miss none, redaction and change
 // detection among them. DrawResources is the dictionary a viewer draws the
 // page's content with. InheritedResources is the /Resources entry of the
 // nearest ancestor on the page tree walk that states one, as written: the
 // dictionary ISO 32000-1, 7.7.3.4 hands whole to a page stating none. An
 // ancestor states one unless the entry is absent or null (ISO 32000-1, 7.3.7);
-// any other value ends the search, as veraPDF reads it.
-// A writer that gives a page /Resources of its own builds them from
-// InheritedResources, never from Resources, which can name a resource the
-// page cannot reach.
+// any other value ends the search, as veraPDF reads it. A writer that gives a
+// page /Resources of its own builds them from InheritedResources, never from the
+// merge, which can name a resource the page cannot reach.
 //
-// A Page is safe for concurrent reads once built; [Page.SetBoxes] is part of
-// building it. Its dictionaries and arrays can be the objects the document
-// caches: copy one before changing it.
+// A Page is safe for concurrent reads once built; [Page.SetBoxes] and
+// [Page.SetResources] are part of building it. Its dictionaries and arrays can
+// be the objects the document caches: copy one before changing it.
 type Page struct {
 	Ref              ast.PdfIndirectRef
 	Dict             ast.PdfDict
-	Resources        ast.PdfDict
 	MediaBox         ast.PdfArray // Inherited; as written
 	CropBox          ast.PdfArray // Inherited; defaults to MediaBox; clamped to MediaBox
 	BleedBox         ast.PdfArray // Non-inherited; defaults to CropBox; clamped to MediaBox
@@ -90,6 +88,9 @@ type Page struct {
 	//     reports "Unknown font tag 'F6'", and draws the text of page 4, whose
 	//     /Resources names a missing object, in its ancestor's F4.
 	DrawResources ast.PdfDict
+
+	// resources is what MergedResources merges, nil when no node states any.
+	resources *resourceNode
 }
 
 // SetBoxes sets the page's boundaries from the entries that declare them, each
@@ -231,7 +232,7 @@ func ResolveCatalog(ctx context.Context, doc *Document) (*Catalog, error) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("failed to resolve catalog: %w", err)
 		}
-		return nil, fmt.Errorf("%w: failed to resolve catalog: %v", ErrMalformedPDF, err)
+		return nil, fmt.Errorf("%w: failed to resolve catalog: %w", ErrMalformedPDF, err)
 	}
 	if catalogDict == nil {
 		return nil, fmt.Errorf("%w: catalog is not a dictionary", ErrMalformedPDF)
@@ -442,12 +443,10 @@ var prunedKidReasons = []struct {
 	err    error
 	reason string
 }{
-	{errPageTreeTooDeep, errPageTreeTooDeep.Error()},
 	{errPageTreeCycle, errPageTreeCycle.Error()},
 	{errKidsDoNotRead, errKidsDoNotRead.Error()},
 	{errNotAPageTreeNode, errNotAPageTreeNode.Error()},
 	{errKidNotADictionary, "page tree kid is not a dictionary"},
-	{ErrObjectTooLarge, ErrObjectTooLarge.Error()},
 	{ErrCircularRef, ErrCircularRef.Error()},
 	{ErrObjectNotFound, ErrObjectNotFound.Error()},
 }
@@ -474,8 +473,14 @@ func prunedKidReason(err error) string {
 //
 // A kid that does not read is left out with the pages under it
 // ([ResolvePagesPruned] lists them). A catalog /Pages or a page tree root that
-// does not read is an error wrapping [ErrMalformedPDF].
-func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) ([]*Page, error) {
+// does not read is an error wrapping [ErrMalformedPDF]. A node, or anything the
+// walk reads of one, past a limit is sound and leaves no page out: it fails the
+// walk ([limits.Whole]), as does a tree nested past [MaxPageTreeDepth]
+// ([ErrPageTreeTooDeep]).
+func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) (_ []*Page, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	// ISO 32000-1, 7.7.2, Table 28 requires the catalog /Pages, the root of
 	// the page tree (7.7.3): a document without one, or whose tree cannot be
 	// walked, is malformed.
@@ -498,7 +503,7 @@ func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) ([]*Page
 	var pages []*Page
 	visited := make(map[int]bool)
 	done := make(map[int]bool)
-	err = traversePageTree(ctx, doc, pagesDict, ast.PdfIndirectRef{}, nil, nil, nil, nil, nil, 0, &pages, visited, done, 0)
+	err = traversePageTree(ctx, doc, pagesDict, ast.PdfIndirectRef{}, nil, nil, nil, nil, 0, &pages, visited, done, 0)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("traversing page tree: %w", err)
@@ -524,14 +529,13 @@ func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) ([]*Page
 	return pages, nil
 }
 
-// maxPageTreeDepth caps recursion so a self-referential /Kids chain cannot
-// exhaust the goroutine stack. Anti-DoS guard, not spec-mandated: ISO
-// 32000-1, 7.7.3.2 makes the page tree a strict tree.
+// maxPageTreeDepth caps recursion so a long /Kids chain cannot exhaust the
+// goroutine stack, and what a page inherits, merged anew at each level.
+// Anti-DoS guard, not spec-mandated: ISO 32000-1, 7.7.3.2 sets no depth.
 //
 // It is the one bound of every walk of the page tree: validation,
 // remediation, font subsetting and the writer's walks take
-// [MaxPageTreeDepth], so each reads the pages the reader reads, and a node
-// deeper than it is one the reader prunes ([ResolvePagesPruned]).
+// [MaxPageTreeDepth]. The reader fails past it with [ErrPageTreeTooDeep].
 //
 // # Corpus evidence
 //
@@ -539,25 +543,17 @@ func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) ([]*Page
 const maxPageTreeDepth = 256
 
 // MaxPageTreeDepth is [maxPageTreeDepth], for a walk of the page tree outside
-// the reader that has to stop where the reader stops, a node deeper than the
-// bound being one the reader never reaches.
+// the reader, which has to stop where the reader fails.
 const MaxPageTreeDepth = maxPageTreeDepth
 
 // traversePageTree walks one page tree node, applying inherited attributes,
 // and appends each leaf page to pages.
-//
-// # Corpus evidence
-//
-//   - govdocs/pdf thread_200_200147.pdf: the page tree root states /XObject
-//     <</Im11 ...>> while most pages state a /Resources holding only /Font
-//     and /ColorSpace, so the /Resources merge reports Im11 on every page
-//     and qpdf reports it only on the first.
-func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, nodeRef ast.PdfIndirectRef, inheritedResources, inheritedDrawResources ast.PdfDict, inheritedResourcesEntry ast.PdfObject, inheritedMediaBox, inheritedCropBox ast.PdfArray, inheritedRotate int, pages *[]*Page, visited, done map[int]bool, depth int) error {
+func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, nodeRef ast.PdfIndirectRef, inheritedResources *resourceNode, inheritedResourcesEntry ast.PdfObject, inheritedMediaBox, inheritedCropBox ast.PdfArray, inheritedRotate int, pages *[]*Page, visited, done map[int]bool, depth int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if depth > maxPageTreeDepth {
-		return errPageTreeTooDeep
+		return ErrPageTreeTooDeep
 	}
 	if nodeRef.ObjectNum != 0 {
 		// visited is the current ancestor path: a node reached while still on
@@ -578,27 +574,7 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 		defer delete(visited, nodeRef.ObjectNum)
 	}
 
-	// Merge Resources with the inherited ones: sub-dicts (/Font, /XObject,
-	// /ExtGState and the rest) are merged so an entry the node states wins and
-	// one it omits falls back to the ancestor.
-	//
-	// Deliberate leniency. ISO 32000-1, 7.7.3.4 makes /Resources inheritable,
-	// which means a node that states one replaces the ancestor's entirely, and
-	// that is what qpdf implements: it pushes an ancestor's /Resources onto a
-	// page only when the page states none. The merge instead keeps a page whose
-	// own dictionary is partial working, at the cost of listing a resource the
-	// page cannot legally name. A caller drawing the page reads DrawResources,
-	// which follows 7.7.3.4.
-	currentResources := mergeResourceDicts(ctx, doc, inheritedResources, node)
-
-	// The dictionary a viewer draws a kid with (see [Page.DrawResources]):
-	// this node's, whole, when its /Resources is a dictionary.
-	currentDrawResources := inheritedDrawResources
-	if entry, ok := node["Resources"]; ok {
-		if d, err := ResolveDict(ctx, doc, entry); err == nil && d != nil {
-			currentDrawResources = d
-		}
-	}
+	currentResources := stackResources(ctx, doc, inheritedResources, node)
 
 	// What ISO 32000-1, 7.7.3.4 hands a kid stating no /Resources: this
 	// node's entry, whole, when it states one (see [Page]).
@@ -700,7 +676,7 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 		// siblings, so prune it and keep walking: a tree whose first kid is a
 		// sound page and whose second loops still yields that page. Aborting the
 		// whole walk instead discards every page already collected. Cancellation
-		// is not a damaged branch and still stops the traversal.
+		// and a tree too deep are not a damaged branch and stop the traversal.
 		for _, kidObj := range kidsArr {
 			var kidRef ast.PdfIndirectRef
 			if r, ok := kidObj.(ast.PdfIndirectRef); ok {
@@ -722,9 +698,9 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 				continue
 			}
 
-			err = traversePageTree(ctx, doc, kidDict, kidRef, currentResources, currentDrawResources, currentResourcesEntry, currentMediaBox, currentCropBox, currentRotate, pages, visited, done, depth+1)
+			err = traversePageTree(ctx, doc, kidDict, kidRef, currentResources, currentResourcesEntry, currentMediaBox, currentCropBox, currentRotate, pages, visited, done, depth+1)
 			if err != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
+				if ctx.Err() != nil || errors.Is(err, ErrPageTreeTooDeep) {
 					return err
 				}
 				doc.Logger.Debug("pruning damaged page tree branch",
@@ -741,20 +717,26 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 		// inch).
 		userUnit := 1.0
 		if uuObj, ok := node["UserUnit"]; ok {
-			if v := Float(uuObj); v > 0 {
+			unit, err := ResolveObject(ctx, doc, uuObj)
+			if err != nil {
+				doc.Logger.Debug("resolving a page's UserUnit", slog.Int("object", nodeRef.ObjectNum), slog.Any("err", err))
+			}
+			if v := Float(unit); v > 0 {
 				userUnit = v
 			}
 		}
 
 		page := &Page{
-			Ref:           nodeRef,
-			Dict:          node,
-			Resources:     currentResources,
-			DrawResources: currentDrawResources,
-			Rotate:        currentRotate,
-			UserUnit:      userUnit,
+			Ref:      nodeRef,
+			Dict:     node,
+			Rotate:   currentRotate,
+			UserUnit: userUnit,
 
 			InheritedResources: inheritedResourcesEntry,
+			resources:          currentResources,
+		}
+		if currentResources != nil {
+			page.DrawResources = currentResources.dict
 		}
 		page.SetBoxes(currentMediaBox, currentCropBox,
 			resolveBoxArray(ctx, doc, node, "BleedBox"),
@@ -915,59 +897,6 @@ func boxCorners(box ast.PdfArray) (x0, y0, x1, y1 float64) {
 	a, b := Float(box[0]), Float(box[2])
 	c, d := Float(box[1]), Float(box[3])
 	return math.Min(a, b), math.Min(c, d), math.Max(a, b), math.Max(c, d)
-}
-
-// mergeResourceDicts merges a node's /Resources with inherited resources.
-// Top-level keys (Font, XObject, etc.) from the node take precedence.
-// Within each sub-dict, entries are merged with node entries winning.
-// If the node has no /Resources, the inherited dict is returned as-is.
-func mergeResourceDicts(ctx context.Context, doc *Document, inherited ast.PdfDict, node ast.PdfDict) ast.PdfDict {
-	resObj, ok := node["Resources"]
-	if !ok {
-		return inherited
-	}
-	nodeRes, err := ResolveDict(ctx, doc, resObj)
-	if err != nil {
-		doc.Logger.Debug("resolving page tree /Resources", slog.Any("err", err))
-		return inherited
-	}
-	if nodeRes == nil {
-		return inherited
-	}
-	if inherited == nil {
-		return nodeRes
-	}
-
-	merged := make(ast.PdfDict, len(inherited)+len(nodeRes))
-	maps.Copy(merged, inherited)
-	for k, v := range nodeRes {
-		inheritedSub, inheritedIsDict := inherited[k]
-		if !inheritedIsDict {
-			merged[k] = v
-			continue
-		}
-		nodeSub, err := ResolveDict(ctx, doc, v)
-		if err != nil {
-			doc.Logger.Debug("resolving resource sub-dict for merge", slog.String("key", string(k)), slog.Any("err", err))
-		}
-		if nodeSub == nil {
-			merged[k] = v
-			continue
-		}
-		inheritedSubDict, err := ResolveDict(ctx, doc, inheritedSub)
-		if err != nil {
-			doc.Logger.Debug("resolving inherited resource sub-dict for merge", slog.String("key", string(k)), slog.Any("err", err))
-		}
-		if inheritedSubDict == nil {
-			merged[k] = v
-			continue
-		}
-		sub := make(ast.PdfDict, len(inheritedSubDict)+len(nodeSub))
-		maps.Copy(sub, inheritedSubDict)
-		maps.Copy(sub, nodeSub)
-		merged[k] = sub
-	}
-	return merged
 }
 
 // resolveKidDict reads a page-tree kid reference as a dictionary. When

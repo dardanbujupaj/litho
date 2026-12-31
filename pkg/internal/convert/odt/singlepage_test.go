@@ -189,3 +189,31 @@ func TestSinglePage_FootnoteLinksOnThePage(t *testing.T) {
 		}
 	}
 }
+
+// TestSinglePage_WidthsWarnedOnce warns once of a master page of another
+// width, however often the document comes back to it.
+func TestSinglePage_WidthsWarnedOnce(t *testing.T) {
+	d := sidedDoc(strings.Repeat(`<text:p text:style-name="S">a</text:p><text:p text:style-name="R">b</text:p>`, 3))
+	d.autoStyles = strings.Replace(d.autoStyles, `style:page-usage="right"><style:page-layout-properties fo:page-width="21cm"`, `style:page-usage="right"><style:page-layout-properties fo:page-width="18cm"`, 1)
+	one := convertDoc(t, d.pack(t), office.Options{SinglePage: true})
+	if len(one.Warnings) != 1 || !strings.Contains(one.Warnings[0].Message, `"Right"`) {
+		t.Errorf("warnings %+v, want one of the master page Right", one.Warnings)
+	}
+}
+
+// TestSinglePage_TallHeader draws the header and the footer of a single page
+// taller than the 14,400 points of ISO 32000-1, Annex C.2.
+func TestSinglePage_TallHeader(t *testing.T) {
+	t.Parallel()
+	pl := `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm"/>` +
+		`<style:header-style><style:header-footer-properties fo:min-height="1cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="1cm"/></style:footer-style></style:page-layout>`
+	masters := `<style:master-page style:name="Standard" style:page-layout-name="pm1"><style:header><text:p>Head</text:p></style:header><style:footer><text:p>Foot</text:p></style:footer></style:master-page>`
+	d := doc{autoStyles: pl, masters: masters, body: strings.Repeat(`<text:p>line</text:p>`, 1500)}
+	res := convertDoc(t, d.pack(t), office.Options{SinglePage: true})
+	if len(res.Pages) != 1 || res.Pages[0].Height <= office.MaxPageSide {
+		t.Fatalf("%d pages, the first %v points tall, want one past %d", len(res.Pages), res.Pages[0].Height, office.MaxPageSide)
+	}
+	if got := pageText(res.Pages[0]); !strings.Contains(got, "Head") || !strings.Contains(got, "Foot") {
+		t.Error("the page lacks its header or its footer")
+	}
+}

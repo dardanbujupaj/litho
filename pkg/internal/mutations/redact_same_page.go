@@ -223,15 +223,18 @@ func samePageCopies(
 		if left == nil {
 			continue
 		}
+		tokens = slices.DeleteFunc(tokens, func(token string) bool { return left[token] })
+		if len(tokens) == 0 {
+			continue
+		}
+		spelt, err := spellingBoxes(ctx, doc, alloc, data, ranges, visible, boxes, s, tokens)
+		if err != nil {
+			return nil, err
+		}
 		for _, hit := range hits {
-			if left[hit.Token] {
-				continue
+			if !left[hit.Token] {
+				copies = append(copies, SamePageCopy{Hit: hit, Page: pageNum, Boxes: spelt[hit.Token]})
 			}
-			copies = append(copies, SamePageCopy{
-				Hit:   hit,
-				Page:  pageNum,
-				Boxes: spellingBoxes(ctx, doc, alloc, data, ranges, visible, boxes, s, hit.Token),
-			})
 		}
 	}
 	return copies, nil
@@ -390,7 +393,7 @@ func pageContentStreams(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 		if !isStream {
 			continue
 		}
-		decoded, err := doc.DecodeStream(ctx, stream)
+		decoded, err := doc.DecodeContent(ctx, stream)
 		if err != nil {
 			return nil, nil, fmt.Errorf("decoding content stream %d: %w", objNum, err)
 		}
@@ -412,7 +415,7 @@ func pageContentStreams(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 // stored tail, compared as [ScanOutputForTokens] compares them. It returns
 // nil when the stream cannot be read in full, which proves nothing.
 func streamTokens(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, s pageContentStream, data []byte, tokens []string) (map[string]bool, error) {
-	w := newScanWalk(doc, alloc, tokens)
+	w := newScanWalk(doc, alloc, newTokenMatcher(tokens))
 	w.contents[s.objNum] = true
 	w.matchBytes(s.objNum, data, "stream")
 	w.scanContentStrings(ctx, s.objNum, data)
@@ -430,8 +433,9 @@ func streamTokens(ctx context.Context, doc *document.Document, alloc *writer.Obj
 	return left, nil
 }
 
-// spellingBoxes returns the ink boxes of the operators set aside on s whose
-// own bytes spell token, in content order.
+// spellingBoxes returns, for each of tokens, the ink boxes of the operators set
+// aside on s whose own bytes spell it, in content order. It fails only when ctx
+// ends.
 func spellingBoxes(
 	ctx context.Context,
 	doc *document.Document,
@@ -441,20 +445,24 @@ func spellingBoxes(
 	visible map[int]bool,
 	boxes map[int][4]float64,
 	s pageContentStream,
-	token string,
-) [][4]float64 {
-	var out [][4]float64
+	tokens []string,
+) (map[string][][4]float64, error) {
+	out := make(map[string][][4]float64, len(tokens))
+	w := newScanWalk(doc, alloc, newTokenMatcher(tokens))
 	for _, op := range slices.Sorted(maps.Keys(visible)) {
 		r := ranges[op]
 		if r.Start < s.start || r.End > s.end {
 			continue
 		}
-		w := newScanWalk(doc, alloc, []string{token})
+		clear(w.hits)
 		w.matchBytes(s.objNum, data[r.Start:r.End], "stream")
 		w.scanContentStrings(ctx, s.objNum, data[r.Start:r.End])
-		if len(w.hits) > 0 {
-			out = append(out, boxes[op])
+		if w.err != nil {
+			return nil, w.err
+		}
+		for hit := range w.hits {
+			out[hit.Token] = append(out[hit.Token], boxes[op])
 		}
 	}
-	return out
+	return out, nil
 }

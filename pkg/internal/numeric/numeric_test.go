@@ -60,3 +60,16 @@ func TestClampInt(t *testing.T) {
 		}
 	}
 }
+
+func TestUnit(t *testing.T) {
+	t.Parallel()
+
+	for v, want := range map[float64]float64{-1: 0, 0: 0, 0.25: 0.25, 1: 1, 2: 1, math.Inf(1): 1, math.Inf(-1): 0} {
+		if got := Unit(v); got != want {
+			t.Errorf("Unit(%v) = %v, want %v", v, got, want)
+		}
+	}
+	if got := Unit(math.NaN()); got != 0 {
+		t.Errorf("Unit(NaN) = %v, want 0", got)
+	}
+}

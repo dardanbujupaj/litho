@@ -3,6 +3,7 @@ package rtf
 import (
 	"context"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"strings"
 
@@ -103,10 +104,11 @@ type reader struct {
 	style, noStyle       *style
 	lists                lists
 	// label is the \pn being read, lastLabel the one before, continued by
-	// a paragraph of the same, and labels how many were made.
-	label     *label
-	lastLabel label
-	labels    int
+	// a paragraph of the same, lastNum its number among those made, and
+	// labels how many were made.
+	label           *label
+	lastLabel       label
+	lastNum, labels int
 	// ended is set once the document's group closed.
 	ended   bool
 	authors []string
@@ -165,6 +167,8 @@ type runKey struct {
 type paraKey struct {
 	p    paraProps
 	mark charProps
+	// framed is set where the frame is written, which a text box does not.
+	framed bool
 }
 
 // maxCached caps the properties shared. Not a limit on the source: past it
@@ -239,7 +243,7 @@ func (r *reader) read() error {
 		}
 		t, ok, err := r.lex.Next()
 		if err != nil {
-			return err
+			return fmt.Errorf("reading the source: %w", err)
 		}
 		if !ok {
 			break

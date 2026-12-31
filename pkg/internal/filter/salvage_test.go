@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/andybalholm/brotli"
+
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
@@ -49,7 +51,31 @@ func salvageCases(t *testing.T) []salvageCase {
 		{name: "lzw whole", filter: "LZWDecode", data: lzwLiterals(t, literals, lzwEODCode), plain: literals},
 		{name: "lzw EOD missing", filter: "LZWDecode", data: lzwLiterals(t, literals), plain: literals, salvaged: true},
 		{name: "lzw code out of range", filter: "LZWDecode", data: lzwLiterals(t, literals, 511), plain: literals, damaged: true},
+		{name: "lzw non-literal after a clear", filter: "LZWDecode", data: lzwLiterals(t, literals, lzwClearCode, lzwFirstCode), plain: literals, damaged: true},
+		{name: "brotli cut short", filter: "BrotliDecode", data: cutBrotli(t, damagePlain), plain: damagePlain, damaged: true},
 	}
+}
+
+// cutBrotli returns BrotliDecode data of plain cut inside its second
+// meta-block: a decoder hands on the first half of plain alone.
+func cutBrotli(t *testing.T, plain []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := brotli.NewWriter(&buf)
+	if _, err := w.Write(plain[:len(plain)/2]); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	flushedAt := buf.Len()
+	if _, err := w.Write(plain[len(plain)/2:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()[:(flushedAt+buf.Len())/2]
 }
 
 // TestDecodeStreamReport_Salvaged pins that a filter which decodes data whole
@@ -136,11 +162,6 @@ func TestNewStreamReader_SalvageUnchanged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range salvageCases(t) {
-		if tc.damaged && tc.filter == "LZWDecode" {
-			// The streaming LZW reader fails on a code its table lacks rather
-			// than keep the prefix, as it did before salvage was recorded.
-			continue
-		}
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			stream := ast.NewStream(ast.PdfDict{"Filter": tc.filter}, tc.data)

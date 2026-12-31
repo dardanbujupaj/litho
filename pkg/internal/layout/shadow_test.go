@@ -142,6 +142,71 @@ func TestReplaced_ObjectFit(t *testing.T) {
 	}
 }
 
+// TestReplaced_BorderRadius holds a replaced box's picture to the curve of
+// its content box (CSS Backgrounds 3, 5.3): the letters are the top left
+// and bottom right pixels of the content box, then its middle.
+func TestReplaced_BorderRadius(t *testing.T) {
+	t.Parallel()
+	radius := func(v ...float64) func(*css.Style) {
+		return func(s *css.Style) {
+			for i := range s.BorderRadius {
+				r := css.Pts(px(v[i%len(v)]))
+				s.BorderRadius[i] = css.Radius{H: r, V: r}
+			}
+		}
+	}
+	cover := func(s *css.Style) { s.ObjectFit = css.FitCover }
+	blue := pic(color.NRGBA{B: 255, A: 255}, 2, 1)
+	frame := embedded(func(float64, float64) *Embedded { return redDoc(20) })
+	for _, tt := range []struct {
+		name      string
+		pic       *Picture
+		overflows bool
+		inset     int
+		mods      []func(*css.Style)
+		want      string
+	}{
+		{"no radius", blue, false, 0, nil, "BBB"},
+		{"round", blue, false, 0, mods(radius(4)), "__B"},
+		{"one corner", blue, false, 0, mods(radius(4, 0)), "__B"},
+		{"other corner", blue, false, 0, mods(radius(0, 4)), "BBB"},
+		{"cover", blue, false, 0, mods(radius(4), cover), "__B"},
+		{"inside a border and a padding", blue, false, 2, mods(radius(6), border(1, css.Solid, css.Color{R: 1, G: 1, B: 1, A: 1}), padding(1)), "__B"},
+		{"padding wider than the radius", blue, false, 2, mods(radius(2), padding(2)), "BBB"},
+		{"overflowing", blue, true, 0, mods(radius(4)), "BBB"},
+		{"document", frame, false, 0, mods(radius(4)), "__R"},
+		{"document inside a border", frame, false, 1, mods(radius(5), border(1, css.Solid, css.Color{R: 1, G: 1, B: 1, A: 1})), "__R"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			n := &Node{Kind: Replaced, Picture: tt.pic, PictureOverflows: tt.overflows, Style: sty(append(mods(width(8), height(8), display(css.Block)), tt.mods...)...)}
+			img := render(t, run(t, doc(n), page(14, 14)), 1)
+			var got strings.Builder
+			for _, at := range []int{0, 7, 4} {
+				got.WriteByte(code(img.At(tt.inset+at, tt.inset+at)))
+			}
+			if got.String() != tt.want {
+				t.Errorf("pixels %s, want %s:\n%s", got.String(), tt.want, strings.Join(grid(img), "\n"))
+			}
+		})
+	}
+}
+
+// TestReplaced_PictureOverflows draws a picture past its content box where
+// its object-fit puts it when nothing clips it.
+func TestReplaced_PictureOverflows(t *testing.T) {
+	t.Parallel()
+	img := &Node{Kind: Replaced, PictureOverflows: true, Picture: pic(color.NRGBA{B: 255, A: 255}, 2, 1), Style: sty(width(2), height(2), margin(1, 2), func(s *css.Style) {
+		s.ObjectFit = css.FitCover
+		s.ObjectPosition = [2]css.Dimension{pct(0.5), pct(0.5)}
+	})}
+	assertPixels(t, run(t, doc(img), page(6, 4)), 1, `
+		______
+		_BBBB_
+		_BBBB_
+		______`)
+}
+
 func TestCanvas_Propagation(t *testing.T) {
 	none := func(s *css.Style) { s.Display = css.DisplayNone }
 	paint := func(s *css.Style) { s.Contain = css.ContainPaint }

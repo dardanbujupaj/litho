@@ -23,6 +23,9 @@ import (
 // channels, not the channels, to the components of the colour space, and a
 // soft mask carried in the data (SMaskInData) is a separate image.
 //
+// Tiles that lack some of their coded data give the samples they hold, with an
+// error wrapping errDamagedData (see [keepsDamagedPrefix]).
+//
 // maxSamples caps the samples of the image and of its rendered grid, scaled
 // from the image budget.
 func decodeJPX(ctx context.Context, data []byte, dict ast.PdfDict, maxSamples int64) ([]byte, error) {
@@ -31,14 +34,17 @@ func decodeJPX(ctx context.Context, data []byte, dict ast.PdfDict, maxSamples in
 		return nil, err
 	}
 	indexed := isIndexedSpace(dict["ColorSpace"])
-	out, err := img.Render(ctx, channels, func(v int32, precision int, signed bool) byte {
+	out, err := img.RenderChecked(ctx, channels, func(v int32, precision int, signed bool) byte {
 		return jpxByte(v, precision, signed, indexed)
 	})
-	if err != nil {
-		return nil, jpxError(err)
+	switch {
+	case errors.Is(err, jpx.ErrPartial):
+		err = fmt.Errorf("%w: JPXDecode: %w", errDamagedData, err)
+	case err != nil:
+		return nil, JPXError(err)
 	}
 	width, height := img.DefaultSize()
-	return codecFrame{out, width, height, len(channels)}.fit(dict, maxSamples), nil
+	return codecFrame{out, width, height, len(channels)}.fit(dict, maxSamples), err
 }
 
 // describeJPX reads the headers of the JPEG 2000 data of a JPXDecode stream
@@ -47,7 +53,7 @@ func decodeJPX(ctx context.Context, data []byte, dict ast.PdfDict, maxSamples in
 func describeJPX(data []byte, dict ast.PdfDict, maxSamples int64) (*jpx.Image, []jpx.Channel, error) {
 	img, err := jpx.Describe(data, maxSamples)
 	if err != nil {
-		return nil, nil, jpxError(err)
+		return nil, nil, JPXError(err)
 	}
 	channels, err := jpxColourChannels(img, dict)
 	if err != nil {
@@ -66,19 +72,19 @@ func probeJPX(ctx context.Context, data []byte, _, dict ast.PdfDict, lim models.
 	settled, err := img.Check(ctx, channels)
 	switch {
 	case errors.Is(err, jpx.ErrUnsupported):
-		return jpxError(err)
+		return JPXError(err)
 	case !settled:
 		return errUnsettled
 	case err != nil:
-		return jpxError(err)
+		return JPXError(err)
 	}
 	return nil
 }
 
-// jpxError wraps an error of the jpx package, marking data that uses a JPEG
+// JPXError wraps an error of the jpx package, marking data that uses a JPEG
 // 2000 feature the decoder lacks as an unsupported filter and an image past
 // the sample cap as one past the image budget.
-func jpxError(err error) error {
+func JPXError(err error) error {
 	switch {
 	case errors.Is(err, jpx.ErrUnsupported):
 		return fmt.Errorf("%w: JPXDecode: %w", ErrUnsupportedFilter, err)

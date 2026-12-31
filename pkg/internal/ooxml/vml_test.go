@@ -85,3 +85,29 @@ func TestVMLValues(t *testing.T) {
 		t.Errorf("VMLPair default = %v, %v", x, y)
 	}
 }
+
+// TestVMLStyle_Transform reads a rotation in degrees and in 1/65,536 of a
+// degree, however large, and the flips (Part 4, 14.1.2.19), one of which
+// alone turns the rotation the other way.
+func TestVMLStyle_Transform(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		style        string
+		rot          float64
+		flipH, flipV bool
+	}{
+		{"width:1pt", 0, false, false},
+		{"rotation:45", 45, false, false},
+		{"rotation:-2050306fd", -2050306.0 / 65536, false, false},
+		{"rotation:17694720fd", 270, false, false},
+		{"rotation:x;flip:x", 0, true, false},
+		{"rotation:170;flip:x", -170, true, false},
+		{"flip:y;rotation:-90", 90, false, true},
+		{"rotation:10900262fd;flip:x y", 10900262.0 / 65536, true, true},
+	} {
+		rot, flipH, flipV := ParseVMLStyle(tc.style).Transform()
+		if math.Abs(rot-tc.rot) > 1e-9 || flipH != tc.flipH || flipV != tc.flipV {
+			t.Errorf("%q: %v, %v, %v; want %v, %v, %v", tc.style, rot, flipH, flipV, tc.rot, tc.flipH, tc.flipV)
+		}
+	}
+}

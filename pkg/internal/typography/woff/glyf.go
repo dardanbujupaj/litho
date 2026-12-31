@@ -90,9 +90,12 @@ func reconstructGlyf(data []byte) (*glyfResult, error) {
 		return nil, invalid("a bounding box bitmap of %d bytes past its stream", bitmapLen)
 	}
 	if options&1 != 0 {
-		s.overlapBitmap = r.bytes(bitmapLen)
+		// Whole bytes, where the bounding box bitmap takes whole 32-bit
+		// words (WOFF 2.0, 5.1).
+		overlapLen := (numGlyphs + 7) / 8
+		s.overlapBitmap = r.bytes(overlapLen)
 		if r.err != nil {
-			return nil, invalid("an overlap bitmap of %d bytes past the end of the table", bitmapLen)
+			return nil, invalid("an overlap bitmap of %d bytes past the end of the table", overlapLen)
 		}
 	}
 

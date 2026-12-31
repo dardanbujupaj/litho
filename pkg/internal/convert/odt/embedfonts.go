@@ -37,7 +37,7 @@ func (b *builder) loadEmbeddedFonts(fonts *text.Fonts) *text.Fonts {
 		ff := b.styles.Fonts[name]
 		for _, e := range ff.Embedded {
 			if !embeddedFormats[e.Format] {
-				b.warn("font-format-"+ff.Family, warn.FontNotLoaded, warn.Approximated, fmt.Sprintf("the font %q the document embeds is in the format %q litho does not read; its text prints in another face", warn.Shown(ff.Family), e.Format))
+				b.warn("font-format-"+ff.Family, warn.FontNotLoaded, warn.Approximated, fmt.Sprintf("the font %q the document embeds is in the format %q litho does not read; its text prints in another face", warn.Shown(ff.Family), warn.Shown(e.Format)))
 				continue
 			}
 			data, err := b.pkg.FontBytes(b.ctx, e.URI)

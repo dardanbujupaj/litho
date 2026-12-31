@@ -6,6 +6,7 @@ import (
 	"context"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -562,5 +563,35 @@ func TestInlineSink_LinkedTextBoxIsAFigure(t *testing.T) {
 	segs := k.finish()
 	if len(segs[0].nodes) != 1 || segs[0].nodes[0].Role != "Link" || box.Role != "Figure" || box.Alt != "In the box" {
 		t.Errorf("box %s %q, want a Figure described by its text in the Link", box.Role, box.Alt)
+	}
+}
+
+// TestNotes_NumbersUnsettled reports a footnote whose number, viii on the
+// first page and i on the second, moves its call to the other page at each
+// layout: viii does not fit the page's last line, i does.
+func TestNotes_NumbersUnsettled(t *testing.T) {
+	t.Parallel()
+	var notes, body strings.Builder
+	notes.WriteString(`<w:footnotes ` + nsDecl + `>`)
+	body.WriteString(`<w:p><w:pPr><w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0"/></w:pPr>`)
+	for i := 1; i <= 8; i++ {
+		id := strconv.Itoa(i)
+		notes.WriteString(`<w:footnote w:id="` + id + `"><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="4"/></w:rPr><w:t>n</w:t></w:r></w:p></w:footnote>`)
+		word := "a"
+		if i == 8 {
+			word = " b"
+		}
+		body.WriteString(`<w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t xml:space="preserve">` + word + `</w:t></w:r><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:footnoteReference w:id="` + id + `"/></w:r>`)
+	}
+	notes.WriteString(`</w:footnotes>`)
+	body.WriteString(`</w:p>`)
+	for width, want := range map[string]bool{"5600": false, "5000": true} {
+		sect := `<w:sectPr><w:footnotePr><w:numFmt w:val="lowerRoman"/><w:numRestart w:val="eachPage"/></w:footnotePr><w:pgSz w:w="` + width +
+			`" w:h="1160"/><w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>`
+		doc := convertBytes(t, docx(t, body.String()+sect, map[string]string{"word/footnotes.xml": notes.String()}), office.Options{})
+		warned := slices.ContainsFunc(doc.Warnings, func(w typeset.Warning) bool { return w.Message == office.NoteNumbersMessage })
+		if warned != want {
+			t.Errorf("page of %s: warnings %+v, want the numbers reported: %v", width, doc.Warnings, want)
+		}
 	}
 }

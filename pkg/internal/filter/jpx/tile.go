@@ -18,14 +18,22 @@ type tileDecoder struct {
 	sop, eph       bool
 	layers         int
 	transformed    bool
-	volumes        []progressionChange
-	comps          []tileComponent
+	// volumes are the progression volumes, whose bounds may pass the tile's:
+	// see [tileDecoder.volume].
+	volumes []progressionChange
+	// levels is the most resolution levels a component has, and maxSkips the
+	// tile's share of [maxSkips].
+	levels, maxSkips int
+	comps            []tileComponent
 	// pos is the offset in t.data of the next packet, and headerPos that in
 	// t.packetHeaders when the headers are carried apart from the data.
 	pos, headerPos int
 	// truncated records that t.data or t.packetHeaders ran out before the last
 	// packet was read (B.11).
 	truncated bool
+	// corrupt records that a code-block's segmentation symbol was not the
+	// 1010 that T.800, D.5 codes to detect errors.
+	corrupt bool
 	// hr is readPacket's reader, kept here: the tag trees take it as a
 	// bitSource, so one local to readPacket is allocated for every packet.
 	hr headerReader
@@ -48,7 +56,7 @@ func (cs *codestream) resolveTile(t *tile, budget *blockBudget, alloc bool) (*ti
 	if t.header.cod != nil {
 		cod = t.header.cod
 	}
-	d := &tileDecoder{t: t, sop: cod.sop, eph: cod.eph, layers: cod.layers, transformed: cod.transformed}
+	d := &tileDecoder{t: t, sop: cod.sop, eph: cod.eph, layers: cod.layers, transformed: cod.transformed, maxSkips: budget.tileSkips}
 	// B-6 to B-10.
 	p, q := t.index%cs.tilesX, t.index/cs.tilesX
 	d.x0 = max(cs.tileX0+p*cs.tileW, cs.x0)
@@ -98,38 +106,36 @@ func (cs *codestream) resolveTile(t *tile, budget *blockBudget, alloc bool) (*ti
 		}
 		levels = max(levels, tc.style.levels+1)
 	}
-	// A.6.6: tile-part POC > main POC > tile-part COD > main COD. Volume
-	// bounds past the tile's layers, levels or components are clamped: the
-	// loops of B.12 have nothing to visit there.
-	volumes := t.header.poc
-	if len(volumes) == 0 {
-		volumes = cs.main.poc
+	d.levels = levels
+	// A.6.6: tile-part POC > main POC > tile-part COD > main COD. The tiles
+	// share the main one, which may be long, rather than copy it.
+	d.volumes = t.header.poc
+	if len(d.volumes) == 0 {
+		d.volumes = cs.main.poc
 	}
-	if len(volumes) == 0 {
-		volumes = []progressionChange{{layerEnd: d.layers, resEnd: levels, compEnd: len(d.comps), order: cod.order}}
-	}
-	for _, v := range volumes {
-		v.layerEnd = min(v.layerEnd, d.layers)
-		v.resEnd = min(v.resEnd, levels)
-		v.compEnd = min(v.compEnd, len(d.comps))
-		d.volumes = append(d.volumes, v)
+	if len(d.volumes) == 0 {
+		d.volumes = []progressionChange{{layerEnd: d.layers, resEnd: levels, compEnd: len(d.comps), order: cod.order}}
 	}
 	return d, nil
+}
+
+// volume returns progression volume i with its bounds held to the tile's
+// layers, levels and components: the loops of T.800, B.12 have nothing to
+// visit past them.
+func (d *tileDecoder) volume(i int) progressionChange {
+	v := d.volumes[i]
+	v.layerEnd = min(v.layerEnd, d.layers)
+	v.resEnd = min(v.resEnd, d.levels)
+	v.compEnd = min(v.compEnd, len(d.comps))
+	return v
 }
 
 // decodePackets reads the tile's packets in progression order and hands each
 // code-block the data they carry (T.800, B.9 to B.12).
 func (d *tileDecoder) decodePackets(ctx context.Context, cs *codestream) error {
-	w := &progression{
-		ctx: ctx, comps: d.comps, tx0: d.x0, ty0: d.y0,
-		dx: make([]int, len(d.comps)), dy: make([]int, len(d.comps)),
-		visit: d.readPacket,
-	}
-	for c, comp := range cs.components {
-		w.dx[c], w.dy[c] = comp.dx, comp.dy
-	}
-	for _, v := range d.volumes {
-		if err := w.run(v); err != nil {
+	w := d.progression(ctx, cs)
+	for i := range d.volumes {
+		if err := w.run(d.volume(i)); err != nil {
 			if errors.Is(err, errTruncated) {
 				d.truncated = true
 				return nil
@@ -138,6 +144,19 @@ func (d *tileDecoder) decodePackets(ctx context.Context, cs *codestream) error {
 		}
 	}
 	return nil
+}
+
+// progression returns the walk of the tile's packets.
+func (d *tileDecoder) progression(ctx context.Context, cs *codestream) *progression {
+	w := &progression{
+		ctx: ctx, comps: d.comps, tx0: d.x0, ty0: d.y0,
+		dx: make([]int, len(d.comps)), dy: make([]int, len(d.comps)),
+		visit: d.readPacket, maxSkips: d.maxSkips,
+	}
+	for c, comp := range cs.components {
+		w.dx[c], w.dy[c] = comp.dx, comp.dy
+	}
+	return w
 }
 
 // readPacket reads one packet: an optional SOP marker segment (A.8.1), the
@@ -313,6 +332,9 @@ collect:
 	})
 	if err != nil {
 		return err
+	}
+	for i := range decoders {
+		d.corrupt = d.corrupt || decoders[i].segmentErrors > 0
 	}
 	return refused
 }

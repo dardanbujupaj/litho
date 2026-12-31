@@ -3,6 +3,8 @@ package parser
 import (
 	"errors"
 	"fmt"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // ErrMalformedPDF marks a document whose structure litho cannot read past.
@@ -59,7 +61,7 @@ var errNestingTooDeep = errors.New("object nesting too deep")
 // checking when the violations are what passed it. pkg/internal/core/document
 // derives the bound from models.Limits.MaxStreamBytes and re-exports the error
 // as document.ErrObjectTooLarge, and pkg/pdf as pdf.ErrObjectTooLarge.
-var ErrObjectTooLarge = errors.New("object too large")
+var ErrObjectTooLarge = limits.ErrObjectTooLarge
 
 // ErrHexStringOddDigits marks a format violation recorded under
 // [Parser.WithFormatChecking] for a hexadecimal string with an odd number of

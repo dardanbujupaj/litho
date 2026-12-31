@@ -13,22 +13,16 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxSymbolTexts caps the ActualText values a [SymbolCodes] records.
-// Anti-DoS guard, not spec-mandated: a document writes a few distinct
-// runs of a symbol font, bullets and checkboxes, and a run past the cap
-// keeps the drawn characters as its glyphs' text, which its ActualText
-// names for a reader all the same.
-const maxSymbolTexts = 1 << 12
-
 // SymbolCodes maps the characters symbol runs draw in place of codes back
 // to the codes, which [SymbolCodes.Restore] gives the drawn glyphs as
 // their text. The character map's keys come from the recoding tables and
 // the codes U+0020 to U+00FF, a few hundred at most. Build one with
-// [NewSymbolCodes]; [SymbolNode] writes into it.
+// [NewSymbolCodes]; [SymbolNode] writes into it. It is not safe for
+// concurrent use.
 type SymbolCodes struct {
 	codes map[rune]rune
 	// actual holds the ActualText of every run recorded, which tells its
-	// glyphs from those of other runs.
+	// glyphs from those of other runs. The strings are the nodes' own.
 	actual map[string]bool
 	// names maps a private-use character drawn in place of a code to the
 	// character the run's ActualText gives the code, itself no
@@ -111,7 +105,7 @@ func (c *SymbolCodes) name(t *typeset.Text) {
 // character of draw is named by the character of actual in its place,
 // when actual names each character of draw with one of its own.
 func (c *SymbolCodes) record(actual, src, draw string) {
-	if c == nil || actual == "" || len(c.actual) >= maxSymbolTexts {
+	if c == nil || actual == "" {
 		return
 	}
 	s := []rune(src)
@@ -181,7 +175,7 @@ func SymbolNode(tn *layout.Node, fonts *text.Fonts, rule symbolfont.Rule, codes 
 // ActualText, recorded in codes: Word embeds the symbol font and writes
 // its codes as the printed text (ISO 32000-1, 9.10.2), and a reader
 // takes the ActualText (ISO 19005-2, 6.2.11.7.3; ISO 14289-2, 8.4.3).
-// tn keeps its text when family is no font [symbolfont.Recodes] knows or
+// tn stays as it is when [SymbolText] returns "" for src and family, or
 // src and tn's text differ in length.
 func SymbolStandIn(tn *layout.Node, src, family string, codes *SymbolCodes) {
 	actual := SymbolText(src, family)
@@ -196,8 +190,8 @@ func SymbolStandIn(tn *layout.Node, src, family string, codes *SymbolCodes) {
 // a face [SymbolNode] gives it after rule: family itself, a clone of it,
 // OpenSymbol through LibreOffice's recoding, or a face that has Unicode's
 // character for the symbol ([symbolfont.Draw]). It is
-// false when a code would fall to a face that holds no glyph for it, or
-// fonts is nil.
+// false when a code would fall to a face that holds no glyph for it, s is
+// empty or fonts is nil.
 func SymbolDrawn(s, family string, fonts *text.Fonts, rule symbolfont.Rule) bool {
 	if fonts == nil || s == "" {
 		return false
@@ -224,7 +218,7 @@ func SymbolDrawn(s, family string, fonts *text.Fonts, rule symbolfont.Rule) bool
 // [SymbolChar] names, else the character LibreOffice's recoding table
 // draws it as, or that of [symbolfont.Unicode] when that one is private-use,
 // U+FFFD when there is none. Other characters stay. It returns "" when family is
-// no such font or text holds no symbol code.
+// no such font or no code of text stands for a character other than itself.
 //
 // A run's glyphs keep the codes the source wrote, which a reader cannot
 // name when they are private-use: the converters give the run this text

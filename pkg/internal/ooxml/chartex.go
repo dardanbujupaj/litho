@@ -66,9 +66,14 @@ const chartExLineWidth = 18 * 72.0 / 2540
 //
 // It fails with [ErrNoPart] for a missing part and wraps the parse errors
 // of [Package.ParseXML]; a part whose root is not cx:chartSpace fails
-// with office.ErrMalformed. ctx's error stops it. theme is as for
+// with office.ErrMalformed. A chart that ctx's memory budget refuses fails
+// with [limits.Budget.Err]. ctx's error stops it. theme is as for
 // [ParseChartShapes].
 func ParseChartEx(ctx context.Context, pkg *Package, part string, theme *Theme) (*chart.Chart, error) {
+	key, under := chartKey{part: partKey(part), ex: true}, theme
+	if c, _, ok := pkg.charts.find(key, under); ok {
+		return c, ctx.Err()
+	}
 	root, release, err := pkg.ParseXMLReleasable(ctx, part, nil)
 	if err != nil {
 		return nil, err
@@ -82,18 +87,14 @@ func ParseChartEx(ctx context.Context, pkg *Package, part string, theme *Theme) 
 		if theme == nil {
 			theme = documentTheme(ctx, pkg, main)
 		}
-		if wb, release, err := pkg.ParseXMLReleasable(ctx, main, nil); err == nil {
-			if wb.Is(nsSpreadsheet, "workbook") {
-				names = definedNames(wb)
-			}
-			release(0)
-		}
+		names = workbookNames(ctx, pkg, main)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	opts.ChartStyle, opts.ColorStyle = readChartStyles(ctx, pkg, part)
-	theme = chartTheme(ctx, pkg, part, theme)
+	style, colors, unread := readChartStyles(ctx, pkg, part)
+	opts.ChartStyle, opts.ColorStyle = style, colors
+	theme, override := chartTheme(ctx, pkg, part, theme)
 	if m := root.Child(NSChartEx, "clrMapOvr"); m != nil {
 		theme = theme.Mapped(readColorMap(m))
 	}
@@ -104,7 +105,26 @@ func ParseChartEx(ctx context.Context, pkg *Package, part string, theme *Theme) 
 	if err := mem.Err(); err != nil {
 		return nil, fmt.Errorf("reading the chart %s: %w", part, err)
 	}
-	return c, nil
+	c.Warnings = slices.Concat(c.Warnings, unread, override)
+	return pkg.charts.keep(key, under, c, ""), nil
+}
+
+// workbookNames returns the defined names of the package's main part, read
+// once, nil for one that is no workbook.
+func workbookNames(ctx context.Context, pkg *Package, main string) map[string]string {
+	if pkg.charts.named {
+		return pkg.charts.names
+	}
+	wb, release, err := pkg.ParseXMLReleasable(ctx, main, nil)
+	if err != nil {
+		return nil
+	}
+	defer release(0)
+	pkg.charts.named = true
+	if wb.Is(nsSpreadsheet, "workbook") {
+		pkg.charts.names = definedNames(wb)
+	}
+	return pkg.charts.names
 }
 
 // definedNames returns the workbook-wide defined names of a workbook
@@ -144,7 +164,7 @@ func ChartExFromElement(root *Element, theme *Theme, opts ChartOptions, names ma
 	}
 	p := &chartReader{theme: theme, style: defaultChartStyle, c: &chart.Chart{Rules: chart.OfficeRules, Office2016: true}, impress: opts.Presentation, mem: opts.Budget}
 	p.global = p.textProps(cxChild(root, "txPr"))
-	x := &chartExReader{chartReader: p, names: names, data: map[string]*Element{}, style: newChartStyle(opts.ChartStyle, opts.ColorStyle, theme)}
+	x := &chartExReader{chartReader: p, names: names, data: map[string]*Element{}, style: newChartStyle(p.mem, opts.ChartStyle, opts.ColorStyle, theme)}
 	x.read(root)
 	return p.c, nil
 }
@@ -178,7 +198,7 @@ func (x *chartExReader) read(root *Element) {
 	if x.style != nil && len(x.style.colors) > 0 {
 		c.Palette = make([]typeset.Color, len(x.style.colors))
 		for i, col := range x.style.colors {
-			c.Palette[i] = toTypeset(col)
+			c.Palette[i] = typeset.Color(col)
 		}
 		c.PaletteCycleTint = false
 	}
@@ -242,8 +262,9 @@ func (x *chartExReader) read(root *Element) {
 	if len(lines) > 0 {
 		c.Groups = append(c.Groups, x.paretoLines(lines, g.Series))
 	}
-	// The axes belong to the last series; a chart of several series draws
-	// them as secondary axes, whose gridlines LibreOffice does not draw.
+	// The axes belong to the last series. A chart of several series that is
+	// not drawn has them as secondary axes, whose gridlines LibreOffice
+	// does not draw.
 	grid := len(series) <= 1 || drawn
 	c.Axes = []*chart.Axis{x.axis(catAx, chart.CategoryAxis, grid), x.axis(valAx, chart.ValueAxis, grid)}
 	c.Axes[0].BetweenCategories = drawn
@@ -437,9 +458,13 @@ func (x *chartExReader) levelData(lvl *Element, numeric bool, ref string) chart.
 		if i < 0 || int64(i) >= count {
 			continue
 		}
-		if v := parseFloat(pt.Text); numeric && !math.IsNaN(v) {
-			d.Values[i] = chart.Value{Kind: chart.Number, Number: v, Text: pt.Text}
-			continue
+		// Only a number level is parsed: a parse that fails allocates its
+		// error.
+		if numeric {
+			if v := parseFloat(pt.Text); !math.IsNaN(v) {
+				d.Values[i] = chart.Value{Kind: chart.Number, Number: v, Text: pt.Text}
+				continue
+			}
 		}
 		d.Values[i] = chart.Str(pt.Text)
 	}
@@ -609,8 +634,9 @@ func (x *chartExReader) axis(e *Element, kind chart.AxisKind, grid bool) *chart.
 //
 //   - libreoffice/pptx: PowerPoint draws funnel-pp1's chart area neither
 //     filled nor framed, where its chart style fills it in bg1 and frames
-//     it, allowing the no-fill and no-line overrides; libreoffice/xlsx:
-//     Excel frames boxWhisker's chart area as its style says.
+//     it, allowing the no-fill and no-line overrides.
+//   - libreoffice/xlsx: Excel frames boxWhisker's chart area as its style
+//     says.
 func (x *chartExReader) styleFrame(name string, def chart.Frame) chart.Frame {
 	if x.style == nil {
 		return def
@@ -714,9 +740,10 @@ func (x *chartExReader) dataLabels(e *Element) chart.Labels {
 
 // kindOf returns the kind a chart of the cx:series series is drawn as
 // (MS-ODRAWXML, 2.24.4.21 ST_SeriesLayout): bars when every series is a
-// clusteredColumn, binned or not, or the paretoLine of one; a waterfall,
-// boxes and whiskers or a funnel when every series is one;
-// [chart.Unsupported] for the other kinds and their mixes.
+// clusteredColumn, binned or not, or the paretoLine of one; a treemap, a
+// sunburst, a waterfall, boxes and whiskers or a funnel when every series
+// is one; [chart.Unsupported] for the other kinds and their mixes, and for
+// no series.
 func (x *chartExReader) kindOf(series []*Element) chart.Kind {
 	if len(series) == 0 {
 		return chart.Unsupported
@@ -830,7 +857,7 @@ func (x *chartExReader) waterfall(e *Element, s *chart.Series) {
 //     sheet's 51 per cent print scale.
 func (x *chartExReader) connectorLine() *chart.Stroke {
 	tx, _ := x.theme.Color("tx1")
-	def := &chart.Stroke{Color: toTypeset(tx), Width: themeLineWidth}
+	def := &chart.Stroke{Color: typeset.Color(tx), Width: themeLineWidth}
 	if x.style == nil {
 		return def
 	}
@@ -855,7 +882,7 @@ func (x *chartExReader) connectorLine() *chart.Stroke {
 func (x *chartExReader) paretoLines(lines []*Element, cols []*chart.Series) *chart.Group {
 	g := &chart.Group{Kind: chart.Line, XAxis: 0, YAxis: 2}
 	tx, _ := x.theme.Color("tx1")
-	ln := &chart.Stroke{Color: toTypeset(tx), Width: themeLineWidth}
+	ln := &chart.Stroke{Color: typeset.Color(tx), Width: themeLineWidth}
 	if x.style != nil {
 		if l, ok := x.styleLine("dataPointLine", tx); ok && l != nil {
 			ln = l
@@ -878,8 +905,8 @@ func (x *chartExReader) paretoLines(lines []*Element, cols []*chart.Series) *cha
 }
 
 // percentAxis reads the percentage axis of a Pareto chart, e, on the
-// right of the plot area from 0 to 1, its labels as percentages unless it
-// states a format.
+// right of the plot area: from 0 to 1 unless it states its bounds, its
+// labels as percentages unless it states a format.
 func (x *chartExReader) percentAxis(e *Element) *chart.Axis {
 	a := x.axis(e, chart.ValueAxis, false)
 	if e == nil {
@@ -986,7 +1013,7 @@ const boxLineShade = 0.8
 //     style giving the data point no line.
 func (x *chartExReader) boxLine(auto css.Color) (*chart.Stroke, *chart.Stroke) {
 	tx, _ := x.theme.Color("tx1")
-	marks := &chart.Stroke{Color: toTypeset(tx), Width: themeLineWidth}
+	marks := &chart.Stroke{Color: typeset.Color(tx), Width: themeLineWidth}
 	if x.style == nil {
 		return marks, nil
 	}

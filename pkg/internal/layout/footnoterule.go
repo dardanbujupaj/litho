@@ -119,7 +119,7 @@ func (e *engine) paintFootnoteRule(pg *typeset.Page, pb PageBox, top float64) {
 	if r == nil || r.Line == css.BorderNone || r.Line == css.BorderHidden || r.Width <= 0 {
 		return
 	}
-	aw, _ := areaOf(pb)
+	aw, _ := pb.Area()
 	w := float64(r.Width * aw)
 	align := r.Align
 	rtl := e.rootBox != nil && e.rootBox.st.Direction == css.RTL
@@ -161,7 +161,7 @@ func (e *engine) paintFootnoteRule(pg *typeset.Page, pb PageBox, top float64) {
 	if r.Outlined && line == css.Solid && r.Thickness > 0 {
 		if tc, ok := colorOf(c); ok {
 			pg.Content = append(pg.Content, &typeset.Path{
-				Ops:    rectOps(typeset.Rect{X: x, Y: y, Width: w, Height: t}),
+				Ops:    typeset.RectOps(typeset.Rect{X: x, Y: y, Width: w, Height: t}),
 				Fill:   &typeset.Fill{Color: tc},
 				Stroke: &typeset.Stroke{Color: tc, Width: hairline, Join: typeset.MiterJoin},
 			})

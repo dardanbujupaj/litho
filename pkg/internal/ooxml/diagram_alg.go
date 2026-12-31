@@ -53,7 +53,8 @@ func trunc(f float64) int64 {
 
 // verticalShapesCount returns how many shapes a shape stacks vertically
 // for the hierarchy algorithms: 1 for a leaf (0 for a connector), the
-// kids' sum along a vertical direction, else their maximum.
+// kids' sum along a vertical direction, half that sum rounded up for rows
+// of two (secLinDir fromT), else their maximum.
 func verticalShapesCount(a *DiagramAtom, s *DiagramShape) int64 {
 	if len(s.Kids) == 0 {
 		if s.sub != "conn" {
@@ -88,7 +89,7 @@ func verticalShapesCount(a *DiagramAtom, s *DiagramShape) int64 {
 }
 
 // layoutShape runs an algorithm over a shape: it places the shape's kids,
-// or for conn and tx the shape itself.
+// or for conn, sp and tx changes the shape itself.
 func (e *engine) layoutShape(a *DiagramAtom, s *DiagramShape, cons []DiagramConstraint, rules []string) {
 	// An algorithm reads its constraints and those its layout node states
 	// for each kid.
@@ -177,11 +178,10 @@ func (lp layoutProps) get(name, prop string) (int64, bool) {
 //   - libreoffice/pptx: sd/tdf125551's funnel1, a composite of ar 1.25 in
 //     a 352.4 by 226.2 point frame, saves its seven shapes in a 282.8-point
 //     wide box: laid out in that box, every shape lands within 0.1 point of
-//     PowerPoint's drawing, where the whole frame's width drew the funnel
-//     and its circles a quarter too wide.
+//     PowerPoint's drawing, where the whole frame's width would draw the
+//     funnel and its circles a quarter too wide.
 //   - libreoffice/pptx: sd/bnc862510_5's target3 sets userA to 0.3 of its
-//     own width and sizes its circle 2 userA wide; unresolved, the
-//     variable drew every shape of the diagram with no height.
+//     own width and sizes its circle 2 userA wide.
 //   - libreoffice/pptx: sd/bnc862510_5's circle, as tall as wide, 303.5
 //     points wide in a 160-point row: PowerPoint saves it 160 points
 //     square and its bar from its centre, 80 points in; with these rules
@@ -409,8 +409,8 @@ func (r *compositeRun) lay(place bool) {
 			// The offsets move an edge, a centre or a length the others set
 			// (21.4.7.21 ST_ConstraintType lOff, rOff, tOff, bOff, ctrXOff,
 			// ctrYOff, wOff, hOff).
-			for _, o := range sortedKeys(p) {
-				v := p[o]
+			// Integer sums: the order of the offsets does not matter.
+			for o, v := range p {
 				switch o {
 				case "lOff":
 					x, w, rw = x+v, w-v, rw-v
@@ -446,12 +446,12 @@ func (r *compositeRun) lay(place bool) {
 			y, h = yOff, bh
 		}
 		boxes[i] = box{x, y, w, h}
-		for _, prop := range sortedKeys(props[k.Name]) {
+		for prop, v := range props[k.Name] {
 			if strings.HasPrefix(prop, "user") {
 				if users[i] == nil {
 					users[i] = map[string]int64{}
 				}
-				users[i][prop] = props[k.Name][prop]
+				users[i][prop] = v
 			}
 		}
 		vmin = min(vmin, y-yOff)
@@ -604,7 +604,8 @@ func edge(p map[string]int64, typ string) (int64, bool) {
 
 // connAlg turns a connector shape into the arrow its parameters name
 // (begSty, endSty; a bent connector draws nothing) and sizes it by its
-// layout node's constraints about its centre.
+// layout node's constraints about its centre. A curved connector that
+// [curvedConn] lays out is left as that lays it.
 func connAlg(a *DiagramAtom, s *DiagramShape) {
 	if s.sub == "conn" && curvedConn(a, s) {
 		return
@@ -653,9 +654,10 @@ func connAlg(a *DiagramAtom, s *DiagramShape) {
 }
 
 // namedBoxes returns the box of every layout node name props holds, moved
-// by the offset of the box the kids are laid out in: its left and top
-// edges, or its centre, a length the constraints leave unstated taken as
-// 0, and the diameter a curved connector's constraint sets.
+// by the offset of the box the kids are laid out in: placed by its left
+// and top edges, else its centre, else its right and bottom edges, a length
+// the constraints leave unstated taken as 0, and the diameter a curved
+// connector's constraint sets.
 func namedBoxes(props layoutProps, xOff, yOff int64) map[string]namedBox {
 	out := make(map[string]namedBox, len(props))
 	for name, p := range props {
@@ -962,8 +964,7 @@ func hierarchy(a *DiagramAtom, s *DiagramShape) {
 //     spacers of -14.88 millimetres, scaled with the rows to the 254.12
 //     point frame: laid out so, five of its six shapes land within 0.1
 //     point of PowerPoint's saved drawing (the sixth is moved by the
-//     user, prSet custLinFactNeighborY); with each spacer a share of the
-//     column the rows were half as tall.
+//     user, prSet custLinFactNeighborY).
 func (e *engine) linear(a *DiagramAtom, s *DiagramShape, cons []DiagramConstraint, rules []string) {
 	if len(s.Kids) == 0 || s.W == 0 || s.H == 0 {
 		return
@@ -986,9 +987,9 @@ func (e *engine) linear(a *DiagramAtom, s *DiagramShape, cons []DiagramConstrain
 	connAngle := map[string]int64{"fromL": 0, "fromR": 180, "fromT": 270, "fromB": 90}[dir]
 	var spaceW, spaceH int64
 	spaceFrom := ""
-	// resolved holds the kids whose length along the layout a reference to
-	// another node gives; selfRatio the lengths a node above gives a kid
-	// from its own other length.
+	// resolved holds the kids whose length along the layout a value or a
+	// reference to another node gives; selfRatio the lengths a node above
+	// gives a kid from its own other length.
 	resolved := map[string]bool{}
 	var selfRatio []DiagramConstraint
 	along, across := "w", "h"
@@ -1057,9 +1058,10 @@ func (e *engine) linear(a *DiagramAtom, s *DiagramShape, cons []DiagramConstrain
 		}
 	}
 	own, _ := e.own(a.Node, s.pt)
-	typed := e.byPointType(append(slices.Clone(cons), own...), s)
-	// A length a point type's constraint sets from the kid's own other
-	// length is a ratio, taken once the layout has sized the kid.
+	typed := e.byPointType(slices.Concat(cons, own), s)
+	// A length that a node above or a point type's constraint sets from the
+	// kid's own other length is a ratio, taken once the layout has sized
+	// the kid.
 	ratios := map[string][]DiagramConstraint{}
 	for _, c := range selfRatio {
 		if v, ok := props.get(c.ForName, c.RefType); ok {
@@ -1114,6 +1116,7 @@ func (e *engine) linear(a *DiagramAtom, s *DiagramShape, cons []DiagramConstrain
 	if len(shrink) > 0 {
 		deps := map[string]bool{}
 		depFactor := map[string]float64{}
+		all := slices.Concat(cons, typed)
 		for _, k := range s.Kids {
 			if shrink[k.Name] || count <= 1 {
 				continue
@@ -1121,7 +1124,7 @@ func (e *engine) linear(a *DiagramAtom, s *DiagramShape, cons []DiagramConstrain
 			count--
 			isDep := false
 			factor := 0.0
-			for _, c := range append(slices.Clone(cons), typed...) {
+			for _, c := range all {
 				if c.ForName != k.Name {
 					continue
 				}
@@ -1345,7 +1348,7 @@ func (e *engine) compositeExtent(k *DiagramShape, cons []DiagramConstraint, hori
 		return 0, false
 	}
 	own, _ := e.own(k.atom, k.pt)
-	kc := slices.Clone(cons)
+	kc := append(make([]DiagramConstraint, 0, len(cons)+len(own)), cons...)
 	for _, c := range own {
 		kc = parseConstraint(c, kc)
 	}
@@ -1382,8 +1385,7 @@ func (e *engine) compositeExtent(k *DiagramShape, cons []DiagramConstraint, hori
 //   - openxmlsdk/pptx: O12_templates/CompanyMtg_TP10167121's venn3 sizes
 //     its five nodes by point type, as wide as the row and as tall as
 //     wide, spaced -0.2 of a node: Office prints five circles 145.4
-//     points wide, 116.6 apart; the walk had dropped those constraints
-//     and stacked the five in one place.
+//     points wide, 116.6 apart.
 func (e *engine) byPointType(cons []DiagramConstraint, s *DiagramShape) []DiagramConstraint {
 	var out []DiagramConstraint
 	for _, c := range cons {
@@ -1443,10 +1445,10 @@ func spacerLength(cons []DiagramConstraint, props layoutProps, name, along strin
 }
 
 // ownRatio returns a linear kid's width and height once its own layout
-// node's constraint, or one typed of the layout's for its point type,
-// sets its length across the layout from its length along it (21.4.2.6
-// constr for self: a chevron's h refType w fact 0.4; venn3's h for ch
-// ptType node refType w refFor ch refPtType node), unless the layout's
+// node's constraint, or one in typed (the layout's for its point type, or a
+// node above's), sets its length across the layout from its length along it
+// (21.4.2.6 constr for self: a chevron's h refType w fact 0.4; venn3's h for
+// ch ptType node refType w refFor ch refPtType node), unless the layout's
 // constraints set that length by the kid's name; the length is cut to the
 // layout's box.
 //
@@ -1464,24 +1466,26 @@ func (e *engine) ownRatio(k *DiagramShape, props layoutProps, typed []DiagramCon
 		return w, h
 	}
 	own, _ := e.own(k.atom, k.pt)
-	for _, c := range append(slices.Clone(typed), own...) {
-		self := c.For == "self" || c.For == "none" || c.For == "" || ((c.For == "ch" || c.For == "des") && c.ForName == k.Name)
-		if !self || (c.ForName != "" && c.ForName != k.Name) || c.Type != to || c.RefType != from || (c.RefForName != "" && c.RefForName != k.Name) || !setsLength(c) || !numeric.Finite(c.Factor) {
-			continue
+	for _, list := range [2][]DiagramConstraint{typed, own} {
+		for _, c := range list {
+			self := c.For == "self" || c.For == "none" || c.For == "" || ((c.For == "ch" || c.For == "des") && c.ForName == k.Name)
+			if !self || (c.ForName != "" && c.ForName != k.Name) || c.Type != to || c.RefType != from || (c.RefForName != "" && c.RefForName != k.Name) || !setsLength(c) || !numeric.Finite(c.Factor) {
+				continue
+			}
+			if horizontal {
+				return w, min(trunc(float64(float64(w)*c.Factor)), s.H)
+			}
+			return min(trunc(float64(float64(h)*c.Factor)), s.W), h
 		}
-		if horizontal {
-			return w, min(trunc(float64(float64(w)*c.Factor)), s.H)
-		}
-		return min(trunc(float64(float64(h)*c.Factor)), s.W), h
 	}
 	return w, h
 }
 
 // siblingLength returns the length a linear layout's width or height
-// constraint gives a kid by reference to another layout node it has
-// already sized (21.4.2.6 constr refFor ch or des, refForName): that
-// node's length times the factor. false when the constraint names no other
-// node or the layout has not sized it.
+// constraint gives a kid by reference to another layout node already
+// sized (21.4.2.6 constr refFor ch or des, refForName): that node's length
+// times the factor. false when the constraint names no other node or that
+// node is not sized yet.
 //
 // # Corpus evidence
 //
@@ -1532,7 +1536,7 @@ func laidOutLength(s *DiagramShape, name, typ string) (int64, bool) {
 
 // ownBound returns a linear kid's width and height held to the bounds its
 // own layout node states between them (21.4.2.6 constr for self, op lte or
-// gte: a composite's h refType w lte 1.2): the length across the box is cut
+// gte: a composite's h refType w lte 1.2): the length a bound names is held
 // to its factor of the other.
 //
 // # Corpus evidence
@@ -1583,7 +1587,7 @@ func holdToBound(c DiagramConstraint, props layoutProps) {
 
 // shrinkToFit returns the widths a row gives the kids its rules shrink
 // (21.4.2.24 rule type w, val 0) when they do not fit and it holds kids of
-// a stated width or kids the user widened (prSet custScaleX), nil
+// a stated width or kids whose width the user scaled (prSet custScaleX), nil
 // otherwise: the kids that shrink share what the stated widths leave of
 // the row, each in proportion to its own scale, and a kid whose width is a
 // factor of a shrinking kid's takes that factor of the share.
@@ -1668,8 +1672,8 @@ func customSize(k *DiagramShape) {
 	}
 }
 
-// customScale returns the factor the user widened a shape by, or the
-// widest a shape it holds was widened by (prSet custScaleX), 1 for none.
+// customScale returns the factor the user scaled a shape's width by (prSet
+// custScaleX), else the widest a shape it holds was widened by, 1 for none.
 func customScale(s *DiagramShape) float64 {
 	if s.pt != nil && s.pt.ScaleX > 0 {
 		return s.pt.ScaleX
@@ -1703,7 +1707,7 @@ func fontKey(typ, name string) string { return typ + "\x00" + name }
 
 // fontStart returns the size, in points, the constraints of cons start the
 // font size typ of the layout node name at, bounded by the room earlier
-// linear layouts left it; 0 for none.
+// layouts left it; 0 for none.
 func (e *engine) fontStart(cons []DiagramConstraint, typ, name string) float64 {
 	for _, f := range cons {
 		if f.Type == typ && f.ForName == name && f.HasValue && f.RefType == "none" && f.Value > 0 {
@@ -1722,11 +1726,8 @@ func (e *engine) fontStart(cons []DiagramConstraint, typ, name string) float64 {
 // of that size read in millimetres, and the size's key; false for another
 // constraint or a size no constraint starts.
 func (e *engine) fontLength(c DiagramConstraint, cons []DiagramConstraint) (float64, string, bool) {
-	if c.RefType != primFontSz && c.RefType != secFontSz {
-		return 0, "", false
-	}
-	start := e.fontStart(cons, c.RefType, c.RefForName)
-	if start <= 0 {
+	start, ok := e.startSize(c, cons)
+	if !ok {
 		return 0, "", false
 	}
 	key := fontKey(c.RefType, c.RefForName)
@@ -1740,6 +1741,13 @@ func (e *engine) fontLength(c DiagramConstraint, cons []DiagramConstraint) (floa
 // to a font size gives at the size it starts at, as [engine.fontLength]
 // does, without sizing the shape again at the size its text settles at.
 func (e *engine) startLength(c DiagramConstraint, cons []DiagramConstraint) (float64, bool) {
+	start, ok := e.startSize(c, cons)
+	return float64(float64(c.Factor*start) * 36000), ok
+}
+
+// startSize returns the size the font size a constraint refers to starts
+// at, false for a constraint that refers to none.
+func (e *engine) startSize(c DiagramConstraint, cons []DiagramConstraint) (float64, bool) {
 	if c.RefType != primFontSz && c.RefType != secFontSz {
 		return 0, false
 	}
@@ -1747,7 +1755,7 @@ func (e *engine) startLength(c DiagramConstraint, cons []DiagramConstraint) (flo
 	if start <= 0 {
 		return 0, false
 	}
-	return float64(float64(c.Factor*start) * 36000), true
+	return start, true
 }
 
 // fontLayout is what the font-sized lengths of a linear layout are: the
@@ -2023,9 +2031,9 @@ func pyramid(a *DiagramAtom, s *DiagramShape) {
 // was formatted by hand, the text's rotation against the shape's
 // (autoTxRot, the turn of the layout shape's own rot counting with the
 // algorithm's: upright text stays upright in a turned shape), the
-// vertical anchor (txAnchorVert), the levels from the shallowest, the
-// bullets from stBulletLvl and the alignment (parTxLTRAlign, else centred
-// unless bulleted).
+// vertical anchor (txAnchorVert), the levels from the shallowest, their
+// line spacing and space after, the bullets from stBulletLvl and the
+// alignment (parTxLTRAlign, else centred unless bulleted).
 //
 // # Corpus evidence
 //
@@ -2138,7 +2146,7 @@ func (e *engine) textAlg(a *DiagramAtom, s *DiagramShape, cons []DiagramConstrai
 //   - libreoffice/pptx: sd/smartart-snake-rows (bList2) and
 //     sd/smartart-cycle-matrix (cycle4), laid out from their layouts,
 //     their tx algorithms of stBulletLvl 1 stating no txAnchorVert, print
-//     each box's bullets from its top, where litho centred them.
+//     each box's bullets from its top.
 func textAnchor(a *DiagramAtom, start int64) string {
 	v, ok := a.Params["txAnchorVert"]
 	if !ok && start <= 0 {

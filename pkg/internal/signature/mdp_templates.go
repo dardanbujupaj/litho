@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/fieldname"
 )
 
 // maxActionCompare bounds how many pairs of objects [sameAcross] compares, and
@@ -125,6 +126,10 @@ func signedTemplates(ctx context.Context, rev *document.Document) ([]*templatePa
 		}
 		t := &templatePage{num: num, dict: pageDict}
 		for _, w := range pageWidgets(ctx, rev, pageDict) {
+			if fieldClimbsPastBound(ctx, rev, w.dict) {
+				// Its traits are not known whole, so no copy matches it.
+				continue
+			}
 			t.widgets = append(t.widgets, templateWidget{
 				rect:    rectOf(ctx, rev, w.dict),
 				ft:      fieldTypeIn(ctx, rev, w.dict),
@@ -474,6 +479,17 @@ func actionsOf(ctx context.Context, doc *document.Document, num int, widget ast.
 		dict = parent
 	}
 	return actions
+}
+
+// fieldClimbsPastBound reports whether the /Parent chain of a widget of doc goes
+// on past [maxFieldTreeDepth], where [fieldTypeIn], [partialName], [traitsOf]
+// and [actionsOf] stop. Verification reads the current document's fields with
+// [ExtractSignatures], which fails on such a chain, so only the signed revision
+// is asked.
+func fieldClimbsPastBound(ctx context.Context, doc *document.Document, widget ast.PdfDict) bool {
+	return !fieldname.Inherit(widget, func(obj ast.PdfObject) (ast.PdfDict, error) {
+		return document.ResolveDict(ctx, doc, obj)
+	}, func(ast.PdfDict) bool { return false })
 }
 
 // partialName returns the partial name of the field of a widget of doc: the

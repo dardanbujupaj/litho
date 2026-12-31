@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -16,20 +15,11 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
-// maxScanDepth bounds nesting while walking one object. Anti-DoS guard, not
-// spec-mandated: arrays and dictionaries nest a handful of levels in real
-// files, and a crafted object must not drive the walk into unbounded
-// recursion.
-const maxScanDepth = 100
-
 // maxScanRefDepth bounds how many indirect references an output scan descends
 // through before it sets a reference aside to walk later from the top (see
 // [scanWalk.walkSetAside]). Anti-DoS guard, not spec-mandated: the visited set
 // already stops a cycle, so what this bounds is Go stack depth on a crafted
-// file that chains references linearly rather than circularly. It is counted
-// separately from maxScanDepth on purpose. Sharing one budget would let an
-// ordinary page tree spend what a deeply tagged document's structure tree
-// needs.
+// file that chains references linearly rather than circularly.
 //
 // A reference past the bound is set aside, not reported unreadable. The walk
 // ranges dictionaries, which Go orders at random, so the depth at which it
@@ -41,6 +31,12 @@ const maxScanDepth = 100
 //   - govdocs/pdf thread_400_400594.pdf: reported 0 to 44 objects unreadable from
 //     run to run, every one past this bound, while each object resolved.
 const maxScanRefDepth = 100
+
+// maxScanOpen is the other bound past which a reference is set aside: how many
+// arrays and dictionaries, over all the objects being walked, the scan is
+// inside of. The parser bounds how deep one object nests them, and the scan
+// walks each object to its end.
+const maxScanOpen = 1000
 
 // TokenHit records one token still present in the document, and where.
 type TokenHit struct {
@@ -63,6 +59,9 @@ type ScanResult struct {
 	// fail closed refuses when this is non-empty rather than reading the empty
 	// Hits as success.
 	Unreadable []int
+	// Reason says why the first of Unreadable was not examined, nil when it
+	// is empty.
+	Reason error
 }
 
 // Clean reports whether the scan found nothing and read everything.
@@ -137,11 +136,23 @@ func ScanOutputForTokens(
 	if len(tokens) == 0 {
 		return ScanResult{}, nil
 	}
+	held := 0
+	for _, tok := range tokens {
+		held += len(tok)
+	}
+	if err := limits.HoldMore(ctx, tokenStateBytes*int64(held)); err != nil {
+		return ScanResult{}, err
+	}
+	return scanOutput(ctx, alloc, doc, newTokenMatcher(tokens))
+}
+
+// scanOutput is [ScanOutputForTokens] for the tokens of m.
+func scanOutput(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, m *tokenMatcher) (ScanResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ScanResult{}, err
 	}
 
-	w := newScanWalk(doc, alloc, tokens)
+	w := newScanWalk(doc, alloc, m)
 
 	// Mirrors FullRewrite: the trailer /Root when it resolves to a real
 	// catalog, and the catalog the reader recovers when it does not. Reaching
@@ -181,13 +192,13 @@ func ScanOutputForTokens(
 	if info, ok := doc.Index.Trailer["Info"]; ok {
 		w.walk(ctx, 0, info, 0)
 	}
-	w.walkSetAside(ctx)
 
 	// The rewrite copies the trailer's /ID array too (see FullRewrite), so
 	// its strings are bytes of the output like any other.
 	if id, ok := doc.Index.Trailer["ID"].(ast.PdfArray); ok {
 		w.scanFileID(ctx, id)
 	}
+	w.walkSetAside(ctx)
 
 	if w.err != nil {
 		return ScanResult{}, w.err
@@ -207,17 +218,19 @@ func validateScanTokens(tokens []string) error {
 type scanWalk struct {
 	doc    *document.Document
 	alloc  *writer.ObjAllocator
-	tokens []string
+	tokens *tokenMatcher
 
 	hits       map[TokenHit]bool
-	unreadable map[int]bool
+	unreadable map[int]error // why each object was not examined, see [scanWalk.unread]
 
 	// visited holds every object number already entered, so a reference cycle
 	// cannot loop the walk and an object reached twice is scanned once.
-	visited  map[int]bool
-	refDepth int
+	visited map[int]bool
 
-	// setAside holds the references met past maxScanRefDepth, walked from the
+	// refDepth and open are what [maxScanRefDepth] and [maxScanOpen] bound.
+	refDepth, open int
+
+	// setAside holds the references met past either bound, walked from the
 	// top once the roots are done (see [scanWalk.walkSetAside]).
 	setAside []ast.PdfIndirectRef
 
@@ -242,23 +255,19 @@ type scanWalk struct {
 	// the scan skipped (see [scanWalk.matchContentBytes]).
 	inlineSkipped map[int]ast.PdfStream
 
-	// wide holds each token spelled in UTF-16, big-endian then little-endian,
-	// built on first use (see [scanWalk.matchBytes]).
-	wide [][2][]byte
-
 	// err holds a cancellation seen mid-walk. The walk cannot return one, and
 	// abandoning it silently would hand back a short result that reads as a
 	// cleaner document than was examined.
 	err error
 }
 
-func newScanWalk(doc *document.Document, alloc *writer.ObjAllocator, tokens []string) *scanWalk {
+func newScanWalk(doc *document.Document, alloc *writer.ObjAllocator, tokens *tokenMatcher) *scanWalk {
 	return &scanWalk{
 		doc:        doc,
 		alloc:      alloc,
 		tokens:     tokens,
 		hits:       make(map[TokenHit]bool),
-		unreadable: make(map[int]bool),
+		unreadable: make(map[int]error),
 		visited:    make(map[int]bool),
 		contents:   make(map[int]bool),
 		plain:      make(map[int]bool),
@@ -270,35 +279,32 @@ func newScanWalk(doc *document.Document, alloc *writer.ObjAllocator, tokens []st
 	}
 }
 
+// unread records that object objNum was not examined to its end, and why.
+func (w *scanWalk) unread(objNum int, why error) {
+	if w.unreadable[objNum] == nil {
+		w.unreadable[objNum] = why
+	}
+}
+
 func (w *scanWalk) result() ScanResult {
 	return buildScanResult(w.hits, w.unreadable)
 }
 
-// walk scans one object's strings and stream data. depth bounds nesting inside
-// this object; a reference leaves it, and the object it names starts afresh
-// bounded by refDepth instead.
+// walk scans one object's strings and stream data. depth is the nesting inside
+// this object, and a reference leaves it.
 func (w *scanWalk) walk(ctx context.Context, objNum int, obj ast.PdfObject, depth int) {
 	if w.err != nil {
 		return
 	}
-	if depth > maxScanDepth {
-		w.unreadable[objNum] = true
-		return
-	}
-
 	switch v := obj.(type) {
 	case ast.PdfString:
-		text := document.DecodePdfString(v)
-		for _, tok := range w.tokens {
-			if strings.Contains(text, tok) {
-				w.hits[TokenHit{ObjectNum: objNum, Token: tok, Where: "string"}] = true
-			}
-		}
+		w.matchText(objNum, document.DecodePdfString(v), "string")
 		// A byte string, such as a signature's /Contents, holds UTF-16 with
 		// no byte order mark, or little-endian, which the decode above does
 		// not read as text.
 		w.matchBytes(objNum, []byte(v), "string")
 	case ast.PdfArray:
+		w.open++
 		for i, item := range v {
 			if ref, isRef := item.(ast.PdfIndirectRef); isRef && i == 1 && isICCBasedArray(v) {
 				w.followBinary(ctx, ref)
@@ -306,7 +312,9 @@ func (w *scanWalk) walk(ctx context.Context, objNum int, obj ast.PdfObject, dept
 			}
 			w.walk(ctx, objNum, item, depth+1)
 		}
+		w.open--
 	case ast.PdfDict:
+		w.open++
 		w.markPageContents(ctx, v)
 		w.markCharProcs(ctx, v)
 		w.markReadAsData(ctx, v)
@@ -319,6 +327,7 @@ func (w *scanWalk) walk(ctx context.Context, objNum int, obj ast.PdfObject, dept
 			}
 			w.walk(ctx, objNum, item, depth+1)
 		}
+		w.open--
 	case ast.PdfStream:
 		w.walk(ctx, objNum, v.Dict, depth+1)
 		if depth == 0 && !w.plain[objNum] {
@@ -472,10 +481,9 @@ func (w *scanWalk) followBinary(ctx context.Context, ref ast.PdfIndirectRef) {
 	w.visit(ctx, ref)
 }
 
-// walkSetAside walks each reference the walk set aside past maxScanRefDepth,
-// from the top, until none is left. Each object is entered once, so it ends,
-// and every object the roots reach is scanned whatever order the walk met
-// them in.
+// walkSetAside walks each reference [scanWalk.visit] set aside, from the top,
+// until none is left. Each object is entered once, so it ends, and every object
+// the roots reach is scanned whatever order the walk met them in.
 func (w *scanWalk) walkSetAside(ctx context.Context) {
 	for len(w.setAside) > 0 && w.err == nil {
 		ref := w.setAside[len(w.setAside)-1]
@@ -489,7 +497,7 @@ func (w *scanWalk) visit(ctx context.Context, ref ast.PdfIndirectRef) {
 	if w.visited[ref.ObjectNum] {
 		return
 	}
-	if w.refDepth >= maxScanRefDepth {
+	if w.refDepth >= maxScanRefDepth || w.open > maxScanOpen {
 		w.setAside = append(w.setAside, ref)
 		return
 	}
@@ -501,9 +509,9 @@ func (w *scanWalk) visit(ctx context.Context, ref ast.PdfIndirectRef) {
 	}
 	w.visited[ref.ObjectNum] = true
 
-	obj, ok := w.resolve(ctx, ref)
-	if !ok {
-		w.unreadable[ref.ObjectNum] = true
+	obj, err := w.resolve(ctx, ref)
+	if err != nil {
+		w.unread(ref.ObjectNum, err)
 		return
 	}
 
@@ -519,10 +527,10 @@ func (w *scanWalk) visit(ctx context.Context, ref ast.PdfIndirectRef) {
 
 // resolve returns the object the output would hold at this reference: the
 // version queued in the allocator when there is one, the document's otherwise.
-func (w *scanWalk) resolve(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfObject, bool) {
+func (w *scanWalk) resolve(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfObject, error) {
 	if w.alloc != nil {
 		if obj, ok := w.alloc.Pending()[ref.ObjectNum]; ok {
-			return obj, true
+			return obj, nil
 		}
 	}
 	obj, err := document.ResolveObject(ctx, w.doc, ref)
@@ -533,14 +541,14 @@ func (w *scanWalk) resolve(ctx context.Context, ref ast.PdfIndirectRef) (ast.Pdf
 		// The output holds nothing of it to scan. An object that is listed but
 		// does not parse stays unreadable: the bytes are there, and a read that
 		// failed once is not proof the rewrite will fail to copy them.
-		return ast.PdfNull{}, true
+		return ast.PdfNull{}, nil
 	}
 	if err != nil {
 		w.doc.Logger.Debug("token scan: object could not be resolved",
 			slog.Int("object", ref.ObjectNum), slog.Any("err", err))
-		return nil, false
+		return nil, fmt.Errorf("resolving it: %w", err)
 	}
-	return obj, true
+	return obj, nil
 }
 
 // liveDict returns the dictionary the output holds for obj, read through the
@@ -548,8 +556,8 @@ func (w *scanWalk) resolve(ctx context.Context, ref ast.PdfIndirectRef) (ast.Pdf
 // read is already reported unreadable by [scanWalk.follow].
 func (w *scanWalk) liveDict(ctx context.Context, obj ast.PdfObject) ast.PdfDict {
 	if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
-		resolved, ok := w.resolve(ctx, ref)
-		if !ok {
+		resolved, err := w.resolve(ctx, ref)
+		if err != nil {
 			return nil
 		}
 		obj = resolved
@@ -571,11 +579,7 @@ func (w *scanWalk) scanFileID(ctx context.Context, id ast.PdfArray) {
 	for _, item := range id {
 		switch v := item.(type) {
 		case ast.PdfString:
-			for _, tok := range w.tokens {
-				if strings.Contains(string(v), tok) {
-					w.hits[TokenHit{ObjectNum: 0, Token: tok, Where: "string"}] = true
-				}
-			}
+			w.matchText(0, string(v), "string")
 		case ast.PdfIndirectRef:
 			w.follow(ctx, v)
 		}
@@ -605,11 +609,7 @@ func (w *scanWalk) scanDestsKeys(ctx context.Context, catalogNum int, catalog as
 	}
 	dests := w.liveDict(ctx, raw)
 	for key := range dests {
-		for _, tok := range w.tokens {
-			if strings.Contains(string(key), tok) {
-				w.hits[TokenHit{ObjectNum: objNum, Token: tok, Where: "name"}] = true
-			}
-		}
+		w.matchText(objNum, string(key), "name")
 	}
 }
 
@@ -628,17 +628,17 @@ func (w *scanWalk) scanDestsKeys(ctx context.Context, catalogNum int, catalog as
 // raises the stream budget to edit a heavy page can then scan that page too.
 func (w *scanWalk) scanStreamData(ctx context.Context, objNum int, stream ast.PdfStream) {
 	limit := limits.MaxPageContentBytes(w.doc.Limits())
-	if w.imageDataSkipped(objNum, stream) {
+	if w.imageDataSkipped(ctx, objNum, stream) {
 		w.scanStoredTail(ctx, objNum, stream, limit)
 		return
 	}
-	data, ok := w.readStream(ctx, objNum, stream, limit)
-	if !ok {
-		w.unreadable[objNum] = true
+	data, err := w.readStream(ctx, objNum, stream, limit)
+	if err != nil {
+		w.unread(objNum, err)
 		return
 	}
 
-	if w.contents[objNum] || isContentStreamDict(stream.Dict) {
+	if w.contents[objNum] || isContentStreamDict(ctx, w.alloc, w.doc, stream.Dict) {
 		w.matchContentBytes(ctx, objNum, stream, data)
 		w.scanContentStrings(ctx, objNum, data)
 	} else {
@@ -647,14 +647,12 @@ func (w *scanWalk) scanStreamData(ctx context.Context, objNum int, stream ast.Pd
 	w.scanStoredTail(ctx, objNum, stream, limit)
 }
 
-// readStream decodes one stream up to limit bytes, and reports false when it
-// cannot be opened or decoded or is longer than limit.
-func (w *scanWalk) readStream(ctx context.Context, objNum int, stream ast.PdfStream, limit int64) ([]byte, bool) {
+// readStream decodes one stream up to limit bytes, and fails when it cannot be
+// opened or decoded or is longer than limit.
+func (w *scanWalk) readStream(ctx context.Context, objNum int, stream ast.PdfStream, limit int64) ([]byte, error) {
 	rc, err := w.doc.NewStreamReader(ctx, stream)
 	if err != nil {
-		w.doc.Logger.Debug("token scan: stream could not be opened",
-			slog.Int("object", objNum), slog.Any("err", err))
-		return nil, false
+		return nil, fmt.Errorf("opening its stream: %w", err)
 	}
 	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
 	if closeErr := rc.Close(); closeErr != nil {
@@ -662,17 +660,13 @@ func (w *scanWalk) readStream(ctx context.Context, objNum int, stream ast.PdfStr
 			slog.Int("object", objNum), slog.Any("err", closeErr))
 	}
 	if err != nil {
-		w.doc.Logger.Debug("token scan: stream could not be decoded",
-			slog.Int("object", objNum), slog.Any("err", err))
-		return nil, false
+		return nil, fmt.Errorf("decoding its stream: %w", err)
 	}
 	if int64(len(data)) > limit {
 		// Read short of the end, so the rest of it is unexamined.
-		w.doc.Logger.Debug("token scan: stream exceeds the scan cap",
-			slog.Int("object", objNum), slog.Int64("cap", limit))
-		return nil, false
+		return nil, fmt.Errorf("scanning its stream: %w of %d bytes", limits.ErrPageContentTooLarge, limit)
 	}
-	return data, true
+	return data, nil
 }
 
 // scanStoredTail looks for the tokens in the stored bytes the stream's first
@@ -688,9 +682,7 @@ func (w *scanWalk) readStream(ctx context.Context, objNum int, stream ast.PdfStr
 func (w *scanWalk) scanStoredTail(ctx context.Context, objNum int, stream ast.PdfStream, limit int64) {
 	tail, err := w.doc.StoredTail(ctx, stream, limit)
 	if err != nil {
-		w.unreadable[objNum] = true
-		w.doc.Logger.Debug("token scan: stored stream data could not be read",
-			slog.Int("object", objNum), slog.Any("err", err))
+		w.unread(objNum, fmt.Errorf("reading its stored data: %w", err))
 		return
 	}
 	w.matchBytes(objNum, tail, "stream")
@@ -699,7 +691,7 @@ func (w *scanWalk) scanStoredTail(ctx context.Context, objNum int, stream ast.Pd
 // buildScanResult turns the collected sets into the ordered result. The walk
 // ranges dictionaries and the sets are maps, so nothing here may depend on the
 // order objects arrived in.
-func buildScanResult(hits map[TokenHit]bool, unreadable map[int]bool) ScanResult {
+func buildScanResult(hits map[TokenHit]bool, unreadable map[int]error) ScanResult {
 	out := ScanResult{
 		Hits:       make([]TokenHit, 0, len(hits)),
 		Unreadable: make([]int, 0, len(unreadable)),
@@ -721,5 +713,8 @@ func buildScanResult(hits map[TokenHit]bool, unreadable map[int]bool) ScanResult
 		return a.Where < b.Where
 	})
 	sort.Ints(out.Unreadable)
+	if len(out.Unreadable) > 0 {
+		out.Reason = unreadable[out.Unreadable[0]]
+	}
 	return out
 }

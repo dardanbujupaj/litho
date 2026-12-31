@@ -45,15 +45,14 @@ func (r *renderer) resolveTextPath(n *html.Node, st *style) *textPath {
 		r.hrefOutside(n, warn.Omitted, "a textPath element was left out: the document it references is not loaded")
 		return nil
 	}
-	el := r.d.ids[id]
+	el := r.d.byID(id)
 	if el == nil || el.Data != "path" {
 		return nil
 	}
-	ops := r.geometry(el, r.styleOf(el))
-	if t, ok := attrOK(el, "transform"); ok {
-		if m, good := parseTransform(t); good {
-			ops = transformOps(ops, m)
-		}
+	es := r.styleOf(el)
+	ops := r.geometry(el, es)
+	if m := r.transformOf(el, es); !isIdentity(m) {
+		ops = typeset.MapOps(ops, m)
 	}
 	tp := &textPath{anchor: st.anchor}
 	tp.flatten(ops, func(n int) bool { return r.pass(n, segmentCost) })
@@ -156,10 +155,12 @@ func (tp *textPath) at(d float64) (typeset.Point, float64, bool) {
 }
 
 // pathGlyph is one glyph of a piece set along a path: a run of the glyph
-// alone, and the transform that puts it on the path.
+// alone, in the units of the piece's runs, half its advance in user units,
+// and the transform that puts it on the path.
 type pathGlyph struct {
-	run *typeset.Text
-	m   typeset.Matrix
+	run  *typeset.Text
+	half float64
+	m    typeset.Matrix
 }
 
 // pathGlyphs returns the glyphs of the piece p, which a path carries,
@@ -176,7 +177,7 @@ func (r *renderer) pathGlyphs(p *piece) []pathGlyph {
 	var all []pos
 	for _, t := range p.runs {
 		for i, g := range t.Glyphs {
-			all = append(all, pos{run: t, i: i, x: t.Origin.X + g.X})
+			all = append(all, pos{run: t, i: i, x: float64((t.Origin.X + g.X) * p.scale)})
 		}
 	}
 	if !r.hold(len(all), pathGlyphCost) {
@@ -194,14 +195,14 @@ func (r *renderer) pathGlyphs(p *piece) []pathGlyph {
 			continue
 		}
 		run := *g.run
-		run.Origin = typeset.Point{X: -half, Y: g.run.GlyphY(g.i) + g.run.Origin.Y}
+		run.Origin = typeset.Point{X: -half / p.scale, Y: g.run.GlyphY(g.i) + g.run.Origin.Y}
 		run.DropGlyphs()
 		run.AppendGlyphs(g.run, g.i, g.i+1)
 		run.Glyphs[0].X = 0
 		run.SetGlyphY(0, 0)
 		cos, sin := detmath.Cos(angle), detmath.Sin(angle)
-		m := mul(mul(translate(pt.X, pt.Y), typeset.Matrix{A: cos, B: sin, C: -sin, D: cos}), translate(0, p.y))
-		out = append(out, pathGlyph{run: &run, m: m})
+		m := typeset.Translate(0, p.y).Then(typeset.Matrix{A: cos, B: sin, C: -sin, D: cos}.Then(typeset.Translate(pt.X, pt.Y)))
+		out = append(out, pathGlyph{run: &run, half: half, m: m})
 	}
 	return out
 }

@@ -12,14 +12,12 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
-	"github.com/gotenberg/litho/pkg/internal/filter"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	pdfimage "github.com/gotenberg/litho/pkg/internal/graphics/image"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/blend"
-	"github.com/gotenberg/litho/pkg/internal/render/colorconv"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/imgpaint"
 	"github.com/gotenberg/litho/pkg/internal/render/raster"
@@ -46,8 +44,12 @@ func (r *renderer) do(s *scope, op content.Operation) error {
 		return nil
 	}
 	stream, err := document.ResolveStream(r.ctx, r.doc, obj)
-	if err != nil || stream.Dict == nil {
-		r.skip("XObject", fmt.Errorf("XObject %s is not a stream: %w", name, err))
+	if err != nil {
+		r.skip("XObject", fmt.Errorf("resolving XObject %s: %w", name, err))
+		return nil
+	}
+	if stream.Dict == nil {
+		r.skip("XObject", fmt.Errorf("XObject %s is not a stream", name))
 		return nil
 	}
 	if !r.visible(stream.Dict["OC"]) {
@@ -82,7 +84,11 @@ func (r *renderer) form(s *scope, ref ast.PdfIndirectRef, stream ast.PdfStream) 
 // 95).
 func (r *renderer) formGeometry(dict ast.PdfDict) (geom.Matrix, [4]float64, error) {
 	matrix := geom.Identity
-	if v, err := document.ResolveArray(r.ctx, r.doc, dict["Matrix"]); err == nil && len(v) == 6 {
+	v, err := document.ResolveArray(r.ctx, r.doc, dict["Matrix"])
+	if err != nil {
+		r.doc.Logger.Debug("render: unreadable form /Matrix", slog.Any("err", err))
+	}
+	if len(v) == 6 {
 		for i, e := range v {
 			f, ok := document.Number(e)
 			if !ok {
@@ -94,9 +100,12 @@ func (r *renderer) formGeometry(dict ast.PdfDict) (geom.Matrix, [4]float64, erro
 	}
 	var box [4]float64
 	bbox, err := document.ResolveArray(r.ctx, r.doc, dict["BBox"])
-	if err != nil || len(bbox) != 4 {
-		// Table 95 requires /BBox; poppler skips a form without a usable one.
+	// Table 95 requires /BBox; poppler skips a form without a usable one.
+	if err != nil {
 		return matrix, box, fmt.Errorf("no usable /BBox: %w", err)
+	}
+	if len(bbox) != 4 {
+		return matrix, box, errors.New("no usable /BBox: not an array of four entries")
 	}
 	for i, e := range bbox {
 		f, ok := document.Number(e)
@@ -110,17 +119,17 @@ func (r *renderer) formGeometry(dict ast.PdfDict) (geom.Matrix, [4]float64, erro
 
 // maxBBoxCoordinate bounds each /BBox coordinate a form is clipped to.
 // Anti-overflow guard, not spec-mandated: ISO 32000-1, Annex C, Table C.1
-// expects readers to hold reals near ±3.4×10^38, and a /BBox of ±9×10^307
-// mapped to device space past 72 dpi overflows to infinity, leaving a clip
-// that holds nothing, so the form drew at 72 dpi and vanished at 300. A
-// box clamped to a billion units clips nothing a page shows: the largest
+// expects readers to hold reals near ±3.4×10^38, and an unclamped /BBox of
+// ±9×10^307 mapped to device space past 72 dpi overflows to infinity, leaving
+// a clip that holds nothing, so the form draws at 72 dpi and vanishes at 300.
+// A box clamped to a billion units clips nothing a page shows: the largest
 // page, 14,400 units by a /UserUnit of 75,000 (Annex C.2), is about a
 // billion units wide.
 //
 // # Corpus evidence
 //
-//   - pdfjs issue20872.pdf: a form of /BBox ±8.99×10^307 drew the whole page
-//     at 72 dpi and nothing at 240 or 300.
+//   - pdfjs issue20872.pdf: unclamped, a form of /BBox ±8.99×10^307 draws the
+//     whole page at 72 dpi and nothing at 240 or 300.
 const maxBBoxCoordinate = 1e9
 
 // boxPath returns the rectangle box, [x0 y0 x1 y1], through m.
@@ -147,10 +156,6 @@ func boxPath(m geom.Matrix, box [4]float64) geom.Path {
 // Do composite the group as a whole, ca for its alpha. A soft mask's group
 // is painted with honourGroup unset, into the group its caller made.
 func (r *renderer) formXObject(s *scope, ref ast.PdfIndirectRef, stream ast.PdfStream, honourGroup bool) error {
-	if lim := limits.WithDefaults(r.doc.Limits()).MaxFormDepth; s.depth+1 > lim {
-		r.skip("form XObject", fmt.Errorf("nested deeper than %d forms", lim))
-		return nil
-	}
 	if ref.ObjectNum != 0 && slices.Contains(r.chain, ref.ObjectNum) {
 		r.skip("form XObject", fmt.Errorf("form %d paints itself", ref.ObjectNum))
 		return nil
@@ -164,6 +169,10 @@ func (r *renderer) formXObject(s *scope, ref ast.PdfIndirectRef, stream ast.PdfS
 	attrs, cs, isGroup := r.groupAttrs(dict)
 	isGroup = isGroup && honourGroup
 	resources, err := document.ResolveDict(r.ctx, r.doc, dict["Resources"])
+	if err != nil {
+		// The form then reads as one with no /Resources.
+		r.doc.Logger.Debug("render: unreadable form /Resources", slog.Any("err", err))
+	}
 	if err != nil || resources == nil {
 		resources = s.resources
 	} else {
@@ -208,7 +217,7 @@ func (r *renderer) formXObject(s *scope, ref ast.PdfIndirectRef, stream ast.PdfS
 	formToDevice := r.toDevice()
 
 	bp := boxPath(formToDevice, box)
-	c, err := r.clip().withPath(r.ctx, bp, raster.NonZero, true, r.width, r.height, r.budget)
+	c, err := r.narrowed(bp, raster.NonZero, true)
 	if err != nil {
 		if fatal(err) {
 			return err
@@ -230,6 +239,9 @@ func (r *renderer) formXObject(s *scope, ref ast.PdfIndirectRef, stream ast.PdfS
 	if !r.anyWithin(r.clipRect()) {
 		// The form paints within its box alone.
 		return nil
+	}
+	if err := withinNesting("form XObject", s.depth); err != nil {
+		return err
 	}
 
 	r.chain = append(r.chain, ref.ObjectNum)
@@ -284,13 +296,14 @@ func (r *renderer) group(ops []content.Operation, resources ast.PdfDict, base ge
 	r.groups = append(r.groups, frame{group: g, direct: g.Direct()})
 	err = r.run(ops, resources, base, depth)
 	r.groups = r.groups[:len(r.groups)-1]
-	if err != nil || r.paintsNothing(fx) {
+	if err != nil || r.ink != nil || r.paintsNothing(fx) {
 		return err
 	}
 	mask, err := r.softMask(fx.mask)
 	if err != nil {
 		return err
 	}
+	r.work.pixels(pixelsOf(g.Touched()), costPaint)
 	if err := g.Into(r.ctx, parent, fx.params(mask)); err != nil {
 		return fmt.Errorf("compositing a transparency group: %w", err)
 	}
@@ -310,10 +323,14 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 	}
 	st := r.m.Current()
 	dict := stream.Dict
-	interpolate, _ := document.ResolveBool(r.ctx, r.doc, dict["Interpolate"])
+	// An /Interpolate that does not read is false, its default (Table 89).
+	interpolate, err := document.ResolveBool(r.ctx, r.doc, dict["Interpolate"])
+	if err != nil {
+		r.doc.Logger.Debug("render: reading an image's /Interpolate", slog.Any("err", err))
+	}
 	toDevice := r.toDevice()
-	bounds := r.unitSquareRect(toDevice).Intersect(r.clipRect())
-	if bounds.Empty() || !r.anyWithin(bounds) {
+	bounds := r.unitSquareRect(toDevice).Intersect(r.clipReach())
+	if bounds.Empty() || !r.anyWithin(bounds) || r.bounded(bounds) {
 		return nil
 	}
 	fx := r.effectsOf(st, st.FillAlpha)
@@ -321,17 +338,21 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 	// the pixels ([imgpaint.Params.Origin]).
 	onPage := geom.Matrix(st.CTM).Mul(r.pageDevice())
 	params := func(v view, op surface.Opacity) (imgpaint.Params, error) {
-		clipMask, clipRect, err := r.clipIn(v, bounds)
+		clipMask, clipRect, err := r.clipIn(v, bounds, costPaint)
 		return imgpaint.Params{Matrix: onPage, Origin: r.origin.Add(image.Pt(v.x, v.y)), Interpolate: bool(interpolate), Opacity: op, Clip: clipMask, ClipRect: clipRect}, err
 	}
 
-	if isMask, _ := document.ResolveBool(r.ctx, r.doc, dict["ImageMask"]); isMask {
+	// An /ImageMask that does not read is false, its default (Table 89).
+	isMask, err := document.ResolveBool(r.ctx, r.doc, dict["ImageMask"])
+	if err != nil {
+		r.doc.Logger.Debug("render: reading an image's /ImageMask", slog.Any("err", err))
+	}
+	if isMask {
 		cols, rows := maskFootprint(toDevice)
-		img, err := pdfimage.DecodeMaskAt(r.ctx, r.doc, name, stream, cols, rows)
+		stencil, err := r.maskPicture(name, ref, stream, bool(interpolate), cols, rows)
 		if err != nil {
 			return r.imageFailed(err)
 		}
-		stencil := imgpaint.StencilMask(img, bool(interpolate))
 		if st.Fill.Space.Family == graphics.FamilyPattern {
 			p := imgpaint.Params{Matrix: onPage, Origin: r.origin, Interpolate: bool(interpolate)}
 			return r.imageFailed(r.patternStencil(s, stencil, p, bounds, st))
@@ -365,12 +386,32 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 	if r.imagePixels > 0 {
 		maxPixels = min(maxPixels, r.imagePixels)
 	}
-	if reduced, ok, err := r.reduceImage(name, ref, stream, cols, rows, maxPixels); err == nil && ok {
-		stream, dict = reduced, reduced.Dict
+	key, spaces := r.pictureKey(s, ref, dict, cols, rows, maxPixels)
+	pic, kept := r.pictures.Get(key)
+	before := r.work.spent
+	if kept {
+		r.work.spent += pic.work
+	} else {
+		r.countSamples(dict)
+		pic = &picture{stream: stream, spaces: spaces}
+		reduced, ok, err := r.reduceImage(name, ref, stream, cols, rows, maxPixels)
+		switch {
+		case err != nil:
+			r.doc.Logger.Debug("render: reducing an image", slog.String("image", string(name)), slog.Any("err", err))
+		case ok:
+			pic.stream, pic.reduced = reduced, true
+		}
+	}
+	stream, dict = pic.stream, pic.stream.Dict
+	if pic.reduced {
 		r.report.ReducedImages++
 	}
-	width, _ := document.ResolveInt(r.ctx, r.doc, dict["Width"])
-	height, _ := document.ResolveInt(r.ctx, r.doc, dict["Height"])
+	// A size that does not read is 0 here, and the decoder refuses the image.
+	width, widthErr := document.ResolveInt(r.ctx, r.doc, dict["Width"])
+	height, heightErr := document.ResolveInt(r.ctx, r.doc, dict["Height"])
+	if err := errors.Join(widthErr, heightErr); err != nil {
+		r.doc.Logger.Debug("render: reading an image's size", slog.Any("err", err))
+	}
 	held, release, err := limits.HoldImage(r.ctx, int64(width), int64(height), limits.PaintCost)
 	if err != nil {
 		return err
@@ -381,42 +422,23 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 	r.ctx = held
 	defer func() { r.ctx = outer }()
 
-	// An image in a Separation or DeviceN space over the colorant None only
-	// produces no visible output (ISO 32000-1, 8.6.6.4 and 8.6.6.5), whatever
-	// its samples and masks. The decoder reads it as transparent pixels, and
-	// imgpaint takes transparency from the masks alone, so it is skipped here.
-	if cs, ok := dict["ColorSpace"]; ok {
-		if _, err := colorconv.ForObject(r.ctx, r.doc, cs, s.resources, r.colorOptions()); errors.Is(err, colorconv.ErrPaintsNothing) {
+	if !kept {
+		// An image in a Separation or DeviceN space over the colorant None only
+		// produces no visible output (ISO 32000-1, 8.6.6.4 and 8.6.6.5), whatever
+		// its samples and masks. The decoder reads it as transparent pixels, and
+		// imgpaint takes transparency from the masks alone, so it is skipped here.
+		if cs, ok := dict["ColorSpace"]; ok && pdfimage.PaintsNothing(r.ctx, r.doc, cs, s.resources, r.page.Dict) {
 			return nil
 		}
-	}
-	var img image.Image
-	if intent, ok := r.imageIntent(); ok {
-		img, err = pdfimage.DecodePaintedUnder(r.ctx, r.doc, name, stream, s.resources, r.page.Dict, intent)
-	} else {
-		img, err = pdfimage.DecodePainted(r.ctx, r.doc, name, stream, s.resources, r.page.Dict)
-	}
-	if err != nil {
-		return r.imageFailed(err)
-	}
-	b := img.Bounds()
-	var masks imgpaint.Masks
-	if own, ok := img.(*image.NRGBA); ok {
-		// The decoder returns an image's own opacity as its alpha: the soft
-		// mask a JPXDecode image carries in its data (Table 89
-		// /SMaskInData), which it applies only where no /SMask is named. It
-		// is a soft mask, so it overrides /Mask as /SMask does (11.6.5.3).
-		masks.SMask = imgpaint.OwnAlpha(own, bool(interpolate))
-	} else {
-		masks, err = r.imageMasks(name, stream, b.Dx(), b.Dy(), toDevice)
-		if err != nil {
-			// A mask that cannot be read leaves no telling what it hides, and
-			// painting the image opaque would show it all (ISO 32000-1, 8.9.6
-			// and 11.6.5.3): the image is skipped instead.
+		if err := r.decodePicture(s, name, pic, bool(interpolate), toDevice); err != nil {
 			return r.imageFailed(err)
 		}
+		pic.work = r.work.spent - before
+		r.keepPicture(key, pic)
 	}
-	if planes := r.nativeImage(s, name, stream, r.top().group.Space(), b.Dx(), b.Dy()); planes != nil {
+	img, masks := pic.img, pic.masks
+	b := img.Bounds()
+	if planes := r.nativeImage(s, name, stream, key, spaces, r.top().group.Space(), b.Dx(), b.Dy()); planes != nil {
 		return r.imageFailed(r.paintPlanes(bounds, fx, len(planes), func(v view, op surface.Opacity, k int) error {
 			p, err := params(v, op)
 			if err != nil {
@@ -437,6 +459,78 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 	}))
 }
 
+// decodePicture reads the colour and the masks of p.stream, an image painted in
+// s through toDevice.
+func (r *renderer) decodePicture(s *scope, name ast.PdfName, p *picture, interpolate bool, toDevice geom.Matrix) error {
+	var err error
+	if intent, ok := r.imageIntent(); ok {
+		p.img, err = pdfimage.DecodePaintedUnder(r.ctx, r.doc, name, p.stream, s.resources, r.page.Dict, intent)
+	} else {
+		p.img, err = pdfimage.DecodePainted(r.ctx, r.doc, name, p.stream, s.resources, r.page.Dict)
+	}
+	if err != nil {
+		return err
+	}
+	if own, ok := p.img.(*image.NRGBA); ok {
+		// The decoder returns an image's own opacity as its alpha: the soft
+		// mask a JPXDecode image carries in its data (Table 89
+		// /SMaskInData), which it applies only where no /SMask is named. It
+		// is a soft mask, so it overrides /Mask as /SMask does (11.6.5.3).
+		p.masks.SMask = imgpaint.OwnAlpha(own, interpolate)
+		return nil
+	}
+	// A mask that cannot be read leaves no telling what it hides, and painting
+	// the image opaque would show it all (ISO 32000-1, 8.9.6 and 11.6.5.3): the
+	// image is skipped instead.
+	b := p.img.Bounds()
+	p.masks, err = r.imageMasks(name, p.stream, b.Dx(), b.Dy(), toDevice)
+	return err
+}
+
+// countSamples counts the reading of an image of dict's size, however small it
+// is drawn. One past [models.Limits.MaxImagePixels] is not read whole.
+func (r *renderer) countSamples(dict ast.PdfDict) {
+	most := limits.WithDefaults(r.doc.Limits()).MaxImagePixels
+	// A size that does not read is 0 and counts nothing: the decoder refuses
+	// the image.
+	width, widthErr := document.ResolveInt(r.ctx, r.doc, dict["Width"])
+	height, heightErr := document.ResolveInt(r.ctx, r.doc, dict["Height"])
+	if err := errors.Join(widthErr, heightErr); err != nil {
+		r.doc.Logger.Debug("render: counting an image's samples", slog.Any("err", err))
+	}
+	if width <= 0 || height <= 0 {
+		return
+	}
+	n := most
+	if int64(width) <= most/int64(height) {
+		n = int64(width) * int64(height)
+	}
+	cost := int64(costFill)
+	filter := document.LastFilter(r.ctx, r.doc, dict)
+	// A /BitsPerComponent that does not read is 0, as one an image mask leaves
+	// out (Table 89).
+	bits, err := document.ResolveInt(r.ctx, r.doc, dict["BitsPerComponent"])
+	if err != nil {
+		r.doc.Logger.Debug("render: reading an image's /BitsPerComponent", slog.Any("err", err))
+	}
+	if bits <= 1 && filter == "FlateDecode" {
+		cost = costClear
+	}
+	switch filter {
+	case "DCTDecode", "DCT", "JPXDecode", "JBIG2Decode":
+		cost += costSample
+	}
+	if cs, ok := dict["ColorSpace"]; ok {
+		space, err := graphics.DescribeColorSpace(r.ctx, r.doc, cs)
+		switch {
+		case err != nil: // told by the decoder
+		case space.Family != graphics.FamilyDeviceGray && space.Family != graphics.FamilyDeviceRGB && space.Family != graphics.FamilyIndexed:
+			cost += costSample
+		}
+	}
+	r.work.pixels(n, cost)
+}
+
 // reduceImage is [pdfimage.ReduceImageAt] for stream, the object ref names,
 // read once across the renders sharing [Options.Shared].
 func (r *renderer) reduceImage(name ast.PdfName, ref ast.PdfIndirectRef, stream ast.PdfStream, cols, rows int, maxPixels int64) (ast.PdfStream, bool, error) {
@@ -454,21 +548,13 @@ func (r *renderer) reduceImage(name ast.PdfName, ref ast.PdfIndirectRef, stream 
 	return reduced, ok, err
 }
 
-// imageFailed returns err when it ends the render, and otherwise skips the
-// image and returns nil.
+// imageFailed returns err when it ends the render, as an image or a mask past a
+// limit does ([pastDecoding]), and otherwise skips the image and returns nil.
 func (r *renderer) imageFailed(err error) error {
-	if err == nil {
-		return nil
-	}
-	if fatal(err) {
+	if err = pastDecoding(err); err == nil || fatal(err) {
 		return err
 	}
 	r.report.SkippedImages++
-	if errors.Is(err, filter.ErrImageTooLarge) || errors.Is(err, filter.ErrDecompressionBomb) {
-		r.report.count(ImageOverBudget)
-		r.doc.Logger.Debug("render: leaving out an image over budget", slog.Any("err", err))
-		return nil
-	}
 	r.skip("image", err)
 	return nil
 }
@@ -485,13 +571,22 @@ func (r *renderer) imageMasks(name ast.PdfName, stream ast.PdfStream, width, hei
 	dict := stream.Dict
 	cols, rows := maskFootprint(toDevice)
 	if obj, ok := dict["SMask"]; ok {
-		if sm, err := document.ResolveStream(r.ctx, r.doc, obj); err == nil && sm.Dict != nil {
+		sm, err := document.ResolveStream(r.ctx, r.doc, obj)
+		if err != nil {
+			r.doc.Logger.Debug("render: unreadable /SMask", slog.Any("err", err))
+		}
+		if err == nil && sm.Dict != nil {
 			sm.Dict = pdfimage.SoftMaskDict(r.ctx, r.doc, sm.Dict, width, height)
+			r.countSamples(sm.Dict)
 			img, err := pdfimage.DecodeMaskAt(r.ctx, r.doc, name+" soft mask", sm, cols, rows)
 			if err != nil {
 				return imgpaint.Masks{}, fmt.Errorf("soft mask: %w", err)
 			}
-			interp, _ := document.ResolveBool(r.ctx, r.doc, sm.Dict["Interpolate"])
+			// An /Interpolate that does not read is false, its default.
+			interp, err := document.ResolveBool(r.ctx, r.doc, sm.Dict["Interpolate"])
+			if err != nil {
+				r.doc.Logger.Debug("render: reading a soft mask's /Interpolate", slog.Any("err", err))
+			}
 			return imgpaint.Masks{SMask: imgpaint.SoftMask(img, bool(interp))}, nil
 		}
 	}
@@ -505,11 +600,16 @@ func (r *renderer) imageMasks(name ast.PdfName, stream ast.PdfStream, width, hei
 	}
 	switch v := resolved.(type) {
 	case ast.PdfStream:
+		r.countSamples(v.Dict)
 		img, err := pdfimage.DecodeMaskAt(r.ctx, r.doc, name+" mask", v, cols, rows)
 		if err != nil {
 			return imgpaint.Masks{}, fmt.Errorf("stencil mask: %w", err)
 		}
-		interp, _ := document.ResolveBool(r.ctx, r.doc, v.Dict["Interpolate"])
+		// An /Interpolate that does not read is false, its default.
+		interp, err := document.ResolveBool(r.ctx, r.doc, v.Dict["Interpolate"])
+		if err != nil {
+			r.doc.Logger.Debug("render: reading a stencil mask's /Interpolate", slog.Any("err", err))
+		}
 		return imgpaint.Masks{Mask: imgpaint.StencilMask(img, bool(interp))}, nil
 	case ast.PdfArray:
 		key, err := r.colorKey(stream, v, width, height)

@@ -18,7 +18,8 @@ import (
 //     and frames the printed cells.
 const gridWidth = 0.1
 
-// hairline is the width a border line thinner than it draws at.
+// hairline is the width a border line without one draws at, and the least
+// width of each line of a double one.
 const hairline = 0.05
 
 // edgeKey names one cell edge of a page: horizontal edges by the row
@@ -66,29 +67,29 @@ func stronger(a, b Border) bool {
 // borders collects the border edges of the units of a region, a shared
 // edge drawn once with the stronger line.
 type borders struct {
-	edges map[edgeKey]edge
-	order []edgeKey
+	edges []edge          // in the order they are first drawn
+	at    map[edgeKey]int // the index in edges of each
 }
 
-func newBorders() *borders { return &borders{edges: map[edgeKey]edge{}} }
+func newBorders() *borders { return &borders{at: map[edgeKey]int{}} }
 
 // add records the border b along an edge.
 func (bs *borders) add(k edgeKey, b Border, x1, y1, x2, y2 float64) {
 	if b.Line == LineNone {
 		return
 	}
-	cur, ok := bs.edges[k]
-	if ok && !stronger(b, cur.b) {
-		return
+	e := edge{b: b, x1: x1, y1: y1, x2: x2, y2: y2}
+	if i, ok := bs.at[k]; !ok {
+		bs.at[k] = len(bs.edges)
+		bs.edges = append(bs.edges, e)
+	} else if stronger(b, bs.edges[i].b) {
+		bs.edges[i] = e
 	}
-	if !ok {
-		bs.order = append(bs.order, k)
-	}
-	bs.edges[k] = edge{b: b, x1: x1, y1: y1, x2: x2, y2: y2}
 }
 
-// unitBorders records the four borders of u, one edge a row or a column
-// it spans.
+// unitBorders records the borders of u that lie in the region, one edge a row
+// or a column it spans. A merge the region cuts has no border along the cut:
+// its sides end there, and its far edges belong to the pages that hold them.
 func (b *pageBuilder) unitBorders(bs *borders, rg *region, u *unit) {
 	g := b.g
 	st := u.st
@@ -96,26 +97,38 @@ func (b *pageBuilder) unitBorders(bs *borders, rg *region, u *unit) {
 		b.shearedBorders(bs, u, s)
 		return
 	}
-	for c := u.c; c <= u.lastC; c++ {
+	within := func(v, start, size float64) bool { return v >= start-epsilon && v <= start+size+epsilon }
+	top, bottom := u.y, u.y+u.h
+	hasTop, hasBottom := within(top, rg.y0, rg.h), within(bottom, rg.y0, rg.h)
+	below := g.nextRow(u.lastR)
+	for c := max(u.c, rg.cols.first); c <= min(u.lastC, rg.cols.last); c++ {
 		if g.colHidden(c) {
 			continue
 		}
 		x1, x2 := rg.edge(g, c), rg.edge(g, c+1)
-		bs.add(edgeKey{at: u.r, along: c}, st.Border[css.Top], x1, u.y, x2, u.y)
-		next := b.nextRow(u.lastR)
-		bs.add(edgeKey{at: next, along: c}, st.Border[css.Bottom], x1, u.y+u.h, x2, u.y+u.h)
+		if hasTop {
+			bs.add(edgeKey{at: u.r, along: c}, st.Border[css.Top], x1, top, x2, top)
+		}
+		if hasBottom {
+			bs.add(edgeKey{at: below, along: c}, st.Border[css.Bottom], x1, bottom, x2, bottom)
+		}
 	}
-	for r := u.r; r <= u.lastR; r++ {
+	// The left and right borders sit at the start and end of the columns,
+	// swapped when they run from the right.
+	start, end := rg.edge(g, u.c), rg.edge(g, u.lastC+1)
+	hasStart, hasEnd := within(start, rg.x0, rg.w), within(end, rg.x0, rg.w)
+	after := g.nextCol(u.lastC)
+	for r := max(u.r, rg.rows.first); r <= min(u.lastR, rg.rows.last); r++ {
 		if g.rowHidden(r) {
 			continue
 		}
 		y1, y2 := rg.y(g, r), rg.y(g, r+1)
-		// The left and right borders sit at the start and end of the
-		// columns, swapped when they run from the right.
-		x0, x1 := rg.edge(g, u.c), rg.edge(g, u.lastC+1)
-		bs.add(edgeKey{vertical: true, at: u.c, along: r}, st.Border[css.Left], x0, y1, x0, y2)
-		next := b.nextCol(u.lastC)
-		bs.add(edgeKey{vertical: true, at: next, along: r}, st.Border[css.Right], x1, y1, x1, y2)
+		if hasStart {
+			bs.add(edgeKey{vertical: true, at: u.c, along: r}, st.Border[css.Left], start, y1, start, y2)
+		}
+		if hasEnd {
+			bs.add(edgeKey{vertical: true, at: after, along: r}, st.Border[css.Right], end, y1, end, y2)
+		}
 	}
 	if (st.DiagonalUp || st.DiagonalDown) && st.Diagonal.Line != LineNone {
 		if st.DiagonalDown {
@@ -127,37 +140,11 @@ func (b *pageBuilder) unitBorders(bs *borders, rg *region, u *unit) {
 	}
 }
 
-// maxHiddenScan bounds how many hidden rows or columns a border looks past
-// for the row or column it shares its edge with. Anti-DoS guard, not
-// spec-mandated: past them the edge is drawn as its own cell states it.
-const maxHiddenScan = 256
-
-// nextRow returns the first row after r that is not hidden.
-func (b *pageBuilder) nextRow(r int) int {
-	for i := r + 1; i < b.g.rowEnd && i <= r+maxHiddenScan; i++ {
-		if !b.g.rowHidden(i) {
-			return i
-		}
-	}
-	return r + 1
-}
-
-// nextCol returns the first column after c that is not hidden.
-func (b *pageBuilder) nextCol(c int) int {
-	for i := c + 1; i < b.g.colEnd && i <= c+maxHiddenScan; i++ {
-		if !b.g.colHidden(i) {
-			return i
-		}
-	}
-	return c + 1
-}
-
 // paths returns the border lines, in edge order, in the bands Excel fills
 // at the print scale excel when it is not 0 ([excelBand]).
 func (bs *borders) paths(excel float64) []typeset.Fragment {
-	out := make([]typeset.Fragment, 0, len(bs.order))
-	for _, k := range bs.order {
-		e := bs.edges[k]
+	out := make([]typeset.Fragment, 0, len(bs.edges))
+	for _, e := range bs.edges {
 		out = append(out, linePaths(e.b, e.x1, e.y1, e.x2, e.y2, true, excel)...)
 	}
 	return out
@@ -199,7 +186,7 @@ func linePaths(b Border, x1, y1, x2, y2 float64, extend bool, excel float64) []t
 		case vertical:
 			ox = off
 		}
-		s := &typeset.Stroke{Color: colorOf(b.Color), Width: lw, Cap: typeset.ButtCap}
+		s := &typeset.Stroke{Color: typeset.Color(b.Color), Width: lw, Cap: typeset.ButtCap}
 		switch b.Line {
 		case LineDashed:
 			s.Dash = []float64{3 * lw, lw}
@@ -222,9 +209,9 @@ func linePaths(b Border, x1, y1, x2, y2 float64, extend bool, excel float64) []t
 			} else {
 				ax, bx = ax-float64(lw/2), ax+float64(lw/2)
 			}
-			return &typeset.Path{Ops: rectOps(ax, ay, bx-ax, by-ay), Fill: &typeset.Fill{Color: s.Color}}
+			return &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: ax, Y: ay, Width: bx - ax, Height: by - ay}), Fill: &typeset.Fill{Color: s.Color}}
 		}
-		return &typeset.Path{Ops: lineOps(x1+ox, y1+oy, x2+ox, y2+oy), Stroke: s}
+		return &typeset.Path{Ops: typeset.LineOps(x1+ox, y1+oy, x2+ox, y2+oy), Stroke: s}
 	}
 	if b.Line == LineDouble {
 		gap := b.Gap

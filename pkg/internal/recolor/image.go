@@ -399,7 +399,7 @@ func (im *Images) convertStream(ctx context.Context, label ast.PdfName, stream a
 		// A JPXDecode image may leave /ColorSpace out and take its colour
 		// from the JPEG 2000 data (ISO 32000-1, 7.4.9); any other image
 		// must state one (8.9.5, Table 89).
-		if lastFilter(ctx, im.doc, dict) == "JPXDecode" {
+		if document.LastFilter(ctx, im.doc, dict) == "JPXDecode" {
 			return im.convertJPXColour(ctx, label, stream, resources, page, inline)
 		}
 		return stream, ImageUnchanged, fmt.Errorf("%w: it states no /ColorSpace", ErrImageNotConverted)
@@ -516,29 +516,6 @@ func defaultsKey(ctx context.Context, doc *document.Document, resources ast.PdfD
 		}
 	}
 	return sb.String()
-}
-
-// lastFilter returns the last filter of an image dictionary, whose output
-// the samples are (ISO 32000-1, 7.4.1), or "" for none.
-func lastFilter(ctx context.Context, doc *document.Document, dict ast.PdfDict) ast.PdfName {
-	obj, err := document.ResolveObject(ctx, doc, dict["Filter"])
-	if err != nil {
-		return ""
-	}
-	switch f := obj.(type) {
-	case ast.PdfName:
-		return f
-	case ast.PdfArray:
-		if len(f) == 0 {
-			return ""
-		}
-		name, err := document.ResolveName(ctx, doc, f[len(f)-1])
-		if err != nil {
-			return ""
-		}
-		return name
-	}
-	return ""
 }
 
 // imageIntent returns the rendering intent an image is converted under: its

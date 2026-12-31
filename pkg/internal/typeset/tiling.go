@@ -33,7 +33,7 @@ const patternCost = 3 << 10
 // pattern paints at the opacity of the fill (11.6.7).
 func (p *pageWriter) tilingFill(ctx context.Context, pa *Path, opacity float64) error {
 	t := pa.Fill.Tiling
-	m := multiply(multiply(tilingMatrix(t), Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y}), p.local)
+	m := t.Transform.OrIdentity().Then(Translate(p.off.X, p.off.Y)).Then(p.local)
 	ref, err := p.tilingPattern(ctx, t, m)
 	if err != nil {
 		return err
@@ -43,7 +43,8 @@ func (p *pageWriter) tilingFill(ctx context.Context, pa *Path, opacity float64) 
 	a.fill = opacity
 	p.setAlpha(a)
 	p.patterns = append(p.patterns, xobjUse{name: fmt.Sprintf("P%d", len(p.patterns)+1), ref: ref})
-	fmt.Fprintf(&p.buf, "/Pattern cs /%s scn\n", p.patterns[len(p.patterns)-1].name)
+	p.buf.WriteString("/Pattern cs ")
+	p.named(p.patterns[len(p.patterns)-1].name, "scn")
 	if err := p.ops(ctx, pa.Ops); err != nil {
 		return err
 	}
@@ -76,7 +77,7 @@ func (p *pageWriter) tilingFill(ctx context.Context, pa *Path, opacity float64) 
 //     written /BM /Normal at its head drew the picture unblended.
 func (p *pageWriter) tilingPattern(ctx context.Context, t *Tiling, m Matrix) (ast.PdfIndirectRef, error) {
 	if err := p.w.mem.ChargeUnits(1, patternCost, "patterns"); err != nil {
-		return ast.PdfIndirectRef{}, fmt.Errorf("writing a pattern: %w", err)
+		return ast.PdfIndirectRef{}, fmt.Errorf("writing page %d: %w", p.index+1, err)
 	}
 	p.w.charged += patternCost
 	cw := newPageWriter(p.w, p.index, &Page{Width: t.Width, Height: t.Height})
@@ -110,8 +111,8 @@ func (p *pageWriter) tilingPattern(ctx context.Context, t *Tiling, m Matrix) (as
 // repeats, and viewers paint the cells one at a time, so a pattern whose
 // step is valid but tiny asks one page for 10^12 cells and more. A
 // page-sized box tiled with a 1 by 1 point picture asks for half a
-// million. A producer past it paints what its format paints without the
-// pattern, with a warning.
+// million. A producer past it approximates the paint, with a warning: SVG
+// with one of the pattern's colours, the layout engine with larger tiles.
 const MaxTilingCells = 1 << 22
 
 // TilingCells returns the cells a fill of a w by h area, in the space the

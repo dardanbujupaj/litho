@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -98,28 +99,28 @@ func (p *painter) widgetBase(b *box, r typeset.Rect) bool {
 //     a disabled field #3b3b3b edged #626262 at 0.75, a disabled button
 //     #363636.
 var (
-	disabledGround = over(hexColor(0xa9a9a9), hexColor(0xffffff), 0.2)
-	disabledThumb  = hexColor(0xcbcbcb)
+	disabledGround = over(typeset.RGB(0xa9a9a9), typeset.RGB(0xffffff), 0.2)
+	disabledThumb  = typeset.RGB(0xcbcbcb)
 )
 
 // disabledField returns the fill and the edge of a disabled field of
 // theme t.
 func disabledField(t widgetTheme, dark bool) (typeset.Color, typeset.Color) {
 	if dark {
-		return t.field, over(hexColor(0x626262), t.field, 0.75)
+		return t.field, over(typeset.RGB(0x626262), t.field, 0.75)
 	}
 	fill := over(t.field, disabledGround, 0.6)
-	return fill, over(hexColor(0x767676), fill, float64(0.3*0.75))
+	return fill, over(typeset.RGB(0x767676), fill, float64(0.3*0.75))
 }
 
 // disabledButton returns the fill and the edge of a disabled button of
 // theme t.
 func disabledButton(t widgetTheme, dark bool) (typeset.Color, typeset.Color) {
 	if dark {
-		return hexColor(0x363636), hexColor(0x363636)
+		return typeset.RGB(0x363636), typeset.RGB(0x363636)
 	}
 	fill := over(t.button, disabledGround, 0.3)
-	return fill, over(hexColor(0x767676), fill, 0.3)
+	return fill, over(typeset.RGB(0x767676), fill, 0.3)
 }
 
 // roundBox paints the face of a field or a button on the border box r:
@@ -227,7 +228,7 @@ func (p *painter) checkBox(b *box, r typeset.Rect, c *Control, t widgetTheme) {
 	fill, edge := t.box, t.boxEdge
 	if c.Disabled {
 		fill, _ = disabledField(t, b.st.DarkScheme)
-		edge = over(hexColor(0x767676), fill, 0.3)
+		edge = over(typeset.RGB(0x767676), fill, 0.3)
 	}
 	if !c.Checked {
 		p.widgetPath(b, &typeset.Path{Ops: roundedRect(insetBy(sq, float64(0.2*wpx)), radii), Fill: &typeset.Fill{Color: fill}})
@@ -236,8 +237,8 @@ func (p *painter) checkBox(b *box, r typeset.Rect, c *Control, t widgetTheme) {
 	}
 	mark, tick := t.accent, t.tick
 	if c.Disabled {
-		mark = over(hexColor(0x767676), fill, 0.3)
-		tick = over(hexColor(0xffffff), mark, 0.6)
+		mark = over(typeset.RGB(0x767676), fill, 0.3)
+		tick = over(typeset.RGB(0xffffff), mark, 0.6)
 	}
 	p.widgetPath(b, &typeset.Path{Ops: roundedRect(sq, radii), Fill: &typeset.Fill{Color: mark}})
 	at := func(x, y float64) typeset.Point {
@@ -270,7 +271,7 @@ func (p *painter) radio(b *box, r typeset.Rect, c *Control, t widgetTheme) {
 	fill, edge, dot := t.box, t.boxEdge, t.accent
 	if c.Disabled {
 		fill, _ = disabledField(t, b.st.DarkScheme)
-		edge = over(hexColor(0x767676), fill, 0.3)
+		edge = over(typeset.RGB(0x767676), fill, 0.3)
 		dot = edge
 	} else if c.Checked {
 		edge = t.accent
@@ -297,14 +298,7 @@ func (p *painter) widgetPath(b *box, pa *typeset.Path) {
 func pathBounds(ops []typeset.PathOp) (float64, float64) {
 	y0, y1 := math.Inf(1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
-		if op.Kind == typeset.CurveTo {
-			n = 3
-		}
-		if op.Kind == typeset.ClosePath {
-			n = 0
-		}
-		for _, pt := range op.P[:n] {
+		for _, pt := range op.P[:op.Kind.Points()] {
 			y0, y1 = min(y0, pt.Y), max(y1, pt.Y)
 		}
 	}
@@ -337,7 +331,7 @@ func (p *painter) slider(b *box, r typeset.Rect, c *Control, t widgetTheme, draw
 		value, thumb = disabledThumb, disabledThumb
 	}
 	thumbR := float64(7.5 * wpx)
-	cx := r.X + thumbR + float64(clamp01(c.Value)*max(r.Width-2*thumbR, 0))
+	cx := r.X + thumbR + float64(numeric.Unit(c.Value)*max(r.Width-2*thumbR, 0))
 	cy := r.Y + float64(r.Height/2)
 	if drawn {
 		th := min(8*wpx, r.Height)
@@ -353,7 +347,7 @@ func (p *painter) track(b *box, r typeset.Rect, rad float64, fill, edge, value t
 	shape := roundedRect(r, cornerRadii(min(rad, r.Width/2, r.Height/2)))
 	p.widgetPath(b, &typeset.Path{Ops: shape, Fill: &typeset.Fill{Color: fill}})
 	if w = min(w, r.Width); w > 0 {
-		clip := &typeset.Path{Ops: rectOps(typeset.Rect{X: r.X, Y: r.Y, Width: w, Height: r.Height}), Fill: &typeset.Fill{}}
+		clip := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X, Y: r.Y, Width: w, Height: r.Height}), Fill: &typeset.Fill{}}
 		g := &ditem{group: true, fx: &groupFx{opacity: 1, clip: clip}}
 		page := -1
 		if p.mono >= 0 {
@@ -394,17 +388,17 @@ func (p *painter) bar(b *box, r typeset.Rect, c *Control, t widgetTheme, drawn b
 	if !drawn {
 		if c.Kind == ControlMeter {
 			bar := typeset.Rect{X: r.X, Y: r.Y + float64(r.Height/4), Width: r.Width, Height: float64(r.Height / 2)}
-			p.widgetPath(b, &typeset.Path{Ops: rectOps(bar), Fill: meterGradient(bar, meterBar)})
-			if v := clamp01(c.Value); v > 0 {
+			p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(bar), Fill: meterGradient(bar, meterBar)})
+			if v := numeric.Unit(c.Value); v > 0 {
 				val := bar
 				val.Width = float64(v * bar.Width)
-				p.widgetPath(b, &typeset.Path{Ops: rectOps(val), Fill: meterGradient(val, meterValues[min(int(c.Level), 2)])})
+				p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(val), Fill: meterGradient(val, meterValues[min(int(c.Level), 2)])})
 			}
 			return
 		}
-		p.widgetPath(b, &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: hexColor(0x808080)}})
-		if v := clamp01(c.Value); v > 0 {
-			p.widgetPath(b, &typeset.Path{Ops: rectOps(typeset.Rect{X: r.X, Y: r.Y, Width: float64(v * r.Width), Height: r.Height}), Fill: &typeset.Fill{Color: hexColor(0x008000)}})
+		p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: typeset.RGB(0x808080)}})
+		if v := numeric.Unit(c.Value); v > 0 {
+			p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X, Y: r.Y, Width: float64(v * r.Width), Height: r.Height}), Fill: &typeset.Fill{Color: typeset.RGB(0x008000)}})
 		}
 		return
 	}
@@ -413,9 +407,9 @@ func (p *painter) bar(b *box, r typeset.Rect, c *Control, t widgetTheme, drawn b
 	if c.Kind == ControlMeter {
 		shape := roundedRect(track, cornerRadii(min(h/2, track.Width/2)))
 		p.widgetPath(b, &typeset.Path{Ops: shape, Fill: &typeset.Fill{Color: t.track}})
-		if v := clamp01(c.Value); v > 0 && track.Width > 2*wpx && h > 2*wpx {
+		if v := numeric.Unit(c.Value); v > 0 && track.Width > 2*wpx && h > 2*wpx {
 			fill := t.meter[min(int(c.Level), 2)]
-			p.widgetPath(b, &typeset.Path{Ops: rectOps(typeset.Rect{X: track.X + wpx, Y: track.Y + wpx, Width: float64(v * (track.Width - 2*wpx)), Height: h - 2*wpx}), Fill: &typeset.Fill{Color: fill}})
+			p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: track.X + wpx, Y: track.Y + wpx, Width: float64(v * (track.Width - 2*wpx)), Height: h - 2*wpx}), Fill: &typeset.Fill{Color: fill}})
 		}
 		in := insetBy(track, half)
 		p.widgetPath(b, &typeset.Path{Ops: roundedRect(in, cornerRadii(min(float64(h/2)-half, in.Width/2, in.Height/2))), Stroke: &typeset.Stroke{Color: t.meterEdge, Width: wpx}})
@@ -427,7 +421,7 @@ func (p *painter) bar(b *box, r typeset.Rect, c *Control, t widgetTheme, drawn b
 		p.widgetPath(b, &typeset.Path{Ops: roundedRect(seg, cornerRadii(min(h/2, seg.Width/2))), Fill: &typeset.Fill{Color: t.accent}})
 		return
 	}
-	p.track(b, track, h/2, t.track, t.trackEdge, t.accent, float64(clamp01(c.Value)*track.Width))
+	p.track(b, track, h/2, t.track, t.trackEdge, t.accent, float64(numeric.Unit(c.Value)*track.Width))
 }
 
 // swatch paints the colour of the colour well c in its content box r,
@@ -446,8 +440,8 @@ func (p *painter) swatch(b *box, r typeset.Rect, c *Control) {
 	}
 	col := c.Swatch
 	col.A = 1
-	p.widgetPath(b, &typeset.Path{Ops: rectOps(sw), Fill: &typeset.Fill{Color: col}})
-	p.widgetPath(b, &typeset.Path{Ops: rectOps(insetBy(sw, half)), Stroke: &typeset.Stroke{Color: hexColor(0x777777), Width: wpx}})
+	p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(sw), Fill: &typeset.Fill{Color: col}})
+	p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(insetBy(sw, half)), Stroke: &typeset.Stroke{Color: typeset.RGB(0x777777), Width: wpx}})
 }
 
 // dropArrow paints a drop-down box's arrow on its border box r: a
@@ -500,8 +494,8 @@ func (p *painter) grip(b *box, r typeset.Rect, t widgetTheme) {
 	}
 	dark := append(line(9), line(5)...)
 	light := append(line(8), line(4)...)
-	p.emit(b, false, &typeset.Path{Ops: dark, Stroke: &typeset.Stroke{Color: over(hexColor(0), t.field, 0.45), Width: wpx}}, y-9*wpx, y, -1)
-	p.emit(b, false, &typeset.Path{Ops: light, Stroke: &typeset.Stroke{Color: over(hexColor(0xffffff), t.field, 0.45), Width: wpx}}, y-8*wpx, y, -1)
+	p.emit(b, false, &typeset.Path{Ops: dark, Stroke: &typeset.Stroke{Color: over(typeset.RGB(0), t.field, 0.45), Width: wpx}}, y-9*wpx, y, -1)
+	p.emit(b, false, &typeset.Path{Ops: light, Stroke: &typeset.Stroke{Color: over(typeset.RGB(0xffffff), t.field, 0.45), Width: wpx}}, y-8*wpx, y, -1)
 }
 
 // pickerIcon paints a date field's calendar or a time field's clock, in
@@ -635,7 +629,7 @@ var (
 func meterGradient(r typeset.Rect, stops [5]uint32) *typeset.Fill {
 	sh := &typeset.Shading{Kind: typeset.Axial, From: typeset.Point{X: r.X, Y: r.Y}, To: typeset.Point{X: r.X, Y: r.Y + max(r.Height, 1e-3)}}
 	for i, at := range [5]float64{0, 0.2, 0.45, 0.55, 1} {
-		sh.Stops = append(sh.Stops, typeset.ColorStop{Offset: at, Color: hexColor(stops[i])})
+		sh.Stops = append(sh.Stops, typeset.ColorStop{Offset: at, Color: typeset.RGB(stops[i])})
 	}
 	return &typeset.Fill{Shading: sh}
 }

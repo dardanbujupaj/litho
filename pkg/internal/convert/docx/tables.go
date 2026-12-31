@@ -14,8 +14,9 @@ import (
 )
 
 // maxGridSpan is the most grid columns one cell or one skipped end of a row
-// covers. Word allows a table 63 columns, so no cell of a real document
-// covers more, and a cell that states more keeps its content in fewer.
+// covers. Anti-DoS guard, not spec-mandated: Word allows a table 63 columns,
+// so no cell of a real document covers more. A cell that states more covers
+// maxGridSpan, its content kept.
 const maxGridSpan = 1000
 
 // gridColumnCost is what a grid column of a table holds of the
@@ -44,6 +45,17 @@ const defaultCellMargin = 5.4
 //     first cell's text ends.
 const unstyledCellMargin = 0.5
 
+// maxWidthShare is the largest width read as a percentage (pct), as a
+// fraction: a larger one is read as this. Anti-DoS guard, not spec-mandated:
+// a table ten times as wide as its room is far off the page already.
+const maxWidthShare = 10
+
+// maxTableBorderEighths is the widest sz, in eighths of a point, the drawn
+// width of a compound table border is computed from ([tableBorderWidth]), the
+// most ECMA-376 gives a line border (Part 1, 17.4.66 tcBorders): a larger one
+// draws as wide as this one.
+const maxTableBorderEighths = 96
+
 // widthSpec is a table measure (17.18.87 ST_TblWidth): points for dxa, a
 // fraction for pct, or auto.
 type widthSpec struct {
@@ -62,17 +74,17 @@ func parseWidth(e *ooxml.Element) *widthSpec {
 	case typ == "pct" || strings.HasSuffix(val, "%"):
 		if before, ok := strings.CutSuffix(val, "%"); ok {
 			v, err := strconv.ParseFloat(before, 64)
-			if err != nil {
+			if err != nil || math.IsNaN(v) {
 				return nil
 			}
-			return &widthSpec{kind: "pct", v: max(0, min(10, v/100))}
+			return &widthSpec{kind: "pct", v: max(0, min(maxWidthShare, v/100))}
 		}
 		v, ok := ooxml.Int(val)
 		if !ok {
 			return nil
 		}
 		// Fiftieths of a percent.
-		return &widthSpec{kind: "pct", v: max(0, min(10, float64(v)/5000))}
+		return &widthSpec{kind: "pct", v: max(0, min(maxWidthShare, float64(v)/5000))}
 	case typ == "dxa" || typ == "":
 		v, ok := ooxml.Twips(val)
 		if !ok {
@@ -191,7 +203,7 @@ func (d *document) parseBorders(e *ooxml.Element) map[string]*borderSpec {
 		}
 		bs := d.parseBorder(b)
 		if v, ok := ooxml.Int(attrOr(b, "sz")); ok && bs.Width > 0 {
-			if w := tableBorderWidth(attrOr(b, "val"), float64(float64(max(2, min(96, v)))/8)); w > 0 {
+			if w := tableBorderWidth(attrOr(b, "val"), float64(float64(max(2, min(maxTableBorderEighths, v)))/8)); w > 0 {
 				bs.Width = w
 			}
 		}
@@ -246,7 +258,8 @@ const fixedTextRoom = 1.05
 // (17.4.53 tblLayout), that holds a cell of its own in rows and is
 // narrower than the cell margins of its sides, margins, to those margins
 // and [fixedTextRoom], as Word prints it: its text then breaks between its
-// letters. A column only spanning cells cover keeps its width.
+// letters. A column only spanning cells cover keeps its width. It reports,
+// column by column, which it widened.
 //
 // # Corpus evidence
 //
@@ -592,8 +605,7 @@ func rowCells(r *ooxml.Element, depth int) []*ooxml.Element {
 func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 	direct := d.parseTableProps(t.Child(w, "tblPr"))
 	style := d.styles.tableStyle(direct.style)
-	tp, styleCell, conds := style.table.tbl, style.table.tc, style.table.cond
-	stylePara, styleRun := style.ppr, style.rpr
+	tp := style.table.tbl
 	styleShading := tp.shading
 	tp = tp.merge(direct)
 	tp.shading = cellsShading(&tp, direct, styleShading)
@@ -621,6 +633,9 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 	}
 	placed := make([]rowRef, 0, len(rows))
 	for _, r := range rows {
+		if d.err != nil || d.stop(d.ctx.Err()) {
+			return nil
+		}
 		rp := parseRowProps(r.Child(w, "trPr"))
 		if ex := r.Child(w, "tblPrEx").Child(w, "tblBorders"); ex != nil {
 			rp.borders = d.parseBorders(ex)
@@ -831,6 +846,11 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 	if tp.colBand != nil {
 		colBand = *tp.colBand
 	}
+	format := tableFormat{
+		base:  cellFormat{cell: style.table.tc, cond: cond{ppr: style.ppr, rpr: style.rpr}, borders: tp.borders, shading: tp.shading},
+		conds: style.table.cond,
+	}
+	var regions []cellRegions
 	// open maps a grid column to the cell a vertical merge continues.
 	open := make([]*cellRef, ncols)
 	var header, body []*layout.Node
@@ -858,8 +878,15 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 		if b := min(row.props.gridBefore, ncols); b > 0 {
 			rn.Children = append(rn.Children, d.skippedCells(b))
 		}
-		rowTypes := rowCondTypes(look, rowBand, colBand, ri, nrows, row.cells, ncols)
+		regions = regions[:0]
+		for _, c := range row.cells {
+			regions = append(regions, condRegions(look, rowBand, colBand, condPlace{ri, nrows, c.col, c.span, ncols}))
+		}
+		rowFormat := format.row(regions)
 		for ci, c := range row.cells {
+			if d.err != nil || d.stop(d.ctx.Err()) {
+				return nil
+			}
 			span := c.span
 			if c.props.vMerge != nil && *c.props.vMerge != "restart" {
 				if prev := open[c.col]; prev != nil && prev.node != nil {
@@ -867,42 +894,13 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 					continue
 				}
 			}
-			regions := condRegions(look, rowBand, colBand, condPlace{ri, nrows, c.col, span, ncols})
-			cp := styleCell
-			cc := &cond{ppr: stylePara, rpr: styleRun}
-			tblBorders := tp.borders
-			shading := tp.shading
-			for _, r := range regions {
-				cf := conds[r.typ]
-				if cf == nil {
-					continue
-				}
-				if cf.tc != nil {
-					own := *cf.tc
-					own.borders = regionBorders(cf.tc.borders, r)
-					own.vAlign, own.margins, own.noWrap = nil, nil, nil
-					cp = cp.merge(&own)
-				}
-				cc.ppr = cc.ppr.merge(cf.ppr)
-				cc.rpr = cc.rpr.merge(cf.rpr)
-				if cf.tbl != nil {
-					tblBorders = mergeBorders(tblBorders, cf.tbl.borders)
-					if cf.tbl.shading != nil {
-						shading = cf.tbl.shading
-					}
-				}
-			}
+			cf := format.of(&regions[ci])
 			// A row's table property exceptions override the table's
 			// borders for its cells (ECMA-376 Part 1, 17.4.61 tblPrEx).
-			tblBorders = mergeBorders(tblBorders, row.props.borders)
-			for _, typ := range rowTypes {
-				if cf := conds[typ]; cf != nil && cf.tc != nil {
-					cp = cp.merge(&cellProps{vAlign: cf.tc.vAlign, margins: cf.tc.margins, noWrap: cf.tc.noWrap})
-				}
-			}
-			cp = cp.merge(&c.props)
+			tblBorders := mergeBorders(cf.borders, row.props.borders)
+			cp := cf.cell.merge(&rowFormat).merge(&c.props)
 			first, last := ri == 0, ri == nrows-1
-			cv := d.cellOf(cp, cellMar, tblBorders, shading, cellPlace{first, last, c.col == 0, c.col+span >= ncols, spaced})
+			cv := d.cellOf(cp, cellMar, tblBorders, cf.shading, cellPlace{first, last, c.col == 0, c.col+span >= ncols, spaced})
 			cst := &cv
 			if ci == 0 && row.props.gridBefore > 0 {
 				cst.Border[css.Left] = css.Border{}
@@ -926,7 +924,7 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 			if cp.textDir != "" {
 				d.vertical = cellTextDirection(cp.textDir) != ""
 			}
-			bs := d.blocks(s, cc, c.xml, depth+cellLevels)
+			bs := d.blocks(s, &cf.cond, c.xml, depth+cellLevels)
 			d.vertical = vertical
 			if last && !floating && len(bs) > 0 && keptWithNext(bs[0]) {
 				keepsNext = true
@@ -1414,6 +1412,9 @@ func holdsAnchored(ns []*layout.Node, depth int) bool {
 // collapsing border model already starts each cell half its own border
 // lower, all of it where the table spaces its cells apart.
 //
+// The cells' styles are shared: a cell whose padding grows takes a
+// changed copy, shared in turn.
+//
 // # Corpus evidence
 //
 //   - libreoffice/docx ooxmlexport/all_gaps_word.docx: Word prints the
@@ -1422,9 +1423,6 @@ func holdsAnchored(ns []*layout.Node, depth int) bool {
 //     higher under the thinnest border alone; the text of a row of a
 //     table with cell spacing whose cells have top borders 0.25 to 6 pt
 //     wide on one line too.
-//
-// The cells' styles are shared: a cell whose padding grows takes a
-// changed copy, shared in turn.
 func (d *document) alignRowTops(cells []*layout.Node, spaced bool) {
 	share := 0.5
 	if spaced {
@@ -1603,7 +1601,7 @@ func (d *document) cellOf(cp cellProps, tableMar map[string]float64, tb map[stri
 	st := &sv
 	st.Display = css.TableCell
 	st.LineHeight = css.Dimension{Kind: css.Normal}
-	for side, name := range map[css.Side]string{css.Top: "top", css.Right: "right", css.Bottom: "bottom", css.Left: "left"} {
+	for side, name := range sideNames {
 		v := tableMar[name]
 		if m, ok := cp.margins[name]; ok {
 			v = m
@@ -1929,9 +1927,11 @@ func pointsOf(v css.Dimension) float64 {
 	return v.Value
 }
 
-// tableOffset moves a floating table anchored to the text (17.4.58
-// vertAnchor text, the default) down by its tblpY, when positive and not
-// an alignment.
+// tableOffset places a floating table vertically by its tblpY, unless a
+// tblpYSpec aligns it (17.4.58): one anchored to the text (vertAnchor text,
+// the default) moves down by a positive one, one anchored to the page starts
+// at least that low on it ([setPageTop]), and one anchored to the margin
+// keeps its place.
 func tableOffset(st *css.Style, f *ooxml.Element) {
 	if attrOr(f, "vertAnchor") == "page" && !hasAttr(f, "tblpYSpec") {
 		if v, ok := ooxml.Twips(attrOr(f, "tblpY")); ok {

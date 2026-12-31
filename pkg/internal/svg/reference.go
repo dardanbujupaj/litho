@@ -23,14 +23,14 @@ func (d *Document) ClipRegions(ctx context.Context, id string, w, h float64) (re
 	if d.disabled || !numeric.Finite(w) || !numeric.Finite(h) || w < 0 || h < 0 {
 		return nil, false
 	}
-	cp := d.ids[id]
+	cp := d.byID(id)
 	if cp == nil || cp.Data != "clipPath" {
 		return nil, false
 	}
 	vw, vh := d.viewport()
 	r := newRenderer(ctx, d, vw, vh, identity)
 	defer r.end()
-	regs, empty := r.clipPath(d.root, id, &bbox{x1: w, y1: h, ok: true}, nil)
+	regs, empty := r.clipPath(id, func() bbox { return bbox{x1: w, y1: h, ok: true} }, nil)
 	if empty {
 		return nil, true
 	}
@@ -60,7 +60,7 @@ func (d *Document) MaskContent(ctx context.Context, id string, w, h float64) (co
 	vw, vh := d.viewport()
 	r := newRenderer(ctx, d, vw, vh, identity)
 	defer r.end()
-	m, found := r.mask(d.root, initialStyle(d.opts.Context), id, &bbox{x1: w, y1: h, ok: true})
+	m, found := r.mask(id, func() bbox { return bbox{x1: w, y1: h, ok: true} })
 	if !found {
 		return nil, false, false
 	}
@@ -159,7 +159,7 @@ func (d *Document) ShapePath(ctx context.Context, id string) (ops []typeset.Path
 	if d.disabled {
 		return nil, false
 	}
-	el := d.ids[id]
+	el := d.byID(id)
 	if el == nil || !shapes[el.Data] {
 		return nil, false
 	}

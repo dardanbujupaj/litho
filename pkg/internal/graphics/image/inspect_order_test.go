@@ -54,7 +54,7 @@ func TestExtractImages_OrderIsStable(t *testing.T) {
 		}
 
 		got := make([]string, 0, 5)
-		for _, img := range ExtractImages(ctx, doc, pages[0]) {
+		for _, img := range must(ExtractImages(ctx, doc, pages[0])) {
 			got = append(got, img.Filename)
 		}
 		if len(got) != 5 {
@@ -78,4 +78,12 @@ func TestExtractImages_OrderIsStable(t *testing.T) {
 			break
 		}
 	}
+}
+
+// must returns v, and panics when err reports that it was not read.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }

@@ -2,7 +2,6 @@ package chart
 
 import (
 	"math"
-	"slices"
 )
 
 // waterfallSpans returns the start and end of each column of a waterfall
@@ -13,12 +12,18 @@ import (
 // leaves the running total.
 func waterfallSpans(raw []float64, subtotals []int) ([]float64, []float64) {
 	lo, hi := make([]float64, len(raw)), make([]float64, len(raw))
+	total := make([]bool, len(raw))
+	for _, j := range subtotals {
+		if j >= 0 && j < len(raw) {
+			total[j] = true
+		}
+	}
 	run := 0.0
 	for j, v := range raw {
 		switch {
 		case math.IsNaN(v):
 			lo[j], hi[j] = math.NaN(), math.NaN()
-		case slices.Contains(subtotals, j):
+		case total[j]:
 			lo[j], hi[j] = math.NaN(), v
 			run = v
 		default:
@@ -50,7 +55,18 @@ var waterfallNames = [...]string{"Increase", "Decrease", "Total"}
 // waterfallKind returns the kind of point j of series s: a total, else an
 // increase or a decrease by the sign of its value.
 func (rd *renderer) waterfallKind(s *Series, j int) int {
-	if slices.Contains(s.Subtotals, j) {
+	totals, ok := rd.subtotals[s]
+	if !ok {
+		totals = make(map[int]bool, len(s.Subtotals))
+		for _, k := range s.Subtotals {
+			totals[k] = true
+		}
+		if rd.subtotals == nil {
+			rd.subtotals = map[*Series]map[int]bool{}
+		}
+		rd.subtotals[s] = totals
+	}
+	if totals[j] {
 		return waterfallTotal
 	}
 	if v, ok := rd.data(s.Values).number(j); ok && v < 0 {
@@ -104,11 +120,8 @@ func (rd *renderer) connectors(g *Group, x, y *dim) {
 // of g from its category's centre along x, as [renderer.bars] places the
 // one column of a single-series group.
 func (rd *renderer) columnEdges(g *Group, x *dim) (float64, float64) {
-	gap := math.Max(0, math.Min(g.GapWidth, 500)) / 100
-	catW := x.length() / float64(max(x.n, 1))
-	if !x.between && x.n > 1 {
-		catW = x.length() / float64(x.n-1)
-	}
+	gap := math.Max(0, math.Min(g.GapWidth, maxGapWidth)) / 100
+	catW := x.slotWidth()
 	w := catW / (1 + gap)
 	sign := 1.0
 	if x.ax != nil && x.ax.Reverse {

@@ -41,8 +41,8 @@ type placement struct {
 	extent [4]float64
 	// w and h are the drawing's size in points.
 	w, h float64
-	// z orders the drawings in front of the text (20.4.2.3
-	// relativeHeight), 0 for none.
+	// z orders the drawings in front of the text, and those behind it
+	// (20.4.2.3 relativeHeight), 0 for none.
 	z int
 	// poly is the wrap polygon of a tight or through wrapping (20.4.2.16),
 	// in fractions of the drawing's size, nil for none.
@@ -160,10 +160,13 @@ func fromPageV(rel string) bool {
 	return false
 }
 
-// place lays the anchored drawing n out by its placement p: square, tight
-// and through wrapping float it on the side its horizontal position says;
-// top-and-bottom makes it a block of its own line; no wrapping positions
-// it absolutely, in front of or behind the text. A drawing positioned
+// place lays the anchored drawing n out by its placement p. One that
+// wraps the text outside tables and text boxes is placed by
+// [document.placeWord] in the body and positioned absolutely in a header
+// or footer. Of the others, square, tight and through wrapping float on
+// the side their horizontal position says, top-and-bottom makes a block of
+// its own line, and no wrapping positions the drawing absolutely, in front
+// of or behind the text. A drawing positioned
 // vertically from the page or its margins in the body is anchored to the
 // page box of its anchor's page (css.Style.PageAnchor), its offsets
 // measured from its section's page; any other is positioned from its
@@ -294,7 +297,7 @@ func (d *document) place(p placement, n *layout.Node, sink *inlineSink) {
 			st.Display = css.Block
 		}
 		if p.behind {
-			st.ZIndex = css.ZIndex{Level: -1}
+			st.ZIndex = css.ZIndex{Level: p.z - maxZ - 1}
 		}
 		if (fromPageV(p.relV) || p.simple) && (d.pageAnchors() || p.outOfCell && d.cellAnchors() && d.settings.compat < 15) {
 			st.PageAnchor = true
@@ -549,9 +552,9 @@ func (d *document) pageAnchors() bool { return d.inBody && d.nested == 0 }
 // cell of the body, in no text box or note.
 func (d *document) cellAnchors() bool { return d.inBody && d.inCell > 0 && d.nested == d.inCell }
 
-// resolve sets the offsets of the pending drawings of section s from its
-// page: the page box's left and top for a page-anchored box, the offset
-// from the margin for one positioned from its paragraph.
+// resolve sets the offsets of the pending drawing a from the page of its
+// section s: the page box's left and top for a page-anchored box, the
+// offset from the margin for one positioned from its paragraph.
 func (a pendingAnchor) resolve(s *section) {
 	p, st := a.p, a.st
 	left := s.margin[css.Left] + s.gutter
@@ -752,7 +755,7 @@ func (s *section) contentWidth() float64 {
 
 // hArea returns the left edge and the width of the area a horizontal
 // position is relative to (20.4.3.4) on a page of section s: the page,
-// a margin, else the text area.
+// a margin, the text area for margin, else its first column.
 func hArea(s *section, rel string) (float64, float64) {
 	left := s.margin[css.Left] + s.gutter
 	switch rel {
@@ -1040,10 +1043,13 @@ func breakWords(n *layout.Node, st *css.Style) {
 
 // frame lays a paragraph with a w:framePr (17.3.1.11) out as a float: a
 // drop cap's letter floats at the start of the next paragraph's lines; a
-// text frame of the body is placed with the paragraphs of its frame
-// ([document.placeFrame]); any other text frame, in a header, a footer, a
-// note or a section of columns, floats on the side its xAlign says, as
-// wide as its w, an approximation of a position at page coordinates.
+// text frame [document.framePlaced] accepts is placed with the paragraphs
+// of its frame ([document.placeFrame]); any other, such as one in a note
+// or a text box, floats on the side its xAlign says, as wide as its w, an
+// approximation of a position at page coordinates. A frame in a table
+// cell, one of wrap none or notBeside that is no drop cap, and an inline
+// one ([document.inlineFrame]) stay plain paragraphs. st is the style n
+// takes, which frame writes.
 //
 // # Corpus evidence
 //
@@ -1054,8 +1060,6 @@ func breakWords(n *layout.Node, st *css.Style) {
 //     their frame.
 //   - libreoffice/docx layout/tdf135035.docx: Writer breaks a word longer
 //     than the column inside a frame without a width.
-//
-// st is the style n takes, which frame writes.
 func (d *document) frame(n *layout.Node, st *css.Style, pp paraProps) {
 	f := pp.framePr
 	if f == nil || len(f.Attrs) == 0 {
@@ -1217,17 +1221,23 @@ func sameFrame(a, b *ooxml.Element) bool {
 	if a == nil || b == nil || len(a.Attrs) != len(b.Attrs) {
 		return false
 	}
+	if slices.Equal(a.Attrs, b.Attrs) {
+		return true
+	}
+	values := make(map[string]string, len(b.Attrs))
+	for _, x := range b.Attrs {
+		values[x.Name.Local] = x.Value
+	}
 	for _, x := range a.Attrs {
-		v, ok := b.Attr(x.Name.Local)
-		if !ok || v != x.Value {
+		if v, ok := values[x.Name.Local]; !ok || v != x.Value {
 			return false
 		}
 	}
 	return true
 }
 
-// frameGroup is a text frame of the body: the paragraphs that share its
-// properties pr, laid out in the box that frame places.
+// frameGroup is a placed text frame: the paragraphs that share its
+// properties pr, laid out in the box [document.placeFrame] makes.
 type frameGroup struct {
 	pr      *ooxml.Element
 	members []blockNode
@@ -1562,6 +1572,9 @@ func (d *document) holdsDrawing(n *layout.Node) bool {
 // size keeping its room in the line.
 func (d *document) liftGroups(s *section) {
 	top := css.Pts(-math.Abs(s.margin[css.Top]))
+	// rooms holds, by parent, the box that keeps the room of each group
+	// taken out of the line.
+	rooms := map[*layout.Node]map[*layout.Node]*layout.Node{}
 	for _, g := range d.liftedGroups {
 		st := *g.n.Style
 		if !g.vml {
@@ -1573,9 +1586,20 @@ func (d *document) liftGroups(s *section) {
 		// Out of the line, the group is a block (CSS 2.1, 9.7).
 		st.Position, st.Display, st.Left, st.Top = css.Absolute, css.Block, css.Pts(0), top
 		g.n.Style = d.share(&st)
-		if i := slices.Index(g.parent.Children, g.n); i >= 0 {
-			g.parent.Children = slices.Insert(g.parent.Children, i, room)
+		if rooms[g.parent] == nil {
+			rooms[g.parent] = map[*layout.Node]*layout.Node{}
 		}
+		rooms[g.parent][g.n] = room
+	}
+	for parent, before := range rooms {
+		kids := make([]*layout.Node, 0, len(parent.Children)+len(before))
+		for _, k := range parent.Children {
+			if room := before[k]; room != nil {
+				kids = append(kids, room)
+			}
+			kids = append(kids, k)
+		}
+		parent.Children = kids
 	}
 	d.liftedGroups = nil
 }

@@ -71,7 +71,7 @@ func TestActionChainFanoutBomb(t *testing.T) {
 // TestActionChainSharedNextArrayFanOut pins that a /Next array written as an
 // object of its own, whose direct actions each name it again, is walked once
 // in the PDF/A action check: walked anew wherever it is reached, it fans out
-// 2^depth up to maxActionChainDepth.
+// 2^depth.
 func TestActionChainSharedNextArrayFanOut(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -94,7 +94,7 @@ func TestActionChainSharedNextArrayFanOut(t *testing.T) {
 // TestFormFieldSharedKidsArrayFanOut pins that a /Kids array written as an
 // object of its own, whose direct fields each name it again, is walked once in
 // the PDF/A form field action check: walked anew wherever it is reached, it
-// fans out 2^depth up to maxActionChainDepth.
+// fans out 2^depth.
 func TestFormFieldSharedKidsArrayFanOut(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
