@@ -443,7 +443,6 @@ var prunedKidReasons = []struct {
 	err    error
 	reason string
 }{
-	{errPageTreeTooDeep, errPageTreeTooDeep.Error()},
 	{errPageTreeCycle, errPageTreeCycle.Error()},
 	{errKidsDoNotRead, errKidsDoNotRead.Error()},
 	{errNotAPageTreeNode, errNotAPageTreeNode.Error()},
@@ -476,7 +475,8 @@ func prunedKidReason(err error) string {
 // ([ResolvePagesPruned] lists them). A catalog /Pages or a page tree root that
 // does not read is an error wrapping [ErrMalformedPDF]. A node, or anything the
 // walk reads of one, past a limit is sound and leaves no page out: it fails the
-// walk ([limits.Whole]).
+// walk ([limits.Whole]), as does a tree nested past [MaxPageTreeDepth]
+// ([ErrPageTreeTooDeep]).
 func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) (_ []*Page, err error) {
 	ctx, end := limits.Whole(ctx)
 	defer end(&err)
@@ -529,14 +529,13 @@ func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) (_ []*Pa
 	return pages, nil
 }
 
-// maxPageTreeDepth caps recursion so a self-referential /Kids chain cannot
-// exhaust the goroutine stack. Anti-DoS guard, not spec-mandated: ISO
-// 32000-1, 7.7.3.2 makes the page tree a strict tree.
+// maxPageTreeDepth caps recursion so a long /Kids chain cannot exhaust the
+// goroutine stack, and what a page inherits, merged anew at each level.
+// Anti-DoS guard, not spec-mandated: ISO 32000-1, 7.7.3.2 sets no depth.
 //
 // It is the one bound of every walk of the page tree: validation,
 // remediation, font subsetting and the writer's walks take
-// [MaxPageTreeDepth], so each reads the pages the reader reads, and a node
-// deeper than it is one the reader prunes ([ResolvePagesPruned]).
+// [MaxPageTreeDepth]. The reader fails past it with [ErrPageTreeTooDeep].
 //
 // # Corpus evidence
 //
@@ -544,8 +543,7 @@ func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) (_ []*Pa
 const maxPageTreeDepth = 256
 
 // MaxPageTreeDepth is [maxPageTreeDepth], for a walk of the page tree outside
-// the reader that has to stop where the reader stops, a node deeper than the
-// bound being one the reader never reaches.
+// the reader, which has to stop where the reader fails.
 const MaxPageTreeDepth = maxPageTreeDepth
 
 // traversePageTree walks one page tree node, applying inherited attributes,
@@ -562,7 +560,7 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 		return err
 	}
 	if depth > maxPageTreeDepth {
-		return errPageTreeTooDeep
+		return ErrPageTreeTooDeep
 	}
 	if nodeRef.ObjectNum != 0 {
 		// visited is the current ancestor path: a node reached while still on
@@ -705,7 +703,7 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 		// siblings, so prune it and keep walking: a tree whose first kid is a
 		// sound page and whose second loops still yields that page. Aborting the
 		// whole walk instead discards every page already collected. Cancellation
-		// is not a damaged branch and still stops the traversal.
+		// and a tree too deep are not a damaged branch and stop the traversal.
 		for _, kidObj := range kidsArr {
 			var kidRef ast.PdfIndirectRef
 			if r, ok := kidObj.(ast.PdfIndirectRef); ok {
@@ -729,7 +727,7 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 
 			err = traversePageTree(ctx, doc, kidDict, kidRef, currentResources, currentDrawResources, currentResourcesEntry, currentMediaBox, currentCropBox, currentRotate, pages, visited, done, depth+1)
 			if err != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
+				if ctx.Err() != nil || errors.Is(err, ErrPageTreeTooDeep) {
 					return err
 				}
 				doc.Logger.Debug("pruning damaged page tree branch",

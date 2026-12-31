@@ -313,10 +313,8 @@ func (s *pageTreeRepair) node(ctx context.Context, kid ast.PdfObject, parent ast
 	if err := ctx.Err(); err != nil {
 		return walkedKid{}, err
 	}
-	// The reader's bound: a node deeper than it is one the reader never
-	// reaches.
 	if depth > document.MaxPageTreeDepth {
-		return walkedKid{moved: true}, nil
+		return walkedKid{}, fmt.Errorf("%w: %w", document.ErrMalformedPDF, document.ErrPageTreeTooDeep)
 	}
 	numbered := false
 	if direct, ok := kid.(ast.PdfDict); ok && s.doc == nil {

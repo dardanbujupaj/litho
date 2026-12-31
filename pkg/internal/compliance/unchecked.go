@@ -91,7 +91,7 @@ func formUnchecked(depth int) string {
 }
 
 // pageTreeUnchecked says that the page tree nodes past
-// [document.MaxPageTreeDepth], which the reader prunes too, were not checked.
+// [document.MaxPageTreeDepth], where the reader fails, were not checked.
 func pageTreeUnchecked() string {
 	return fmt.Sprintf("pages deeper than %d levels in the page tree not checked", document.MaxPageTreeDepth)
 }

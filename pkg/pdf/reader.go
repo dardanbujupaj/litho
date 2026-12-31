@@ -2537,14 +2537,14 @@ func (r *Reader) SalvagedStreams(ctx context.Context) (_ []models.StreamDiagnost
 	return out, nil
 }
 
-// UnreadablePages reports the kids of the page tree the reader left out,
-// damaged or past the page tree depth limit, in the order the tree lists
-// them. The pages below them are missing from [Reader.PageCount], [Merge] and
-// [Split], and from every page-numbered read. Returns an empty slice when the
-// whole tree reads. A kid too large to read under the reader's limits is sound
-// and left out of nothing: it fails this call and those, with a [LimitError]. A
-// kid in a stream that cannot be decrypted is listed, and fails [Merge] and
-// [Split] ([ErrMalformedPDF]).
+// UnreadablePages reports the damaged kids of the page tree the reader left
+// out, in the order the tree lists them. The pages below them are missing from
+// [Reader.PageCount], [Merge] and [Split], and from every page-numbered read.
+// Returns an empty slice when the whole tree reads. A kid too large to read
+// under the reader's limits is sound and left out of nothing: it fails this
+// call and those, with a [LimitError], and so does a tree nested deeper than
+// 256 levels, with [ErrMalformedPDF]. A kid in a stream that cannot be
+// decrypted is listed, and fails [Merge] and [Split] ([ErrMalformedPDF]).
 //
 // The walk is the one every page read shares, run once. The slice is the
 // caller's. Safe for concurrent use.

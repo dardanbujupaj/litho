@@ -23,8 +23,7 @@ type UnreadablePage struct {
 	// ObjectNum is the object number of the kid, 0 for one written directly
 	// in its parent's /Kids array.
 	ObjectNum int `json:"objectNum"`
-	// Reason says, in a stable sentence, what kept the kid from reading:
-	// the damage, or a depth past the one the page tree is walked to.
+	// Reason says, in a stable sentence, what kept the kid from reading.
 	Reason string `json:"reason"`
 }
 

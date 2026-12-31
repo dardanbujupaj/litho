@@ -4052,6 +4052,10 @@ func (w *Writer) remediate(
 		return nil, err
 	}
 	defer release()
+	// The repairs would leave the pages past the depth as they are.
+	if _, err := w.reader.resolvePages(ctx); errors.Is(err, document.ErrPageTreeTooDeep) {
+		return nil, err
+	}
 	if target.begin != nil {
 		target.begin()
 	}

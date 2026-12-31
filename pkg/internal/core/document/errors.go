@@ -94,15 +94,17 @@ var (
 	ErrXRefSubsectionSpacing = fmt.Errorf("%w: subsection header spacing", ErrXRefFormat)
 )
 
+// ErrPageTreeTooDeep is returned for a document whose page tree nests past
+// [MaxPageTreeDepth]. The pages down there are sound, so no walk leaves them
+// out.
+var ErrPageTreeTooDeep = fmt.Errorf("page tree nested deeper than %d levels", maxPageTreeDepth)
+
 // Why [ResolvePagesPruned] lists a page tree kid, each a reason of
 // [prunedKidReasons].
 var (
 	// errKidNotADictionary marks a page tree kid that resolves to no
 	// dictionary: ISO 32000-1, 7.7.3 makes every node of the page tree one.
 	errKidNotADictionary = fmt.Errorf("%w: page tree kid is not a dictionary", ErrMalformedPDF)
-
-	// errPageTreeTooDeep marks a kid past [maxPageTreeDepth].
-	errPageTreeTooDeep = fmt.Errorf("page tree nested deeper than %d levels", maxPageTreeDepth)
 
 	// errPageTreeCycle marks a kid that is its own ancestor: ISO 32000-1,
 	// 7.7.3.2 makes the page tree a strict tree.

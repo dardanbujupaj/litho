@@ -221,9 +221,9 @@ Public godoc never mentions the corpus, corpus files, gate cells, measurement co
 Corpus measurements back a decision; they are not the decision. Collect them in a `# Corpus evidence` section, the last block of the doc comment of the unexported declaration that decides, or of the test that locks the behavior. The prose above it reads complete without it.
 
 ```go
-// maxPageTreeDepth caps recursion so a self-referential /Kids chain cannot
-// exhaust the goroutine stack. Anti-DoS guard, not spec-mandated: ISO
-// 32000-1, 7.7.3.2 makes the page tree a strict tree.
+// maxPageTreeDepth caps recursion so a long /Kids chain cannot exhaust the
+// goroutine stack, and what a page inherits, merged anew at each level.
+// Anti-DoS guard, not spec-mandated: ISO 32000-1, 7.7.3.2 sets no depth.
 //
 // # Corpus evidence
 //
