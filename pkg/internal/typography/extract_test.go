@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"math"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -254,6 +255,26 @@ func TestCoalesceElements_MergesSameRun(t *testing.T) {
 	}
 	if got[0].Width != 25 {
 		t.Errorf("width: got %v, want 25", got[0].Width)
+	}
+}
+
+// TestCoalesceElements_LongRun pins that a run of many glyphs keeps the text of
+// each, at a cost that follows their number.
+func TestCoalesceElements_LongRun(t *testing.T) {
+	const glyphs = 20000
+	in := make([]models.TextElement, glyphs)
+	for i := range in {
+		in[i] = models.TextElement{Text: string(rune('a' + i%3)), X: 6 * float64(i), Width: 6, FontSize: 12, SpaceWidth: 4}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := CoalesceElements(t.Context(), in)
+	runtime.ReadMemStats(&after)
+	if len(got) != 1 || len(got[0].Text) != glyphs || got[0].Text[:6] != "abcabc" {
+		t.Errorf("got %d runs, want one of %d glyphs", len(got), glyphs)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > glyphs*1024 {
+		t.Errorf("%d glyphs took %d bytes", glyphs, took)
 	}
 }
 

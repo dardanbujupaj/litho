@@ -1194,17 +1194,20 @@ func coalesceTextElements(ctx context.Context, in []models.TextElement) []models
 	}
 	out := make([]models.TextElement, 0, len(in))
 	out = append(out, in[0])
+	first := 0 // the element the run at the end of out starts at
 	for i := 1; i < len(in); i++ {
 		if i%coalesceCancelStride == 0 && ctx.Err() != nil {
+			out[len(out)-1].Text = joinedText(in[first:i])
 			return append(out, in[i:]...)
 		}
 		last := &out[len(out)-1]
 		next := in[i]
 		if !canMergeTextElements(*last, next) {
+			last.Text = joinedText(in[first:i])
 			out = append(out, next)
+			first = i
 			continue
 		}
-		last.Text += next.Text
 		last.InkBox = [4]float64{
 			min(last.InkBox[0], next.InkBox[0]), min(last.InkBox[1], next.InkBox[1]),
 			max(last.InkBox[2], next.InkBox[2]), max(last.InkBox[3], next.InkBox[3]),
@@ -1217,7 +1220,26 @@ func coalesceTextElements(ctx context.Context, in []models.TextElement) []models
 		dy := (next.Y + float64(next.Width*dirY)) - last.Y
 		last.Width = float64(dx*dirX) + float64(dy*dirY)
 	}
+	out[len(out)-1].Text = joinedText(in[first:])
 	return out
+}
+
+// joinedText returns the text of the elements of a run, which holds one at
+// least.
+func joinedText(run []models.TextElement) string {
+	if len(run) == 1 {
+		return run[0].Text
+	}
+	size := 0
+	for i := range run {
+		size += len(run[i].Text)
+	}
+	var b strings.Builder
+	b.Grow(size)
+	for i := range run {
+		b.WriteString(run[i].Text)
+	}
+	return b.String()
 }
 
 // canMergeTextElements reports whether two consecutive per-glyph
