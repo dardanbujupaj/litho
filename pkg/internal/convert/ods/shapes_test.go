@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -27,7 +28,7 @@ func TestParseTransform(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.in, func(t *testing.T) {
-			m, ok := parseTransform(tc.in)
+			m, ok := odf.ParseTransform(tc.in)
 			if ok != tc.ok {
 				t.Fatalf("ok = %v, want %v", ok, tc.ok)
 			}
@@ -46,7 +47,7 @@ func FuzzParseTransform(f *testing.F) {
 	f.Add("rotate (0.5) translate (1cm 2cm)")
 	f.Add("skewX (0.1) rotate (")
 	f.Fuzz(func(t *testing.T, s string) {
-		parseTransform(s)
+		odf.ParseTransform(s)
 	})
 }
 

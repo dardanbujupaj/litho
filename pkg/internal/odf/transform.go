@@ -1,4 +1,4 @@
-package ods
+package odf
 
 import (
 	"math"
@@ -7,31 +7,30 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
-	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxTransformNumber bounds the magnitude of a draw:transform number read:
-// 1e9. Anti-DoS guard, not spec-mandated: it keeps the composition of
-// an operation finite, and a sheet's coordinates stay
-// under a million points.
+// maxTransformNumber bounds the magnitude of a number of a draw:transform
+// read. Anti-DoS guard, not spec-mandated: a billion is far past any angle,
+// scale or length a page shows, and keeps the transform of the few
+// operations a shape takes finite.
 const maxTransformNumber = 1e9
 
-// parseTransform parses a draw:transform (ODF 1.4, Part 3, 19.228): a list
+// ParseTransform parses a draw:transform (ODF 1.4, Part 3, 19.228): a list
 // of rotate, scale, translate, skewX, skewY and matrix operations, applied
-// in the order they are listed, as Calc applies them. A rotate angle is
-// in radians, counterclockwise on the page, as ODF 1.4 states and Calc
-// writes and reads it; ODF 1.3 said degrees. translate and the matrix's
-// translation are ODF lengths. It returns the composed transform and
-// whether it parsed.
+// in the order they are listed, as LibreOffice applies them. A rotate or
+// skew angle is in radians, as ODF 1.4 states and LibreOffice writes and
+// reads it (ODF 1.3 said degrees), counterclockwise on the page; translate
+// and the matrix's translation are ODF lengths. A positive skew angle leans
+// a shape's top to the right of its bottom on the page. It returns the
+// composed transform and whether it parsed to finite numbers.
 //
 // # Corpus evidence
 //
-//   - probe, odp: a positive skew angle leans a shape's top right of its
-//     bottom on the page, y pointing down, as the counterclockwise rotate
-//     turns it, in the pinned LibreOffice's Impress, whose drawing layer
-//     Calc shares.
-func parseTransform(s string) (typeset.Matrix, bool) {
+//   - probe, odp: skewX (0.5) on a 4 cm square moves its bottom edge tan
+//     0.5 times its height, 2.2 cm, left of its top edge in the pinned
+//     LibreOffice's Impress, whose drawing layer Calc shares.
+func ParseTransform(s string) (typeset.Matrix, bool) {
 	m := typeset.Identity
 	rest := strings.TrimSpace(s)
 	for rest != "" {
@@ -48,7 +47,7 @@ func parseTransform(s string) (typeset.Matrix, bool) {
 				return 0, false
 			}
 			if length {
-				if v, ok := odf.Length(args[i]); ok {
+				if v, ok := Length(args[i]); ok {
 					return v, true
 				}
 			}
@@ -111,6 +110,9 @@ func parseTransform(s string) (typeset.Matrix, bool) {
 			return m, false
 		}
 		m = m.Then(op)
+		if !numeric.Finite(m.A + m.B + m.C + m.D + m.E + m.F) {
+			return typeset.Identity, false
+		}
 	}
 	return m, true
 }

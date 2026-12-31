@@ -223,13 +223,12 @@ func (r *reader) placementOf(el *odf.Element, def *typeset.Rect) placement {
 	if tr == "" {
 		return placement{box: typeset.Rect{X: x, Y: y, Width: w, Height: h}}
 	}
-	m, _, ok := parseTransform(tr)
+	m, ok := odf.ParseTransform(tr)
 	if !ok {
 		r.warn("transform", warn.ContentUnsupported, warn.Approximated, "a draw:transform that does not parse is not applied")
 		return placement{box: typeset.Rect{X: x, Y: y, Width: w, Height: h}}
 	}
-	m = m.mul(translation(x, y))
-	return m.place(w, h)
+	return place(typeset.Translate(x, y).Then(m), w, h)
 }
 
 // frame reads a draw:frame (ODF 1.3, Part 3, 10.4.2) from the first of
