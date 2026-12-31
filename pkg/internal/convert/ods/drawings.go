@@ -345,12 +345,12 @@ func (r *reader) liveValues(ref string, visible bool) []chart.Value {
 		return nil
 	}
 	if visible {
-		if out := sheet.ChartVisibleValues(limits.BudgetFrom(r.ctx), sh, rg); out != nil {
+		if out := sheet.ChartVisibleValues(r.ctx, sh, rg); out != nil {
 			return out
 		}
 		return []chart.Value{}
 	}
-	return sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, rg)
+	return sheet.ChartValues(r.ctx, sh, rg)
 }
 
 // liveGrid returns the cells of the range ref of rows and columns row by
@@ -363,7 +363,7 @@ func (r *reader) liveGrid(ref string, visible bool) [][]chart.Value {
 		return nil
 	}
 	rows, cols := rg.LastRow-rg.FirstRow+1, rg.LastColumn-rg.FirstColumn+1
-	vals := sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, rg)
+	vals := sheet.ChartValues(r.ctx, sh, rg)
 	if int64(len(vals)) != int64(rows)*int64(cols) || visible && len(r.visibleValues(sh, rg)) != len(vals) {
 		return nil
 	}
@@ -377,8 +377,7 @@ func (r *reader) liveGrid(ref string, visible bool) [][]chart.Value {
 // visibleValues is [sheet.ChartVisibleValues] for a caller that only
 // counts them.
 func (r *reader) visibleValues(sh *sheet.Sheet, rg sheet.Range) []chart.Value {
-	mem := limits.BudgetFrom(r.ctx)
-	return sheet.ReleaseChartValues(mem, sheet.ChartVisibleValues(mem, sh, rg))
+	return sheet.ReleaseChartValues(limits.BudgetFrom(r.ctx), sheet.ChartVisibleValues(r.ctx, sh, rg))
 }
 
 // rangeValues returns the values of the cells the cell range address ref
@@ -391,7 +390,7 @@ func (r *reader) rangeValues(ref string) []chart.Value {
 	if !ok {
 		return nil
 	}
-	return sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, rg)
+	return sheet.ChartValues(r.ctx, sh, rg)
 }
 
 // cellRange returns the sheet and the cells a cell range address names,

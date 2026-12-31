@@ -1,6 +1,7 @@
 package sheet
 
 import (
+	"context"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -15,7 +16,7 @@ func TestChartValues_ReadsTheCellsRowByRow(t *testing.T) {
 		{Index: 1, Cells: []Cell{{Column: 1, Value: Value{Kind: Number, Number: 2.5}}}},
 		{Index: 3, Cells: []Cell{{Column: 1, Value: Value{Kind: Text, Text: "x"}}, {Column: 2, Value: Value{Kind: Bool, Number: 1}}}},
 	}}
-	got := ChartValues(nil, sh, Range{FirstRow: 1, FirstColumn: 1, LastRow: 3, LastColumn: 2})
+	got := ChartValues(t.Context(), sh, Range{FirstRow: 1, FirstColumn: 1, LastRow: 3, LastColumn: 2})
 	want := []chart.Value{chart.Num(2.5), {}, {}, {}, {Kind: chart.Text, Text: "x"}, chart.Num(1)}
 	if len(got) != len(want) {
 		t.Fatalf("got %d values, want %d: %v", len(got), len(want), got)
@@ -103,7 +104,7 @@ func TestChartValues_PassesOverHiddenStretches(t *testing.T) {
 			start := time.Now()
 			var got []chart.Value
 			for range tc.calls {
-				got = ChartVisibleValues(nil, tc.sh, tc.rg)
+				got = ChartVisibleValues(t.Context(), tc.sh, tc.rg)
 			}
 			if d := time.Since(start); d > testlimit.Duration(2*time.Second) {
 				t.Fatalf("%d reads took %v", tc.calls, d)
@@ -173,7 +174,7 @@ func TestChartValues_SameAsCellByCell(t *testing.T) {
 		r0, c0 := rnd.IntN(12), rnd.IntN(12)
 		rg := Range{FirstRow: r0, FirstColumn: c0, LastRow: r0 + rnd.IntN(12-r0), LastColumn: c0 + rnd.IntN(12-c0)}
 		for _, visible := range []bool{false, true} {
-			if got, want := chartValues(nil, sh, rg, visible), naive(sh, rg, visible); !slices.Equal(got, want) {
+			if got, want := chartValues(t.Context(), sh, rg, visible), naive(sh, rg, visible); !slices.Equal(got, want) {
 				t.Fatalf("%+v visible %v: got %v, want %v", rg, visible, got, want)
 			}
 		}
@@ -198,10 +199,47 @@ func TestColumnShown(t *testing.T) {
 // hidden, and both its cells when hidden ones count.
 func TestChartValues_HiddenColumns(t *testing.T) {
 	sh := &Sheet{Columns: []Column{{First: 0, Last: 1, Hidden: true}}, Rows: []Row{{Index: 0, Cells: []Cell{{Value: Value{Kind: Number, Number: 1}}}}}}
-	if got := chartValues(nil, sh, Range{LastRow: maxRows - 2, LastColumn: 1}, true); got != nil {
+	if got := chartValues(t.Context(), sh, Range{LastRow: maxRows - 2, LastColumn: 1}, true); got != nil {
 		t.Errorf("%d values, want none", len(got))
 	}
-	if got := chartValues(nil, sh, Range{LastColumn: 1}, false); len(got) != 2 {
+	if got := chartValues(t.Context(), sh, Range{LastColumn: 1}, false); len(got) != 2 {
 		t.Errorf("%d values with the hidden ones, want 2", len(got))
+	}
+}
+
+// checkedCtx is a context that is done after left more looks at its error.
+type checkedCtx struct {
+	context.Context
+	left int
+}
+
+func (c *checkedCtx) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestChartValues_StopsOnCancel checks that a range is left once the context
+// is done, among its values or in a long stretch of hidden rows.
+func TestChartValues_StopsOnCancel(t *testing.T) {
+	t.Parallel()
+	const rows = 2 * chartValueChunk
+	hidden := &Sheet{}
+	for i := range rows {
+		hidden.Rows = append(hidden.Rows, Row{Index: i, Hidden: i > 0 && i < rows-1})
+	}
+	for _, tc := range []struct {
+		name string
+		sh   *Sheet
+		rg   Range
+	}{
+		{"values", &Sheet{}, Range{LastColumn: 2*chartValueChunk - 1}},
+		{"hidden rows", hidden, Range{LastRow: rows - 1}},
+	} {
+		ctx := &checkedCtx{Context: t.Context(), left: 1}
+		if got := chartValues(ctx, tc.sh, tc.rg, true); got != nil {
+			t.Errorf("%s: %d values, want none", tc.name, len(got))
+		}
 	}
 }

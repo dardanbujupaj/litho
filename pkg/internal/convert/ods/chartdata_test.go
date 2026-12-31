@@ -22,7 +22,7 @@ func TestChartData_ReadsARangeOnceAndChargesIt(t *testing.T) {
 	sh := &sheet.Sheet{Name: "S"}
 	r.doc = &sheet.Document{Sheets: []*sheet.Sheet{sh}}
 	values := func(rows int) []chart.Value {
-		return sheet.ChartValues(mem, sh, sheet.Range{LastRow: rows - 1})
+		return sheet.ChartValues(ctx, sh, sheet.Range{LastRow: rows - 1})
 	}
 	reads := 0
 	k := chartRange{ref: "S.A1:S.A100"}

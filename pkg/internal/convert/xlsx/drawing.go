@@ -200,9 +200,9 @@ func (r *reader) cellValues(ref string, visible bool) []chart.Value {
 		}
 		area = r.withoutTotals(sh, area)
 		if visible {
-			out = append(out, sheet.ChartVisibleValues(limits.BudgetFrom(r.ctx), sh, area)...)
+			out = append(out, sheet.ChartVisibleValues(r.ctx, sh, area)...)
 		} else {
-			out = append(out, sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, area)...)
+			out = append(out, sheet.ChartValues(r.ctx, sh, area)...)
 		}
 	}
 	return out
@@ -264,7 +264,7 @@ func (r *reader) rangeValues(ref string) []chart.Value {
 			if sh.Name != name || name == "" {
 				continue
 			}
-			out = append(out, sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, r.withoutTotals(sh, area))...)
+			out = append(out, sheet.ChartValues(r.ctx, sh, r.withoutTotals(sh, area))...)
 			break
 		}
 	}
