@@ -26,9 +26,9 @@
 // so the table is tagged Table, TR, TH and TD.
 //
 // Gotenberg's Chromium Markdown route renders its files by the same library
-// at its defaults, markdown.ToHTML(src, nil, nil), before it sanitises the
-// HTML (see Raw HTML below): the same Markdown is the same HTML tree but for
-// the first number of a list and for text between two dollar signs.
+// before it sanitises the HTML (see Raw HTML below): the same Markdown is the
+// same HTML tree but for a formula between two dollar signs, which that route
+// marks for the page's MathJax and this package leaves as written.
 //
 // # Template
 //
