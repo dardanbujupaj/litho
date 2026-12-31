@@ -499,7 +499,7 @@ func hiddenOptionalContent(ctx context.Context, doc *document.Document, ocp ast.
 		return hidden
 	}
 
-	if base, ok := config["BaseState"].(ast.PdfName); ok && base == "OFF" {
+	if nameAllocFirst(ctx, nil, doc, config["BaseState"]) == "OFF" {
 		on := optionalContentRefs(ctx, doc, config["ON"])
 		for _, group := range groups {
 			if ref, ok := group.(ast.PdfIndirectRef); ok && !on[ref.ObjectNum] {

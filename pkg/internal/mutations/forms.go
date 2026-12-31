@@ -1350,9 +1350,9 @@ func resolveWidgetAppearance(ctx context.Context, doc *document.Document, alloc 
 		if s, ok := resolved.(ast.PdfStream); ok {
 			apStream = s
 		} else if stateDict, ok := resolved.(ast.PdfDict); ok {
-			asName := ast.PdfName("Off")
-			if as, ok := annotDict["AS"].(ast.PdfName); ok {
-				asName = as
+			asName := nameAllocFirst(ctx, alloc, doc, annotDict["AS"])
+			if asName == "" {
+				asName = "Off"
 			}
 			if stateObj, ok := stateDict[asName]; ok {
 				resolved2, err := resolveAllocFirst(ctx, alloc, doc, stateObj)

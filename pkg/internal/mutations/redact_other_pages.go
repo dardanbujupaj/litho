@@ -165,7 +165,7 @@ func (w *pageDrawWalk) resources(ctx context.Context, obj ast.PdfObject, depth i
 	for _, key := range []ast.PdfName{"XObject", "Pattern"} {
 		sub := w.subDict(ctx, res[key])
 		for _, name := range slices.Sorted(maps.Keys(sub)) {
-			w.drawnStream(ctx, sub[name], depth, isContentStreamDict)
+			w.drawnStream(ctx, sub[name], depth, func(dict ast.PdfDict) bool { return isContentStreamDict(ctx, w.alloc, w.doc, dict) })
 		}
 	}
 	fonts := w.subDict(ctx, res["Font"])
@@ -175,7 +175,7 @@ func (w *pageDrawWalk) resources(ctx context.Context, obj ast.PdfObject, depth i
 			continue
 		}
 		font := w.dict(ctx, entry)
-		if subtype, _ := font["Subtype"].(ast.PdfName); subtype != "Type3" {
+		if nameAllocFirst(ctx, w.alloc, w.doc, font["Subtype"]) != "Type3" {
 			continue
 		}
 		for _, proc := range w.subDict(ctx, font["CharProcs"]) {

@@ -634,7 +634,7 @@ func (w *scanWalk) scanDestsKeys(ctx context.Context, catalogNum int, catalog as
 // raises the stream budget to edit a heavy page can then scan that page too.
 func (w *scanWalk) scanStreamData(ctx context.Context, objNum int, stream ast.PdfStream) {
 	limit := limits.MaxPageContentBytes(w.doc.Limits())
-	if w.imageDataSkipped(objNum, stream) {
+	if w.imageDataSkipped(ctx, objNum, stream) {
 		w.scanStoredTail(ctx, objNum, stream, limit)
 		return
 	}
@@ -644,7 +644,7 @@ func (w *scanWalk) scanStreamData(ctx context.Context, objNum int, stream ast.Pd
 		return
 	}
 
-	if w.contents[objNum] || isContentStreamDict(stream.Dict) {
+	if w.contents[objNum] || isContentStreamDict(ctx, w.alloc, w.doc, stream.Dict) {
 		w.matchContentBytes(ctx, objNum, stream, data)
 		w.scanContentStrings(ctx, objNum, data)
 	} else {

@@ -12,12 +12,12 @@ import (
 // mask (8.9.6.3, 11.6.5.2) and a page thumbnail (12.3.4) are image XObjects
 // too. A dictionary whose /Type names something else contradicts itself and is
 // not trusted to be one.
-func isImageXObjectDict(dict ast.PdfDict) bool {
-	if subtype, _ := dict["Subtype"].(ast.PdfName); subtype != "Image" {
+func (w *scanWalk) isImageXObjectDict(ctx context.Context, dict ast.PdfDict) bool {
+	if nameAllocFirst(ctx, w.alloc, w.doc, dict["Subtype"]) != "Image" {
 		return false
 	}
-	typ, hasType := dict["Type"].(ast.PdfName)
-	return !hasType || typ == "XObject"
+	typ := nameAllocFirst(ctx, w.alloc, w.doc, dict["Type"])
+	return typ == "" || typ == "XObject"
 }
 
 // imageDataSkipped reports whether the decoded data of an image XObject is
@@ -69,8 +69,8 @@ func isImageXObjectDict(dict ast.PdfDict) bool {
 //   - govdocs/pdf, timed back to back at load 10: the scan decoded every image,
 //     so Redact and WriteTo over 3,273 redactions took 510 s instead of
 //     1,024 s, the 95th percentile 504 ms instead of 1,153.
-func (w *scanWalk) imageDataSkipped(objNum int, stream ast.PdfStream) bool {
-	if !isImageXObjectDict(stream.Dict) || w.contents[objNum] || w.readAsData[objNum] {
+func (w *scanWalk) imageDataSkipped(ctx context.Context, objNum int, stream ast.PdfStream) bool {
+	if !w.isImageXObjectDict(ctx, stream.Dict) || w.contents[objNum] || w.readAsData[objNum] {
 		return false
 	}
 	w.images[objNum] = stream

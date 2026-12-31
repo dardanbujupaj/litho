@@ -13,8 +13,8 @@ import (
 
 // optionalContentPagePDF builds a one-page document drawing two optional
 // content groups, Visible<suffix> and Hidden<suffix>, whose default
-// configuration is config. A config of "" leaves the catalog without
-// /OCProperties.
+// configuration is config, which may name object 7, the name /OFF. A config of
+// "" leaves the catalog without /OCProperties.
 func optionalContentPagePDF(suffix, config string) []byte {
 	const content = "/OC /MCvis BDC BT ET EMC /OC /MChid BDC BT ET EMC\n"
 	catalog := "<< /Type /Catalog /Pages 2 0 R >>"
@@ -29,6 +29,7 @@ func optionalContentPagePDF(suffix, config string) []byte {
 		fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(content), content),
 		"<< /Type /OCG /Name (Visible" + suffix + ") >>",
 		"<< /Type /OCG /Name (Hidden" + suffix + ") >>",
+		"/OFF",
 	})
 }
 
@@ -68,7 +69,8 @@ func readOptionalContentState(t *testing.T, data []byte) optionalContentState {
 		return out
 	}
 	listed, on, off, order := refs(ocp["OCGs"]), refs(config["ON"]), refs(config["OFF"]), refs(config["Order"])
-	baseOff := config["BaseState"] == ast.PdfName("OFF")
+	base, _ := document.ResolveName(ctx, doc, config["BaseState"])
+	baseOff := base == "OFF"
 	var state optionalContentState
 	if name, err := document.ResolveString(ctx, doc, config["Name"]); err == nil {
 		state.name = document.DecodePdfString(name)
@@ -130,6 +132,12 @@ func TestInsertPages_CarriesTheOptionalContentOfTheInsertedPages(t *testing.T) {
 		},
 		{
 			"target shows by list", "<< /Name (Base) /BaseState /OFF /ON [5 0 R] /Order [5 0 R 6 0 R] >>", hiding,
+			optionalContentState{name: "Base", shown: []string{"VisibleS", "VisibleT"}, hidden: []string{"HiddenS", "HiddenT"}, ordered: true},
+		},
+		{
+			"base state written as a reference",
+			"<< /Name (Base) /BaseState 7 0 R /ON [5 0 R] /Order [5 0 R 6 0 R] >>",
+			"<< /Name (Base) /BaseState 7 0 R /ON [5 0 R] /Order [5 0 R 6 0 R] >>",
 			optionalContentState{name: "Base", shown: []string{"VisibleS", "VisibleT"}, hidden: []string{"HiddenS", "HiddenT"}, ordered: true},
 		},
 		{

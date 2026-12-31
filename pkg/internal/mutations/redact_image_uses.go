@@ -640,7 +640,7 @@ func formResourceTargets(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 			if !ok {
 				continue
 			}
-			if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype != "Form" {
+			if nameAllocFirst(ctx, alloc, doc, stream.Dict["Subtype"]) != "Form" {
 				continue
 			}
 			childRes := resources
@@ -798,7 +798,7 @@ func resourcesNameTarget(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 			return true
 		}
 		if stream, ok := obj.(ast.PdfStream); ok {
-			if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype == "Form" {
+			if nameAllocFirst(ctx, alloc, doc, stream.Dict["Subtype"]) == "Form" {
 				return true
 			}
 		}

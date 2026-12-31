@@ -224,6 +224,17 @@ func fieldParentAllocFirst(ctx context.Context, alloc *writer.ObjAllocator, doc 
 	})
 }
 
+// nameAllocFirst returns the name obj resolves to as [resolveAllocFirst] reads
+// it, "" when it is no name or does not resolve.
+func nameAllocFirst(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject) ast.PdfName {
+	resolved, err := resolveAllocFirst(ctx, alloc, doc, obj)
+	if err != nil {
+		return ""
+	}
+	name, _ := resolved.(ast.PdfName)
+	return name
+}
+
 // resolveArrayAllocFirst resolves obj to an array as [document.ResolveArray]
 // does, preferring the object alloc has queued at its number.
 func resolveArrayAllocFirst(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject) (ast.PdfArray, error) {

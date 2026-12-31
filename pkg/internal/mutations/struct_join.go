@@ -199,12 +199,7 @@ func (t *structOutput) nameOf(ctx context.Context, obj ast.PdfObject) ast.PdfNam
 // nameOf returns the name one of s's objects resolves to, "" when it is no
 // name.
 func (s *structSource) nameOf(ctx context.Context, obj ast.PdfObject) ast.PdfName {
-	resolved, err := resolveAllocFirst(ctx, s.view, s.doc, obj)
-	if err != nil {
-		return ""
-	}
-	name, _ := resolved.(ast.PdfName)
-	return name
+	return nameAllocFirst(ctx, s.view, s.doc, obj)
 }
 
 // uniqueName returns name with the lowest suffix "_2", "_3" and so on that

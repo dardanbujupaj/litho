@@ -324,7 +324,7 @@ func stagedOutlinePage(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 		if err != nil || action == nil {
 			return 0
 		}
-		if s, _ := action["S"].(ast.PdfName); s != "GoTo" {
+		if nameAllocFirst(ctx, alloc, doc, action["S"]) != "GoTo" {
 			return 0
 		}
 		dest = action["D"]

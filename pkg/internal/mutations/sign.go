@@ -715,7 +715,7 @@ func pageWidgetFieldNames(ctx context.Context, alloc *writer.ObjAllocator, doc *
 			if err != nil || annot == nil {
 				continue
 			}
-			if subtype, _ := annot["Subtype"].(ast.PdfName); subtype != "Widget" {
+			if nameAllocFirst(ctx, alloc, doc, annot["Subtype"]) != "Widget" {
 				continue
 			}
 			if path := places.of(annotObj); path != nil {

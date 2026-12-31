@@ -107,7 +107,8 @@ func removeRegionAnnotations(
 			// Not an annotation this can read, so not one it can place.
 			return regionAnnotations{}, fmt.Errorf("%w: an entry of /Annots", ErrAnnotationNotPlaceable)
 		}
-		drop.dicts[i] = annot
+		subtype := nameAllocFirst(ctx, alloc, doc, annot["Subtype"])
+		drop.dicts[i], drop.subtypes[i] = annot, subtype
 
 		place, ok, err := annotZones(ctx, doc, annot, page.Rotate)
 		if err != nil {
@@ -120,7 +121,6 @@ func removeRegionAnnotations(
 		if !selected {
 			continue
 		}
-		subtype, _ := annot["Subtype"].(ast.PdfName)
 		if !contained {
 			switch {
 			case subtype == "Popup":
@@ -194,6 +194,7 @@ func RemoveAnnotations(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 		if drop.dicts[i], err = resolveDictAllocFirst(ctx, alloc, doc, entry); err != nil {
 			return nil, fmt.Errorf("resolving annotation %d: %w", i, err)
 		}
+		drop.subtypes[i] = nameAllocFirst(ctx, alloc, doc, drop.dicts[i]["Subtype"])
 	}
 	for _, i := range indices {
 		if i < 0 || i >= len(annots) || drop.dicts[i] == nil {
@@ -212,6 +213,8 @@ type annotDrop struct {
 	annots ast.PdfArray
 	// dicts holds each annotation's dictionary, read alloc-first, by index.
 	dicts []ast.PdfDict
+	// subtypes holds each annotation's /Subtype, by index.
+	subtypes []ast.PdfName
 	// gone marks, by index, the annotations removed.
 	gone []bool
 	// replaced holds, by index, the dictionary an annotation written directly
@@ -226,6 +229,7 @@ func newAnnotDrop(annots ast.PdfArray) *annotDrop {
 	return &annotDrop{
 		annots:   annots,
 		dicts:    make([]ast.PdfDict, len(annots)),
+		subtypes: make([]ast.PdfName, len(annots)),
 		gone:     make([]bool, len(annots)),
 		replaced: make(map[int]ast.PdfDict),
 	}
@@ -235,7 +239,7 @@ func newAnnotDrop(annots ast.PdfArray) *annotDrop {
 // leaves.
 func (d *annotDrop) mark(i int) error {
 	entry, annot := d.annots[i], d.dicts[i]
-	if subtype, _ := annot["Subtype"].(ast.PdfName); subtype == "Widget" {
+	if d.subtypes[i] == "Widget" {
 		// A widget carrying /Parent is a kid of a field that lives on above
 		// it. Detaching one means pruning that parent's /Kids and deciding
 		// what becomes of a field whose kids all went, so it still refuses.
@@ -268,7 +272,7 @@ func (d *annotDrop) mark(i int) error {
 // cascadePopups removes the pop-up of each annotation removed.
 func (d *annotDrop) cascadePopups() {
 	for i := range d.annots {
-		if !d.gone[i] && d.dicts[i] != nil && popupOfRemoved(d.annots, d.dicts, d.gone, i) {
+		if !d.gone[i] && d.subtypes[i] == "Popup" && popupOfRemoved(d.annots, d.dicts, d.gone, i) {
 			d.gone[i] = true
 		}
 	}
@@ -334,14 +338,11 @@ func (d *annotDrop) write(ctx context.Context, alloc *writer.ObjAllocator, doc *
 	return removed, nil
 }
 
-// popupOfRemoved reports whether the annotation at index i of annots is the
-// pop-up of one the redaction removes (gone): it names that annotation as its
+// popupOfRemoved reports whether the pop-up annotation at index i of annots is
+// that of one the redaction removes (gone): it names that annotation as its
 // /Parent, or that annotation names it as its /Popup (ISO 32000-1, 12.5.6.14,
 // Table 183, and 12.5.6.2, Table 170).
 func popupOfRemoved(annots ast.PdfArray, dicts []ast.PdfDict, gone []bool, i int) bool {
-	if subtype, _ := dicts[i]["Subtype"].(ast.PdfName); subtype != "Popup" {
-		return false
-	}
 	if parent, ok := dicts[i]["Parent"].(ast.PdfIndirectRef); ok && removedRef(annots, gone, parent) {
 		return true
 	}

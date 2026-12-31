@@ -60,10 +60,10 @@ const pdfHeaderScanLen = 1024
 // scanBlob looks for the tokens in the decoded bytes of one stream, as
 // [scanWalk.matchBytes] compares them, and reads into the container they
 // are, if any (see [scanWalk.scanContainer]), unless the data is a page's
-// content stream or dict says it is something else (see [holdsNoContainer]).
+// content stream or dict says it is something else (see [scanWalk.holdsNoContainer]).
 func (w *scanWalk) scanBlob(ctx context.Context, objNum int, dict ast.PdfDict, data []byte) {
 	w.matchBytes(objNum, data, "stream")
-	if holdsNoContainer(dict) || w.contents[objNum] {
+	if w.holdsNoContainer(ctx, dict) || w.contents[objNum] {
 		return
 	}
 	depth, _ := ctx.Value(nestedScanDepthKey{}).(int)
@@ -84,11 +84,11 @@ func (w *scanWalk) scanBlob(ctx context.Context, objNum int, dict ast.PdfDict, d
 //     page about the file format. Redacting a band of it refused with one
 //     object unread: the content stream the redaction wrote for the page,
 //     opened as an attached PDF because the header sat in its first bytes.
-func holdsNoContainer(dict ast.PdfDict) bool {
-	if subtype, _ := dict["Subtype"].(ast.PdfName); subtype == "Image" {
+func (w *scanWalk) holdsNoContainer(ctx context.Context, dict ast.PdfDict) bool {
+	if nameAllocFirst(ctx, w.alloc, w.doc, dict["Subtype"]) == "Image" {
 		return true
 	}
-	return isContentStreamDict(dict)
+	return isContentStreamDict(ctx, w.alloc, w.doc, dict)
 }
 
 // matchBytes records a hit at objNum for each token data holds, spelled in

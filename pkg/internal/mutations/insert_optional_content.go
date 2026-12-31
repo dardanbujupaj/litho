@@ -149,7 +149,7 @@ func joinOptionalContentConfig(ctx context.Context, alloc *writer.ObjAllocator, 
 	if _, ordered := config["Order"]; ordered {
 		updated["Order"] = append(arrayCopy(ctx, alloc, doc, config["Order"]), added...)
 	}
-	if base, _ := config["BaseState"].(ast.PdfName); base == "OFF" {
+	if nameAllocFirst(ctx, alloc, doc, config["BaseState"]) == "OFF" {
 		if len(shown) > 0 {
 			updated["ON"] = append(arrayCopy(ctx, alloc, doc, config["ON"]), shown...)
 		}

@@ -83,7 +83,7 @@ func annotTargetsRemoved(ctx context.Context, doc *document.Document, annot ast.
 	if err != nil || action == nil {
 		return false
 	}
-	if subtype, _ := action["S"].(ast.PdfName); subtype != "GoTo" {
+	if nameAllocFirst(ctx, nil, doc, action["S"]) != "GoTo" {
 		return false
 	}
 	return destTargetsRemoved(ctx, doc, action["D"], removed)
@@ -121,7 +121,7 @@ func pruneLinkAnnots(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 			continue
 		}
 		changed = true
-		if subtype, _ := annot["Subtype"].(ast.PdfName); subtype == "Link" {
+		if nameAllocFirst(ctx, nil, doc, annot["Subtype"]) == "Link" {
 			continue
 		}
 		kept = append(kept, stripAnnotDestination(alloc, entry, annot))
@@ -371,7 +371,7 @@ func pageDestOverrides(ctx context.Context, doc *document.Document, keptPages []
 				continue
 			}
 			changed = true
-			if subtype, _ := annot["Subtype"].(ast.PdfName); subtype == "Link" {
+			if nameAllocFirst(ctx, nil, doc, annot["Subtype"]) == "Link" {
 				continue
 			}
 			stripped := maps.Clone(explicit)
@@ -423,7 +423,7 @@ func explicitAnnotDest(ctx context.Context, doc *document.Document, annot ast.Pd
 	if err != nil || action == nil {
 		return annot, false
 	}
-	if subtype, _ := action["S"].(ast.PdfName); subtype != "GoTo" {
+	if nameAllocFirst(ctx, nil, doc, action["S"]) != "GoTo" {
 		return annot, false
 	}
 	dest, ok := explicitDest(ctx, doc, action["D"], names)
@@ -551,7 +551,7 @@ func outlineTargetsRemoved(ctx context.Context, alloc *writer.ObjAllocator, doc 
 	if err != nil || action == nil {
 		return false
 	}
-	if subtype, _ := action["S"].(ast.PdfName); subtype != "GoTo" {
+	if nameAllocFirst(ctx, alloc, doc, action["S"]) != "GoTo" {
 		return false
 	}
 	return destTargetsRemoved(ctx, doc, action["D"], numbersIn(removed))
@@ -655,7 +655,7 @@ func pruneCatalogDestinations(
 		targets := destTargetsRemoved(ctx, doc, openAction, numbersIn(removed))
 		if !targets {
 			if action, err := resolveDictAllocFirst(ctx, alloc, doc, openAction); err == nil && action != nil {
-				if subtype, _ := action["S"].(ast.PdfName); subtype == "GoTo" {
+				if nameAllocFirst(ctx, alloc, doc, action["S"]) == "GoTo" {
 					targets = destTargetsRemoved(ctx, doc, action["D"], numbersIn(removed))
 				}
 			}

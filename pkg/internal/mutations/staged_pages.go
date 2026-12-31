@@ -93,10 +93,12 @@ func stagedPage(ctx context.Context, alloc *writer.ObjAllocator, doc *document.D
 		return stagedRectangle(ctx, alloc, doc, dict[key])
 	}
 	page.SetBoxes(box("MediaBox"), box("CropBox"), box("BleedBox"), box("TrimBox"), box("ArtBox"))
-	if rotate, isInt := dict["Rotate"].(ast.PdfInt); isInt {
-		page.Rotate = intconv.Clamp(rotate)
+	if rotate, err := resolveAllocFirst(ctx, alloc, doc, dict["Rotate"]); err == nil {
+		if degrees, isInt := rotate.(ast.PdfInt); isInt {
+			page.Rotate = intconv.Clamp(degrees)
+		}
 	}
-	if v := document.Float(dict["UserUnit"]); v > 0 {
+	if v, _ := resolvedNumber(ctx, alloc, doc, dict["UserUnit"]); v > 0 {
 		page.UserUnit = v
 	}
 	return page

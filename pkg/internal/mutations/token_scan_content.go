@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
@@ -28,7 +29,7 @@ func (w *scanWalk) markPageContents(ctx context.Context, dict ast.PdfDict) {
 		return
 	}
 	_, hasParent := dict["Parent"]
-	if kind, _ := dict["Type"].(ast.PdfName); kind != "Page" && !hasParent {
+	if !hasParent && nameAllocFirst(ctx, w.alloc, w.doc, dict["Type"]) != "Page" {
 		return
 	}
 	switch v := contents.(type) {
@@ -62,14 +63,11 @@ func (w *scanWalk) markPageContents(ctx context.Context, dict ast.PdfDict) {
 //     (1,088 redactions), moves no outcome and no byte of any output: no
 //     sample there spells a removed run.
 func (w *scanWalk) markCharProcs(ctx context.Context, dict ast.PdfDict) {
-	if subtype, _ := dict["Subtype"].(ast.PdfName); subtype != "Type3" {
-		return
-	}
-	if kind, hasType := dict["Type"].(ast.PdfName); hasType && kind != "Font" {
-		return
-	}
 	procs, hasProcs := dict["CharProcs"]
-	if !hasProcs {
+	if !hasProcs || nameAllocFirst(ctx, w.alloc, w.doc, dict["Subtype"]) != "Type3" {
+		return
+	}
+	if kind := nameAllocFirst(ctx, w.alloc, w.doc, dict["Type"]); kind != "" && kind != "Font" {
 		return
 	}
 	for _, entry := range w.liveDict(ctx, procs) {
@@ -144,12 +142,12 @@ func (w *scanWalk) markContent(ctx context.Context, ref ast.PdfIndirectRef) ast.
 // A Type 3 glyph description is a content stream whose dictionary says
 // nothing of it, so it is recognised from the font that names it instead
 // (see [scanWalk.markCharProcs]).
-func isContentStreamDict(dict ast.PdfDict) bool {
-	if subtype, _ := dict["Subtype"].(ast.PdfName); subtype == "Form" {
+func isContentStreamDict(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, dict ast.PdfDict) bool {
+	if nameAllocFirst(ctx, alloc, doc, dict["Subtype"]) == "Form" {
 		return true
 	}
-	kind, isInt := dict["PatternType"].(ast.PdfInt)
-	return isInt && kind == 1
+	kind, _ := resolvedNumber(ctx, alloc, doc, dict["PatternType"])
+	return kind == 1
 }
 
 // scanContentStrings looks for the tokens in the string operands of a content
