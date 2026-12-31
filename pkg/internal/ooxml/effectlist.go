@@ -2,11 +2,14 @@ package ooxml
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/officefx"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // EffectList is an effect list read for drawing: the effects the
@@ -418,4 +421,25 @@ func rectAlign(v string) css.RectAlign {
 		a.Y = 1
 	}
 	return a
+}
+
+// DrawnEffects returns the effects of the shape or the picture whose
+// properties are spPr and whose style reference is style, as
+// [ParseEffectList] reads them under the theme t, nil for none, and reports
+// those litho does not draw.
+func DrawnEffects(spPr, style *Element, t *Theme, report func(code warn.Code, effect warn.Effect, msg string)) *css.OfficeEffects {
+	l := ParseEffectList(spPr, style, t)
+	for _, n := range l.Undrawn {
+		report(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a drawing's %s is not drawn", n))
+	}
+	if p := l.Effects.Preset; p != nil {
+		if _, _, ok := officefx.PresetCopies(p); !ok {
+			report(warn.ContentUnsupported, warn.Omitted, "a drawing's preset shadow "+p.Name+" is not drawn")
+			l.Effects.Preset = nil
+		}
+	}
+	if l.Effects == (css.OfficeEffects{}) {
+		return nil
+	}
+	return &l.Effects
 }

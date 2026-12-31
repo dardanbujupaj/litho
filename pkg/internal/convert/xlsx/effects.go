@@ -32,20 +32,7 @@ import (
 //     prstShdw) of absolutely anchored shapes as vector copies under them,
 //     as PowerPoint prints them ([officefx.PresetCopies]).
 func (r *reader) effectList(spPr, style *ooxml.Element) *css.OfficeEffects {
-	l := ooxml.ParseEffectList(spPr, style, r.theme)
-	for _, n := range l.Undrawn {
-		r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a drawing's %s is not drawn", n))
-	}
-	if p := l.Effects.Preset; p != nil {
-		if _, _, ok := officefx.PresetCopies(p); !ok {
-			r.warn(warn.ContentUnsupported, warn.Omitted, "a drawing's preset shadow "+p.Name+" is not drawn")
-			l.Effects.Preset = nil
-		}
-	}
-	if l.Effects == (css.OfficeEffects{}) {
-		return nil
-	}
-	return &l.Effects
+	return ooxml.DrawnEffects(spPr, style, r.theme, r.warn)
 }
 
 // lateWarnings gathers the warnings of the drawings' effects, which are

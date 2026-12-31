@@ -20,20 +20,7 @@ import (
 // effectLst, 20.1.4.2.7 effectRef), nil for none, and warns of the
 // members litho does not draw.
 func (d *document) effectList(spPr, style *ooxml.Element) *css.OfficeEffects {
-	l := ooxml.ParseEffectList(spPr, style, d.theme)
-	for _, n := range l.Undrawn {
-		d.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a drawing's %s is not drawn", n))
-	}
-	if p := l.Effects.Preset; p != nil {
-		if _, _, ok := officefx.PresetCopies(p); !ok {
-			d.warn(warn.ContentUnsupported, warn.Omitted, "a drawing's preset shadow "+p.Name+" is not drawn")
-			l.Effects.Preset = nil
-		}
-	}
-	if l.Effects == (css.OfficeEffects{}) {
-		return nil
-	}
-	return &l.Effects
+	return ooxml.DrawnEffects(spPr, style, d.theme, d.warn)
 }
 
 // withEffects returns the picture pic with the effects fx drawn around
