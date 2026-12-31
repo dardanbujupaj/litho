@@ -818,6 +818,9 @@ func (e *engine) layoutColumnSet(b *box, s *colSet, cb cblock, y, limit float64,
 				break
 			}
 			cons = pass(r, lo)
+			if e.err != nil {
+				return y, false
+			}
 			if fits() {
 				hi, best, bestFits = lo, lo, true
 				break
@@ -850,6 +853,10 @@ func (e *engine) layoutColumnSet(b *box, s *colSet, cb cblock, y, limit float64,
 			if cons = pass(r, g); fits() {
 				best = g
 			}
+		}
+		if e.err != nil {
+			// A layout that failed leaves the rows it did not reach out.
+			return y, false
 		}
 		if !bestFits || ctx.rows[r].h != best || !fits() {
 			cons = pass(r, best)
