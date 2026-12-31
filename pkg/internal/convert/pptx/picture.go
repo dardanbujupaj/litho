@@ -191,11 +191,7 @@ func stretched(pic *layout.Picture) *layout.Picture {
 // loadPicture decodes the picture the relationship id of part names, once
 // per target, nil with a warning when it cannot be drawn.
 func (r *reader) loadPicture(part, id string) *layout.Picture {
-	rel, ok := r.pkg.RelationshipByID(r.ctx, part, id)
-	if !ok {
-		return nil
-	}
-	return r.pkg.Picture(r.ctx, r.pictures, r.fonts, rel, r.warn, r.stop)
+	return r.pkg.Picture(r.ctx, r.pictures, r.fonts, part, id)
 }
 
 // graphicFrame reads a p:graphicFrame (19.3.1.21): a table, a chart, a

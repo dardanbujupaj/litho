@@ -93,7 +93,10 @@ const backgroundScheme = "word-bg:"
 // from the page's top-left corner, leaving st unchanged when the picture
 // cannot be read.
 func (d *document) tileBackground(st *css.Style, fill *ooxml.Element) {
-	id, _ := fill.AttrNS(ooxml.NSR, "id")
+	id, ok := fill.AttrNS(ooxml.NSR, "id")
+	if !ok {
+		return
+	}
 	pic := d.loadPicture(d.main, id)
 	if pic == nil || pic.Width <= 0 || pic.Height <= 0 {
 		return

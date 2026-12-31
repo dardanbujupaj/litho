@@ -909,7 +909,7 @@ func (w *sheetReader) hyperlinks(e *ooxml.Element) {
 		}
 		target := ""
 		if id, ok := h.AttrNS(ooxml.NSR, "id"); ok {
-			switch rel, ok := r.relationship(w.part, id); {
+			switch rel, ok := r.pkg.RelationshipByID(r.ctx, w.part, id); {
 			case !ok:
 				r.warn(warn.LinkUnresolved, warn.Omitted, "the link of a cell is left out: its target is missing")
 			case rel.External:

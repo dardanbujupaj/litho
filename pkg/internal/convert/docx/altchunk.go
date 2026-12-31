@@ -255,6 +255,7 @@ func (d *document) chunkPackage(kind, name string) (*ooxml.Package, string, bool
 		}
 		return nil, "", false
 	}
+	pkg.ReportTo(d.warn, d.stop)
 	main, err := pkg.MainPart(d.ctx)
 	if d.stop(err) {
 		return nil, "", false

@@ -81,6 +81,33 @@ type Package struct {
 	kept   map[string]parsedPart
 	asked  map[string]bool
 	charts chartMemo
+	// report takes the warnings of what the package cannot give, and stop
+	// says whether an error ends the conversion and keeps it
+	// ([Package.ReportTo]).
+	report func(code warn.Code, effect warn.Effect, msg string)
+	stop   func(error) bool
+}
+
+// ReportTo makes p warn, through report, of the relationships parts that do
+// not parse and of the pictures it cannot give, whichever call meets them; an
+// error stop takes ends the conversion, and is not reported. A package opened
+// from a part of p reports to nothing until it is told to.
+func (p *Package) ReportTo(report func(code warn.Code, effect warn.Effect, msg string), stop func(error) bool) {
+	p.report, p.stop = report, stop
+}
+
+// warn reports a warning, if p has whom to report to.
+func (p *Package) warn(code warn.Code, effect warn.Effect, msg string) {
+	if p.report != nil {
+		p.report(code, effect, msg)
+	}
+}
+
+// fail warns of what err makes p leave out, unless err ends the conversion.
+func (p *Package) fail(err error, code warn.Code, msg string) {
+	if p.stop != nil && !p.stop(err) {
+		p.warn(code, warn.Omitted, msg)
+	}
 }
 
 // parsedPart is what a part was parsed into.
@@ -337,8 +364,9 @@ func (p *Package) readContentTypes(ctx context.Context) error {
 // part sits in a _rels folder beside it), in document order; none when
 // the relationships part is missing. Internal targets are resolved
 // against source. The relationships part is parsed under ctx and its
-// memory budget. Once it parses, later calls return the same list, which
-// the caller must not modify.
+// memory budget, and one that does not parse is reported ([Package.ReportTo]).
+// Once it parses, later calls return the same list, which the caller must not
+// modify.
 func (p *Package) Relationships(ctx context.Context, source string) ([]Relationship, error) {
 	return p.relationships(ctx, source, partKey(source))
 }
@@ -356,6 +384,7 @@ func (p *Package) relationships(ctx context.Context, source, key string) ([]Rela
 	}
 	root, err := p.ParseXML(ctx, relsName, nil)
 	if err != nil {
+		p.fail(err, warn.PartMalformed, fmt.Sprintf("the relationships of %s do not parse; the parts they lead to are left out: %v", warn.Shown(source), err))
 		return nil, err
 	}
 	// Counted first: the list is kept as long as the package, at its size.

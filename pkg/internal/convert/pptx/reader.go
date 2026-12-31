@@ -223,6 +223,7 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 		annotate: opts.Comments == models.CommentsAnnotations,
 		locale:   opts.Locale, printDate: opts.PrintDate, notesPages: opts.Notes != models.NotesHidden,
 	}
+	pkg.ReportTo(r.warn, r.stop)
 	root, err := pkg.ParseXML(ctx, main, understood)
 	if err != nil {
 		return nil, nil, nil, err

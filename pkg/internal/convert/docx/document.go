@@ -435,6 +435,7 @@ func load(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 		settings: settings{defaultTab: 36, math: omml.DefaultSettings()}, shared: css.NewStyles(), tree: &treeHold{mem: limits.BudgetFrom(ctx)},
 		revisions: &revisions{view: opts.TrackedChanges, authors: map[string]int{}, marked: map[*ooxml.Element]bool{}, markEnd: map[*ooxml.Element]bool{}, markStart: map[*ooxml.Element]bool{}, moved: map[*ooxml.Element]bool{}},
 	}
+	pkg.ReportTo(d.warn, d.stop)
 	if d.root, d.dropRoot, err = d.partReleasable(main); err != nil {
 		return nil, fmt.Errorf("reading the main part: %w", err)
 	}

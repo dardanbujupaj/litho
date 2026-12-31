@@ -58,9 +58,7 @@ const eighthPoints = 8
 // anchored to. A comment without text and replies is left out.
 func (r *reader) slideComments(part string, root *ooxml.Element) []slides.Comment {
 	var out []slides.Comment
-	// The slide's relationships have parsed already: its layout was found
-	// through them.
-	rels, _ := r.pkg.Relationships(r.ctx, part)
+	rels, _ := r.pkg.Relationships(r.ctx, part) // the package reports a part that does not parse
 	for _, rel := range rels {
 		if rel.External || !r.pkg.Has(rel.Target) {
 			continue

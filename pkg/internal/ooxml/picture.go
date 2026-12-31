@@ -57,13 +57,19 @@ func PictureFault(err error) (warn.Code, string) {
 	return warn.PictureUnreadable, "does not decode"
 }
 
-// Picture decodes the picture rel targets, once per target: seen holds those
-// decoded. It returns nil for one that cannot be drawn, reported the first
-// time, and for a linked one, which is not read. An error stop takes ends
-// the conversion, and is not reported.
-func (p *Package) Picture(ctx context.Context, seen map[string]*layout.Picture, fonts *text.Fonts, rel Relationship, report func(code warn.Code, effect warn.Effect, msg string), stop func(error) bool) *layout.Picture {
+// Picture decodes the picture the relationship id of part names, once per
+// target: seen holds those decoded. It returns nil for one that cannot be
+// drawn, whose relationship or part is missing or whose file does not decode,
+// and for a linked one, which is not read; each is reported
+// ([Package.ReportTo]), one that does not decode the first time.
+func (p *Package) Picture(ctx context.Context, seen map[string]*layout.Picture, fonts *text.Fonts, part, id string) *layout.Picture {
+	rel, ok := p.RelationshipByID(ctx, part, id)
+	if !ok {
+		p.warn(warn.PictureMissing, warn.Omitted, "a picture whose part is missing is left out")
+		return nil
+	}
 	if rel.External {
-		report(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
+		p.warn(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
 		return nil
 	}
 	if pic, ok := seen[rel.Target]; ok {
@@ -72,22 +78,17 @@ func (p *Package) Picture(ctx context.Context, seen map[string]*layout.Picture, 
 	seen[rel.Target] = nil
 	data, err := p.Read(ctx, rel.Target)
 	if err != nil {
-		if stop(err) {
-			return nil
-		}
-		report(warn.PictureMissing, warn.Omitted, fmt.Sprintf("picture %s cannot be read: %v", warn.Shown(rel.Target), err))
+		p.fail(err, warn.PictureMissing, fmt.Sprintf("picture %s cannot be read: %v", warn.Shown(rel.Target), err))
 		return nil
 	}
 	pic, note, err := DecodePicture(imagefile.Labelled(ctx, "picture "+warn.Shown(rel.Target)), data, fonts, rel.Target)
 	if err != nil {
-		if !stop(err) {
-			code, fate := PictureFault(err)
-			report(code, warn.Omitted, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
-		}
+		code, fate := PictureFault(err)
+		p.fail(err, code, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
 		return nil
 	}
 	if note != "" {
-		report(warn.LimitReached, warn.Approximated, fmt.Sprintf("picture %s is drawn reduced: %s", warn.Shown(rel.Target), note))
+		p.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("picture %s is drawn reduced: %s", warn.Shown(rel.Target), note))
 	}
 	seen[rel.Target] = pic
 	return pic

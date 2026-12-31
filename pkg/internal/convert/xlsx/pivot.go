@@ -76,7 +76,7 @@ func (r *reader) pivotCacheParts(main string, root *ooxml.Element) map[int]strin
 			continue
 		}
 		id, _ := c.AttrNS(ooxml.NSR, "id")
-		rel, ok := r.relationship(main, id)
+		rel, ok := r.pkg.RelationshipByID(r.ctx, main, id)
 		if !ok || rel.External || !r.pkg.Has(rel.Target) {
 			// The pivot tables over it say it is missing.
 			continue
@@ -95,7 +95,8 @@ func (r *reader) pivotCacheParts(main string, root *ooxml.Element) map[int]strin
 func (w *sheetReader) pivotTables() error {
 	r := w.r
 	read := map[string]bool{}
-	for _, rel := range r.relationships(w.part) {
+	rels, _ := r.pkg.Relationships(r.ctx, w.part) // the package reports a part that does not parse
+	for _, rel := range rels {
 		if rel.Type != relPivotTable || rel.External || read[rel.Target] {
 			continue
 		}
@@ -121,7 +122,6 @@ func (w *sheetReader) pivotTables() error {
 		}
 		cachePart := r.pivotCaches[intAttr(root, "cacheId", -1)]
 		if cachePart == "" {
-			r.relationships(rel.Target)
 			cachePart = r.pkg.RelatedPart(r.ctx, rel.Target, relPivotCache)
 		}
 		cache, err := r.pivotCache(cachePart)
@@ -154,7 +154,6 @@ func (r *reader) pivotCache(name string) (*pivotCache, error) {
 		}
 		return nil, err
 	}
-	r.relationships(name)
 	c := &pivotCache{records: r.pkg.RelatedPart(r.ctx, name, relPivotRecords), dummy: -1}
 	if src := root.Child(nsMain, "cacheSource"); src != nil {
 		c.worksheet = attr(src, "type") == "worksheet"

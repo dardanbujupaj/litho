@@ -123,11 +123,7 @@ func (d *document) dataStore(id string) *ooxml.Element {
 		b.read = true
 		b.parts = map[string]string{}
 		b.trees = map[string]*ooxml.Element{}
-		rels, err := d.pkg.Relationships(d.ctx, d.main)
-		if err != nil {
-			d.stop(err)
-			return nil
-		}
+		rels, _ := d.pkg.Relationships(d.ctx, d.main) // the package reports a part that does not parse
 		for _, r := range rels {
 			if r.Type != relCustomXML || r.External || !d.pkg.Has(r.Target) {
 				continue

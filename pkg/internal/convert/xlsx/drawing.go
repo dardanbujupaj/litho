@@ -357,7 +357,7 @@ func (w *sheetReader) drawingLink(part string, nv *ooxml.Element) string {
 	if !ok {
 		return ""
 	}
-	rel, ok := w.r.relationship(part, id)
+	rel, ok := w.r.pkg.RelationshipByID(w.r.ctx, part, id)
 	switch {
 	case !ok:
 		return ""
@@ -1172,10 +1172,5 @@ func transform(box typeset.Rect, rot float64, flipH, flipV bool) (typeset.Matrix
 // loadPicture decodes the picture the relationship id of part names, once
 // per target, nil with a warning when it cannot be drawn.
 func (r *reader) loadPicture(part, id string) *layout.Picture {
-	rel, ok := r.relationship(part, id)
-	if !ok {
-		r.warn(warn.PictureMissing, warn.Omitted, "a picture whose part is missing is left out")
-		return nil
-	}
-	return r.pkg.Picture(r.ctx, r.pictures, r.fonts, rel, r.warn, r.stop)
+	return r.pkg.Picture(r.ctx, r.pictures, r.fonts, part, id)
 }

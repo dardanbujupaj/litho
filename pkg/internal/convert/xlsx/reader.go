@@ -202,6 +202,7 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 	r.annotate = opts.Comments == models.CommentsAnnotations
 	r.formFields = opts.FormFields
 	r.workbookPart = main
+	pkg.ReportTo(r.warn, r.stop)
 	root, err := pkg.ParseXML(ctx, main, understood)
 	if err != nil {
 		return nil, nil, err

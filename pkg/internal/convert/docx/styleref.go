@@ -159,12 +159,7 @@ func parseStyleRef(instr string) (styleRef, bool) {
 //     SECTIONPAGES fields.
 func (d *document) scanStyleRefs() {
 	names := map[string]bool{}
-	rels, err := d.pkg.Relationships(d.ctx, d.main)
-	if err != nil {
-		// A package whose main part's relationships do not read has no
-		// header to scan; the sections say so as they read them.
-		d.stop(err)
-	}
+	rels, _ := d.pkg.Relationships(d.ctx, d.main) // the package reports a part that does not parse
 	for _, rel := range rels {
 		if rel.External || rel.Type != ooxml.RelHeader && rel.Type != ooxml.RelFooter {
 			continue

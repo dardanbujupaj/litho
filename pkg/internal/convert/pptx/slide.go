@@ -109,9 +109,7 @@ func (r *reader) slideWarnings(part string, root *ooxml.Element) {
 	if root.Child(nsP, "timing") != nil {
 		r.warn(warn.ContentUnsupported, warn.Approximated, "slide animations do not print: shapes show in their final place")
 	}
-	// A relationships part that does not parse relates nothing: the slide
-	// has no comments to warn of.
-	rels, _ := r.pkg.Relationships(r.ctx, part)
+	rels, _ := r.pkg.Relationships(r.ctx, part) // the package reports a part that does not parse
 	for _, rel := range rels {
 		if !r.annotate && (rel.Type == relComments || strings.HasSuffix(rel.Type, "/relationships/comments")) {
 			r.warn(warn.ContentUnsupported, warn.Omitted, "slide comments do not print")

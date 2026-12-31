@@ -477,18 +477,13 @@ func setTransform(st *css.Style, rot float64, flipH, flipV bool) {
 }
 
 // loadPicture decodes the picture the relationship id of part names,
-// once per target, nil when it cannot be drawn, with a warning the first
-// time unless part has no relationship id.
+// once per target, nil with a warning when it cannot be drawn.
 func (d *document) loadPicture(part, id string) *layout.Picture {
 	if strings.HasPrefix(id, chunkPicturePrefix) {
 		// An HTML chunk's picture, decoded as the chunk was read.
 		return d.pictures[id]
 	}
-	rel, ok := d.pkg.RelationshipByID(d.ctx, part, id)
-	if !ok {
-		return nil
-	}
-	return d.pkg.Picture(d.ctx, d.pictures, d.fonts, rel, d.warn, d.stop)
+	return d.pkg.Picture(d.ctx, d.pictures, d.fonts, part, id)
 }
 
 // boxTextColor returns the colour of the automatic text of a wps:wsp
