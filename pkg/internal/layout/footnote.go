@@ -92,10 +92,14 @@ type footState struct {
 	spans map[*colSet]colSpan
 	// spanSeq counts the spans recorded, so a tie goes to the latest.
 	spanSeq int
-	// order maps a call to its index in calls, and memo keeps the heights
-	// of the areas set in columns ([engine.measureArea]).
-	order map[*box]int
-	memo  map[areaMemoKey]float64
+	// order maps a call in columns to its index in bodies, the order the
+	// layout met the calls in, and memo keeps the heights of areas
+	// ([engine.measureArea]).
+	order  map[*box]int
+	bodies []stackedBody
+	memo   map[areaMemoKey]float64
+	// stack is how the bodies that stack fill an area.
+	stack noteStack
 	// passes and relayouts count the layouts the areas set in columns
 	// took to balance them, against [maxBalanceLayouts] and
 	// [maxRelayouts].
@@ -230,18 +234,18 @@ func (e *engine) layoutArea(p int, calls []*box, st *css.Style) *box {
 	return area
 }
 
-// maxAreaMemo bounds the heights of footnote areas set in columns
-// [engine.measureArea] keeps: 1,024. Anti-DoS guard, not spec-mandated: a
-// page tries one list of bodies for each body it places, and a list past
-// the cap is laid out each time it is measured.
+// maxAreaMemo bounds the heights of footnote areas [engine.measureArea]
+// keeps: 1,024. Memory guard, not spec-mandated: a list past the cap is
+// laid out each time it is measured.
 const maxAreaMemo = 1024
 
-// areaMemoCost is the memory one kept height takes: its key, the call
-// indices of its list, and its map slot.
+// areaMemoCost is the memory one kept height takes: its key and its map
+// slot, the call indices of its list apart. A call met in columns costs as
+// much, its slot in [footState.order] and its [stackedBody].
 const areaMemoCost = 64
 
-// areaMemoKey names a footnote area set in columns: its page area width,
-// its style and the indices in [footState.calls] of its bodies' calls.
+// areaMemoKey names a footnote area: its page area width, its style and the
+// indices in [footState.bodies] of its bodies.
 type areaMemoKey struct {
 	w     float64
 	st    *css.Style
@@ -250,21 +254,18 @@ type areaMemoKey struct {
 
 // measureArea returns the height of the footnote area of page p holding
 // the bodies of calls, styled st, less the room a Writer paragraph leaves
-// below its last line ([writerNoteSlack]). An area set in columns
-// ([FootnoteRule.Columns]) balances its columns at each layout, and the
-// columns of a page are laid out again for each body they place: its
-// height is kept by its bodies and width.
+// below its last line ([writerNoteSlack]). The columns of a page are laid
+// out again for each body they place and for each height that balancing
+// tries, so the height of an area of calls in columns is the sum of what
+// each body adds to it ([engine.stackedHeight]), or is kept by its bodies
+// and width.
 func (e *engine) measureArea(p int, calls []*box, st *css.Style) float64 {
 	f := e.foot
-	if e.areaSet(p, calls) == nil {
+	if len(f.order) == 0 {
 		return e.areaHeightOf(p, calls, st)
 	}
-	if f.order == nil {
-		f.order = make(map[*box]int, len(f.calls))
-		for i, c := range f.calls {
-			f.order[c] = i
-		}
-		e.charge(int64(len(f.calls))*areaMemoCost, "footnote areas")
+	if h, ok := e.stackedHeight(p, calls, st); ok {
+		return h
 	}
 	b := make([]byte, 0, 4*len(calls))
 	for _, c := range calls {
@@ -445,7 +446,7 @@ func (e *engine) placeNote(p int, call *box, bottom float64, later bool) (ok, ro
 	if len(fp.calls) >= maxFootnotesPerPage {
 		return false, false
 	}
-	calls := append(slices.Clone(fp.calls), call)
+	calls := e.with(p, fp, call)
 	st := e.areaStyle(p)
 	first := later && len(fp.calls) == 0
 	_, ah := e.box(p).Area()
@@ -459,7 +460,7 @@ func (e *engine) placeNote(p int, call *box, bottom float64, later bool) (ok, ro
 	h := e.shownH(fp, e.measureArea(p, calls, st)) + e.ruleRoom(p)
 	used := max(bottom-e.pageTop(p), 0)
 	if used+h+fp.nh > ah+eps && !(first && used <= eps) && !f.forcing {
-		if !later && e.splitNote(p, call, calls, ah-used-fp.nh-e.ruleRoom(p)) {
+		if !later && e.splitNote(p, call, append(slices.Clone(fp.calls), call), ah-used-fp.nh-e.ruleRoom(p)) {
 			return true, false
 		}
 		return false, true
@@ -723,6 +724,11 @@ func (e *engine) noteCall(call *box, top, bottom float64) {
 // footnote area leaves.
 func (e *engine) noteColumnCall(call *box, top, bottom float64) {
 	f := e.foot
+	e.meet(call)
+	if e.stays(call, top, bottom) {
+		delete(f.tried, call)
+		return
+	}
 	e.unplace(call)
 	page := e.pageOf(top + eps)
 	if p, ok := f.tried[call]; ok && p != page {
