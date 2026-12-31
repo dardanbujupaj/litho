@@ -790,14 +790,29 @@ func (tc *tableCalc) value(t, c *odf.Element, depth int) (witem, wstatus) {
 	return it, st
 }
 
+// plainSpaces turns the no-break spaces that separate groups of digits into
+// ordinary ones.
+var plainSpaces = strings.NewReplacer("\u00a0", " ", "\u202f", " ")
+
+// groupFollows reports whether s starts with a group of digits, after a
+// separator grp: three, or two before another group, as a lakh is written.
+func groupFollows(s, grp string) bool {
+	n := 0
+	for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+		n++
+	}
+	return n == 3 || n == 2 && strings.HasPrefix(s[n:], grp)
+}
+
 // cellNumber reads s, a cell's text, as Writer's number recognition does
 // for the plain numbers of the locale of decimal separator dec and group
 // separator grp: a sign, digits with group separators, a fraction, an
-// exponent and a percent sign. Text without a digit is a blank, but for
-// the words of a boolean; other text holding digits (a date, an amount with its currency, a number
-// with its unit) is past what litho reads.
+// exponent and a percent sign. A group separator that is a no-break space is
+// read as an ordinary one too. Text without a digit is a blank, but for the
+// words of a boolean; other text holding digits (a date, an amount with its
+// currency, a number with its unit) is past what litho reads.
 func cellNumber(s, dec, grp string) (witem, wstatus) {
-	s = strings.TrimSpace(strings.ReplaceAll(s, " ", " "))
+	s, grp = strings.TrimSpace(plainSpaces.Replace(s)), plainSpaces.Replace(grp)
 	if !strings.ContainsAny(s, "0123456789") {
 		if strings.EqualFold(s, "true") || strings.EqualFold(s, "false") {
 			// Writer reads its boolean words as 1 and 0, in the
@@ -823,7 +838,7 @@ func cellNumber(s, dec, grp string) (witem, wstatus) {
 			b.WriteByte(s[i])
 			digits = true
 			i++
-		case !inFraction && digits && grp != "" && strings.HasPrefix(s[i:], grp) && i+len(grp) < len(s) && s[i+len(grp)] >= '0' && s[i+len(grp)] <= '9':
+		case !inFraction && digits && grp != "" && strings.HasPrefix(s[i:], grp) && groupFollows(s[i+len(grp):], grp):
 			i += len(grp)
 		case !inFraction && strings.HasPrefix(s[i:], dec):
 			b.WriteByte('.')
