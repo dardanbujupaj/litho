@@ -455,7 +455,7 @@ func (c *control) group(ctx context.Context, fonts *text.Fonts, box typeset.Rect
 	if lines != nil {
 		x1 = l + groupCaptionX + lines.Width + 2
 		base := box.Y + float64(c.size*groupBaseline)
-		txt = placeRuns(lines, l+groupCaptionX, base)
+		txt = lines.At(l+groupCaptionX, base)
 	}
 	ops := []typeset.PathOp{moveOp(x0, t), lineOp(l, t), lineOp(l, b), lineOp(r, b), lineOp(r, t), lineOp(min(x1, r), t)}
 	return append([]typeset.Fragment{&typeset.Path{Ops: ops, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: 1}}}, txt...)
@@ -490,7 +490,7 @@ func (c *control) text(ctx context.Context, fonts *text.Fonts, x, cy, width floa
 	if center {
 		x += float64((width - l.Width) / 2)
 	}
-	return placeRuns(l, x, cy+float64((m.ascent-m.descent)/2))
+	return l.At(x, cy+float64((m.ascent-m.descent)/2))
 }
 
 // textTop lays the caption out on one line whose top is y.
@@ -499,21 +499,7 @@ func (c *control) textTop(ctx context.Context, fonts *text.Fonts, x, y float64) 
 	if l == nil {
 		return nil
 	}
-	return placeRuns(l, x, y+m.ascent)
-}
-
-// placeRuns returns the glyph runs of l on the baseline y from x.
-func placeRuns(l *text.Line, x, y float64) []typeset.Fragment {
-	var out []typeset.Fragment
-	for _, run := range l.Runs {
-		if run.Color.A <= 0 {
-			continue
-		}
-		t := *run
-		t.Origin = typeset.Point{X: x + run.Origin.X, Y: y}
-		out = append(out, &t)
-	}
-	return out
+	return l.At(x, y+m.ascent)
 }
 
 // moveOp and lineOp are path operations.

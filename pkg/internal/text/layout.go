@@ -136,6 +136,22 @@ type Line struct {
 	LineGap float64
 }
 
+// At returns the glyph runs of the line, copies whose baseline starts at
+// (x, y), but for those of a fully transparent color, which paint nothing
+// and the composition model refuses.
+func (l *Line) At(x, y float64) []typeset.Fragment {
+	out := make([]typeset.Fragment, 0, len(l.Runs))
+	for _, run := range l.Runs {
+		if run.Color.A <= 0 {
+			continue
+		}
+		t := *run
+		t.Origin = typeset.Point{X: x + run.Origin.X, Y: y}
+		out = append(out, &t)
+	}
+	return out
+}
+
 // Report records what a [Fonts.Layout] call could not draw faithfully.
 type Report struct {
 	// MissingGlyphs lists the characters no indexed face covers, drawn as

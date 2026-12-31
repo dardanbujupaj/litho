@@ -347,7 +347,7 @@ func noteLines(ctx context.Context, fonts *text.Fonts, runs []text.Run, b typese
 			// The box clips the text it cannot hold.
 			break
 		}
-		out = append(out, placeRuns(&lines[i], b.X+noteInsetX, y)...)
+		out = append(out, lines[i].At(b.X+noteInsetX, y)...)
 	}
 	return out
 }

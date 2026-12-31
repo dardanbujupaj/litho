@@ -222,20 +222,13 @@ func (st *shapeText) draw(ctx context.Context, fonts *text.Fonts, box typeset.Re
 		left += float64((avail - widest) / 2)
 		span = widest
 	}
-	var out []typeset.Fragment
+	out := make([]typeset.Fragment, 0, len(lines))
 	y := top
 	for _, pl := range lines {
 		l := pl.line
 		y += l.Ascent
 		x := left + float64((span-l.Width)*pl.shift)
-		for _, run := range l.Runs {
-			if run.Color.A <= 0 {
-				continue
-			}
-			t := *run
-			t.Origin = typeset.Point{X: x + run.Origin.X, Y: y}
-			out = append(out, &t)
-		}
+		out = append(out, l.At(x, y)...)
 		y += l.Descent + l.LineGap
 	}
 	return out

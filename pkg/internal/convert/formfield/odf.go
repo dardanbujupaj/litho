@@ -312,7 +312,7 @@ func faceContent(ctx context.Context, fonts *text.Fonts, el *odf.Element, f *typ
 		case st.Align == "end" || st.Align == "right":
 			x = box.X + box.Width - ODFControlPad - l.Width
 		}
-		out = append(out, place(l, x, box.Y+float64((box.Height-l.Ascent-l.Descent)/2)+l.Ascent)...)
+		out = append(out, l.At(x, box.Y+float64((box.Height-l.Ascent-l.Descent)/2)+l.Ascent)...)
 	}
 	switch el.Name.Local {
 	case "text", "formatted-text", "date", "time", "number", "combobox", "textarea":
@@ -335,7 +335,7 @@ func faceContent(ctx context.Context, fonts *text.Fonts, el *odf.Element, f *typ
 				color = typeset.Color{R: 1, G: 1, B: 1, A: 1}
 			}
 			if l, ok := st.line(ctx, fonts, o.A(odf.NSForm, "label"), ODFControlFamily, ODFControlSize, color); ok {
-				out = append(out, place(l, box.X+ODFControlPad, top+float64((ODFListPitch-l.Ascent-l.Descent)/2)+l.Ascent)...)
+				out = append(out, l.At(box.X+ODFControlPad, top+float64((ODFListPitch-l.Ascent-l.Descent)/2)+l.Ascent)...)
 			}
 		}
 	case "checkbox", "radio":
@@ -376,17 +376,6 @@ func styledLine(ctx context.Context, fonts *text.Fonts, s string, style text.Sty
 		return text.Line{}, false
 	}
 	return ls[0], true
-}
-
-// place returns the glyph runs of l, its baseline starting at (x, y).
-func place(l text.Line, x, y float64) []typeset.Fragment {
-	out := make([]typeset.Fragment, 0, len(l.Runs))
-	for _, run := range l.Runs {
-		t := *run
-		t.Origin = typeset.Point{X: x + run.Origin.X, Y: y}
-		out = append(out, &t)
-	}
-	return out
 }
 
 // What LibreOffice prints of a form control of a sheet's or a slide's
@@ -532,7 +521,7 @@ func layerPage(ctx context.Context, fonts *text.Fonts, el *odf.Element, st Layer
 	}
 	base := box.Y + float64((box.Height-l.Ascent-l.Descent)/2) + l.Ascent
 	clip := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: textLeft, Y: box.Y, Width: box.X + box.Width - textLeft, Height: box.Height})}
-	return out, []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: clip, Content: place(l, x, base)}}
+	return out, []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: clip, Content: l.At(x, base)}}
 }
 
 // LayerStyle is what the styles of a form control of a drawing layer say
@@ -680,7 +669,7 @@ func LayerWidget(ctx context.Context, fonts *text.Fonts, el *odf.Element, f *typ
 		if !ok {
 			return m, nil, nil
 		}
-		return m, place(l, m.X+LayerCrossX, m.Y+LayerMarkSide-LayerCrossY), nil
+		return m, l.At(m.X+LayerCrossX, m.Y+LayerMarkSide-LayerCrossY), nil
 	case typeset.FieldRadio:
 		m := LayerMarkBox(box)
 		cx, cy := m.X+float64(m.Width/2), m.Y+float64(m.Height/2)

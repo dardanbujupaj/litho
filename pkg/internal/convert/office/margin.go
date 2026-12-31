@@ -483,7 +483,7 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 			if y-l.Ascent >= bottom {
 				break
 			}
-			txt = append(txt, place(l, x+0.05, y)...)
+			txt = append(txt, l.At(x+0.05, y)...)
 			y += l.Ascent + l.Descent
 		}
 		if cut {
@@ -500,7 +500,7 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 			return nil, err
 		}
 		if len(dots) > 0 {
-			out = append(out, place(dots[0], x+marginEllipsisX, textRoom.Y+textRoom.Height+2.79)...)
+			out = append(out, dots[0].At(x+marginEllipsisX, textRoom.Y+textRoom.Height+2.79)...)
 		}
 	}
 	meta := func(s string, base float64) error {
@@ -515,7 +515,7 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 			m.warn(warn.ContentUnsupported, warn.Omitted, "the author of a comment past the width of its box is not shown")
 		}
 		clip := typeset.Rect{X: x + marginMetaInset, Y: n.top + boxH - base - 5.4, Width: marginMetaWidth, Height: 6.7}
-		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(clip)}, Content: place(ls[0], x+marginMetaInset, n.top+boxH-base)})
+		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(clip)}, Content: ls[0].At(x+marginMetaInset, n.top+boxH-base)})
 		return nil
 	}
 	rise := 0.0
@@ -534,7 +534,7 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 		if ls, err := m.lines("Resolved", "Liberation Sans", marginMetaSize, marginTextWidth); err != nil {
 			return nil, err
 		} else if len(ls) > 0 {
-			out = append(out, place(ls[0], x, n.top+boxH-marginDateBaseline+marginResolvedLine-marginResolvedRise)...)
+			out = append(out, ls[0].At(x, n.top+boxH-marginDateBaseline+marginResolvedLine-marginResolvedRise)...)
 		}
 	}
 	if elem != nil {
@@ -592,17 +592,6 @@ func adopt(frags []typeset.Fragment, e *typeset.StructElem) {
 			adopt(v.Content, e)
 		}
 	}
-}
-
-// place returns the glyph runs of l, its baseline starting at (x, y).
-func place(l text.Line, x, y float64) []typeset.Fragment {
-	out := make([]typeset.Fragment, 0, len(l.Runs))
-	for _, run := range l.Runs {
-		t := *run
-		t.Origin = typeset.Point{X: x + run.Origin.X, Y: y}
-		out = append(out, &t)
-	}
-	return out
 }
 
 func moveTo(x, y float64) typeset.PathOp {
