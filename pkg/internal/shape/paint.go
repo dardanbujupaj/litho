@@ -234,10 +234,16 @@ func normalStops(in []typeset.ColorStop) []typeset.ColorStop {
 	return s
 }
 
+// minGradientHalf is half the shortest gradient drawn, in points: a gradient
+// across a level line comes out this short of zero, not zero, from the cosine
+// of its angle.
+const minGradientHalf = 1e-6
+
 // gradientShading returns the shading of p, a gradient of the stops stops,
-// over box, nil when the box has no area.
+// over box, nil when the box has no length the gradient runs along: a level
+// line's box has no height and takes a gradient along it, not one across it.
 func gradientShading(box typeset.Rect, stops []typeset.ColorStop, p Paint) *typeset.Shading {
-	if box.Width <= 0 || box.Height <= 0 || !numeric.Finite(p.Angle) {
+	if box.Width < 0 || box.Height < 0 || p.Radial && (box.Width == 0 || box.Height == 0) || !numeric.Finite(p.Angle) {
 		return nil
 	}
 	cx, cy := box.X+float64(box.Width/2), box.Y+float64(box.Height/2)
@@ -254,12 +260,15 @@ func gradientShading(box typeset.Rect, stops []typeset.ColorStop, p Paint) *type
 	if upright(p) {
 		w, h, sin, cos = turnedBox(box, p.Upright)
 	}
-	if p.Scaled {
+	if p.Scaled && w > 0 && h > 0 { // A level line has no proportions.
 		dx, dy = dx*h, dy*w
 		n := detmath.Hypot(dx, dy)
 		dx, dy = dx/n, dy/n
 	}
 	half := (float64(w*math.Abs(dx)) + float64(h*math.Abs(dy))) / 2
+	if half <= minGradientHalf {
+		return nil
+	}
 	// Turned back by Upright, as uprightPicture turns its picture.
 	dx, dy = float64(dx*cos)+float64(dy*sin), float64(dy*cos)-float64(dx*sin)
 	return &typeset.Shading{

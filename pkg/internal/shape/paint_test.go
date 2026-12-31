@@ -172,8 +172,8 @@ func TestFill_Gradient(t *testing.T) {
 	if sh.Kind != typeset.Radial || sh.Transform.E != 100 || sh.Transform.F != 50 {
 		t.Errorf("radial %+v", sh)
 	}
-	// A box without area: the first stop, flat.
-	flat := Fill(typeset.RectOps(box), typeset.Rect{Width: 10}, Paint{Kind: PaintGradient, Stops: stops})
+	// A box without a length along the gradient: the first stop, flat.
+	flat := Fill(typeset.RectOps(box), typeset.Rect{Height: 10}, Paint{Kind: PaintGradient, Stops: stops})
 	if p := flat[0].(*typeset.Path); p.Fill.Shading != nil || p.Fill.Color.R != 1 {
 		t.Errorf("flat %+v", p.Fill)
 	}
