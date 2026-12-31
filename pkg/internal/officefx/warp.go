@@ -1,11 +1,15 @@
 package officefx
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"sort"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -41,21 +45,13 @@ type WarpNotes struct {
 	// Effects reports effect bitmaps of the text, which a warp does not
 	// bend, left out.
 	Effects bool
-	// Capped reports a text past [MaxWarpGlyphs] glyphs or [MaxWarpOps]
-	// path operations, drawn unwarped.
-	Capped bool
+	// Unwarped, when not empty, is the warning of a text that is drawn
+	// unwarped because what it draws warped takes more than half of
+	// [models.Limits.MaxConvertMemoryBytes].
+	Unwarped string
 }
 
-// The bounds of one warped text. Past them the text is drawn unwarped.
 const (
-	// MaxWarpGlyphs caps the glyphs of one warped body. Anti-DoS guard,
-	// not spec-mandated: WordArt is a few words, a text box warped to a
-	// shape a few paragraphs.
-	MaxWarpGlyphs = 4096
-	// MaxWarpOps caps the path operations one warped body writes, each
-	// glyph segment cut into at most maxWarpPieces. Anti-DoS guard, not
-	// spec-mandated: a glyph has a few dozen segments.
-	MaxWarpOps = 1 << 19
 	// maxWarpPieces caps the pieces one segment of an outline is cut into
 	// before it is mapped into an envelope. Anti-DoS guard, not
 	// spec-mandated: a segment spanning up to a quarter of the envelope's
@@ -65,6 +61,12 @@ const (
 	// takes one piece for, up to maxWarpPieces, so that a line bends with
 	// the envelope.
 	warpStep = 1.0 / 64
+	// warpChargeEvery is how many path operations the warp of one outline
+	// writes between two charges to the budget.
+	warpChargeEvery = 1024
+	// pathGlyphCost is what a glyph set on a path holds while its text is
+	// warped, a [pathGlyph] and a [glyphCell], with slack.
+	pathGlyphCost = 128
 )
 
 // pathOffset is how far a path a line follows lies above the line's
@@ -96,9 +98,13 @@ const pathOffset = 0.154
 // The paths of the text (decorations, outlines, gradient fills) are
 // mapped with the glyphs they cover; effect bitmaps are left out.
 //
-// A text whose transform turns or flips it, or past the bounds, is
-// returned mapped by m and unwarped, as is one with no glyphs, or with a
-// nil w, one without lanes or a path without a length. The error is ctx's.
+// A text whose transform turns or flips it is returned mapped by m and
+// unwarped, as is one with no glyphs, or with a nil w, one without lanes or a
+// path without a length, and one too large ([WarpNotes.Unwarped]), which
+// depends on the conversion's limits alone, never on what it holds. What the
+// warp builds is charged to the budget of ctx while it runs; the caller
+// charges what it keeps ([typeset.ContentCost]). The error is ctx's or the
+// budget's.
 //
 // # Corpus evidence
 //
@@ -128,41 +134,78 @@ func WarpText(ctx context.Context, frags []typeset.Fragment, m typeset.Matrix, w
 	if w == nil || len(w.Lanes) == 0 || m.B != 0 || m.C != 0 || m.A <= 0 || m.D <= 0 {
 		return unwarped, WarpNotes{}, nil
 	}
-	wp := &warper{w: w, outlines: outlines}
-	if err := wp.collect(ctx, frags, m); err != nil {
+	mem := limits.BudgetFrom(ctx)
+	wp := &warper{w: w, outlines: outlines, mem: mem, most: mem.Limits().MaxConvertMemoryBytes / 2}
+	if mem.Strict() {
+		// The account refuses a warp it cannot hold ([limits.Budget.SetStrict]).
+		wp.most = math.MaxInt64
+	}
+	defer func() { mem.Release(wp.held) }()
+	out, err := wp.warp(ctx, frags, m)
+	switch {
+	case errors.Is(err, errWarpTooLarge):
+		return unwarped, WarpNotes{Unwarped: fmt.Sprintf("warped text is drawn unwarped: warped, it takes more than half of MaxConvertMemoryBytes, %d bytes", mem.Limits().MaxConvertMemoryBytes)}, nil
+	case err != nil:
 		return nil, WarpNotes{}, err
-	}
-	if wp.glyphs > MaxWarpGlyphs || len(wp.runs) == 0 {
-		return unwarped, WarpNotes{Capped: wp.glyphs > MaxWarpGlyphs}, nil
-	}
-	wp.lines(m)
-	if slices.ContainsFunc(wp.runs, func(r *warpRun) bool { return wp.laneOf(r.line).flat() }) {
+	case out == nil:
 		return unwarped, WarpNotes{}, nil
-	}
-	if err := wp.prepare(ctx); err != nil {
-		return nil, WarpNotes{}, err
-	}
-	out, err := wp.produce(ctx, frags, m)
-	if err != nil {
-		return nil, WarpNotes{}, err
-	}
-	if wp.capped {
-		return unwarped, WarpNotes{Capped: true}, nil
 	}
 	return out, WarpNotes{Effects: wp.effects}, nil
 }
+
+// errWarpTooLarge ends the warp of a text that would take more than its
+// share of the budget.
+var errWarpTooLarge = errors.New("officefx: the warped text is too large")
 
 // warper holds one body's text being warped.
 type warper struct {
 	w        *Warp
 	outlines *text.Outlines
-	runs     []*warpRun
-	byText   map[*typeset.Text]*warpRun
-	glyphs   int
-	ops      int
-	lanes    []laneText
-	effects  bool
-	capped   bool
+	mem      *limits.Budget
+	// held is what the warp is charged, at most most.
+	held, most int64
+	runs       []*warpRun
+	// sorted holds the runs by baseline, from the top, and baselines the
+	// baseline of the first run of each line.
+	sorted    []*warpRun
+	baselines []float64
+	byText    map[*typeset.Text]*warpRun
+	lanes     []laneText
+	effects   bool
+}
+
+// hold charges n more bytes of what the warp builds.
+func (wp *warper) hold(ctx context.Context, n int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if n > wp.most-wp.held {
+		return errWarpTooLarge
+	}
+	if err := wp.mem.Charge(n, "warped text"); err != nil {
+		return err
+	}
+	wp.held += n
+	return nil
+}
+
+// warp returns frags warped, nil for a text the warp does not bend.
+func (wp *warper) warp(ctx context.Context, frags []typeset.Fragment, m typeset.Matrix) ([]typeset.Fragment, error) {
+	if err := wp.collect(ctx, frags, m); err != nil || len(wp.runs) == 0 {
+		return nil, err
+	}
+	wp.lines(m)
+	if slices.ContainsFunc(wp.runs, func(r *warpRun) bool { return wp.laneOf(r.line).flat() }) {
+		return nil, nil
+	}
+	if err := wp.prepare(ctx); err != nil {
+		return nil, err
+	}
+	out, err := wp.produce(ctx, frags, m)
+	if err == nil && out == nil {
+		out = []typeset.Fragment{}
+	}
+	return out, err
 }
 
 // warpRun is one run of the text with the transform into the box.
@@ -176,34 +219,39 @@ type warpRun struct {
 // laneText is what one lane holds: its lines and, for an envelope, the
 // ink box they fill it with; for a path, the glyphs' places.
 type laneText struct {
-	lane  *shape.WarpLane
-	box   typeset.Rect
-	ink   bool
-	cells []glyphCell
+	lane *shape.WarpLane
+	box  typeset.Rect
+	ink  bool
+	// cells are the places of a path's glyphs by line, from the top.
+	cells []cellLine
 	// blank holds the ends of the advances of an envelope's blank glyphs,
 	// which widen its ink box.
 	blank []float64
+}
+
+// cellLine is the places of the glyphs of one line, by where they start.
+type cellLine struct {
+	baseline float64
+	cells    []glyphCell
 }
 
 // glyphCell is the place of one glyph of a lane of one path: its advance
 // on its line in box coordinates and the transform that sets it on the
 // path.
 type glyphCell struct {
-	x0, x1, baseline float64
-	m                typeset.Matrix
+	x0, x1 float64
+	// reach is the furthest x1 of the glyph and those before it.
+	reach float64
+	m     typeset.Matrix
 }
 
-// collect gathers the runs of frags, mapped by m, and counts their glyphs.
+// collect gathers the runs of frags, mapped by m.
 func (wp *warper) collect(ctx context.Context, frags []typeset.Fragment, m typeset.Matrix) error {
 	for _, f := range frags {
 		switch v := f.(type) {
 		case *typeset.Text:
 			if v.Face == nil || len(v.Glyphs) == 0 {
 				continue
-			}
-			wp.glyphs += len(v.Glyphs)
-			if wp.glyphs > MaxWarpGlyphs {
-				return nil
 			}
 			if err := ctx.Err(); err != nil {
 				return err
@@ -223,11 +271,10 @@ func (wp *warper) collect(ctx context.Context, frags []typeset.Fragment, m types
 // within a quarter of the larger size apart sharing one, and gives each
 // line its lane.
 func (wp *warper) lines(m typeset.Matrix) {
-	sorted := make([]*warpRun, len(wp.runs))
-	copy(sorted, wp.runs)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].baseline < sorted[j].baseline })
+	wp.sorted = slices.Clone(wp.runs)
+	sort.SliceStable(wp.sorted, func(i, j int) bool { return wp.sorted[i].baseline < wp.sorted[j].baseline })
 	line, last, lastSize := -1, math.Inf(-1), 0.0
-	for _, r := range sorted {
+	for _, r := range wp.sorted {
 		size := r.t.Size * m.D
 		if line < 0 || r.baseline-last > max(size, lastSize)/4 {
 			line++
@@ -240,8 +287,10 @@ func (wp *warper) lines(m typeset.Matrix) {
 		wp.lanes[i].lane = &wp.w.Lanes[i]
 	}
 	wp.byText = make(map[*typeset.Text]*warpRun, len(wp.runs))
-	for _, r := range wp.runs {
+	wp.baselines = make([]float64, line+1)
+	for _, r := range slices.Backward(wp.runs) {
 		wp.byText[r.t] = r
+		wp.baselines[r.line] = r.baseline
 	}
 }
 
@@ -260,6 +309,9 @@ func (wp *warper) prepare(ctx context.Context) error {
 			continue
 		}
 		for gi := range r.t.Glyphs {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			ops = wp.outlines.Glyph(ops[:0], r.t, gi)
 			if len(ops) == 0 {
 				// A blank glyph has no ink, but its advance spans the line.
@@ -282,11 +334,10 @@ func (wp *warper) prepare(ctx context.Context) error {
 		}
 	}
 	for i := range wp.lanes {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		if lt := &wp.lanes[i]; !lt.lane.Envelope() {
-			wp.placeOnPath(i)
+			if err := wp.placeOnPath(ctx, lt); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -323,7 +374,7 @@ type pathGlyph struct {
 	x, adv float64
 }
 
-// placeOnPath sets the glyphs of lane i on its path: the line scaled by
+// placeOnPath sets the glyphs of the lane lt on its path: the line scaled by
 // k (the path's length over the widest line's advance when the warp
 // fits or the line is longer than the path, 1 otherwise), each glyph
 // upright at its advance's middle, which lies at its place along the
@@ -331,16 +382,17 @@ type pathGlyph struct {
 // middle or end on the path's as it lies in the block; the baseline of
 // the line on the path pathOffset ems below it, the others at their
 // distance from it ([Warp.LinesOutside]).
-func (wp *warper) placeOnPath(i int) {
-	lt := &wp.lanes[i]
+func (wp *warper) placeOnPath(ctx context.Context, lt *laneText) error {
 	curve := &lt.lane.Top
 	length := curve.Length()
 	var lines []*pathLine
 	byLine := map[int]*pathLine{}
-	glyphs := 0
 	for _, r := range wp.runs {
 		if wp.laneOf(r.line) != lt {
 			continue
+		}
+		if err := wp.hold(ctx, int64(len(r.t.Glyphs))*pathGlyphCost); err != nil {
+			return err
 		}
 		pl := byLine[r.line]
 		if pl == nil {
@@ -349,7 +401,6 @@ func (wp *warper) placeOnPath(i int) {
 			lines = append(lines, pl)
 		}
 		pl.size = max(pl.size, r.t.Size*r.m.D)
-		glyphs += len(r.t.Glyphs)
 		pl.glyphs = slices.Grow(pl.glyphs, len(r.t.Glyphs))
 		for gi := range r.t.Glyphs {
 			x := r.m.Apply(typeset.Point{X: r.t.Origin.X + float64(r.t.Glyphs[gi].X*runHScale(r.t)), Y: r.t.Origin.Y})
@@ -359,7 +410,7 @@ func (wp *warper) placeOnPath(i int) {
 		}
 	}
 	if len(lines) == 0 {
-		return
+		return nil
 	}
 	sort.SliceStable(lines, func(a, b int) bool { return lines[a].baseline < lines[b].baseline })
 	widest := 0.0
@@ -378,8 +429,11 @@ func (wp *warper) placeOnPath(i int) {
 	}
 	off := float64(pathOffset*k) * anchor.size
 	left, block := wp.blockSpan()
-	lt.cells = make([]glyphCell, 0, glyphs)
+	lt.cells = make([]cellLine, 0, len(lines))
 	for _, pl := range lines {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		width := pl.x1 - pl.x0
 		share := 0.0
 		if room := block - width; room > 0.01 {
@@ -393,6 +447,7 @@ func (wp *warper) placeOnPath(i int) {
 			}
 		}
 		start := float64((span - float64(k*width)) * share)
+		cells := make([]glyphCell, 0, len(pl.glyphs))
 		for _, g := range pl.glyphs {
 			mid := g.x + float64(g.adv/2)
 			s := start + float64(k*(mid-pl.x0))
@@ -405,9 +460,17 @@ func (wp *warper) placeOnPath(i int) {
 			ox, oy := p.X+float64(n.X*off), p.Y+float64(n.Y*off)
 			m.E = ox - float64(m.A*mid) - float64(m.C*base)
 			m.F = oy - float64(m.B*mid) - float64(m.D*base)
-			lt.cells = append(lt.cells, glyphCell{x0: g.x, x1: g.x + g.adv, baseline: pl.baseline, m: m})
+			cells = append(cells, glyphCell{x0: g.x, x1: g.x + g.adv, m: m})
 		}
+		slices.SortStableFunc(cells, func(a, b glyphCell) int { return cmp.Compare(a.x0, b.x0) })
+		reach := math.Inf(-1)
+		for i := range cells {
+			reach = max(reach, cells[i].x1)
+			cells[i].reach = reach
+		}
+		lt.cells = append(lt.cells, cellLine{baseline: pl.baseline, cells: cells})
 	}
+	return nil
 }
 
 // blockSpan returns where the block the lines were laid out in starts
@@ -424,21 +487,23 @@ func (wp *warper) blockSpan() (float64, float64) {
 func (wp *warper) produce(ctx context.Context, frags []typeset.Fragment, m typeset.Matrix) ([]typeset.Fragment, error) {
 	var out []typeset.Fragment
 	for _, f := range frags {
-		if wp.capped {
-			return nil, nil
-		}
 		switch v := f.(type) {
 		case *typeset.Text:
 			r := wp.byText[v]
 			if r == nil {
 				continue
 			}
-			if err := ctx.Err(); err != nil {
+			warped, err := wp.text(ctx, r)
+			if err != nil {
 				return nil, err
 			}
-			out = append(out, wp.text(r)...)
+			out = append(out, warped...)
 		case *typeset.Path:
-			if p := wp.path(v, m); p != nil {
+			p, err := wp.path(ctx, v, m)
+			if err != nil {
+				return nil, err
+			}
+			if p != nil {
 				out = append(out, p)
 			}
 		case *typeset.Image:
@@ -462,20 +527,23 @@ func (wp *warper) produce(ctx context.Context, frags []typeset.Fragment, m types
 }
 
 // text returns the run r warped.
-func (wp *warper) text(r *warpRun) []typeset.Fragment {
+func (wp *warper) text(ctx context.Context, r *warpRun) ([]typeset.Fragment, error) {
 	lt := wp.laneOf(r.line)
 	if !lt.lane.Envelope() {
-		return wp.textOnPath(r, lt)
+		return wp.textOnPath(ctx, r, lt)
 	}
 	var out []typeset.Fragment
 	t := r.t
 	if !t.Invisible && t.Color.A > 0 && lt.ink {
 		// One glyph at a time: a run's outlines together could hold far more
-		// than the operations the warp stops at.
+		// than the warp may.
 		var ops, glyph []typeset.PathOp
-		for gi := 0; gi < len(t.Glyphs) && !wp.capped; gi++ {
+		for gi := range t.Glyphs {
 			glyph = wp.outlines.Glyph(glyph[:0], t, gi)
-			ops = wp.mapEnvelope(ops, glyph, r.m, lt)
+			var err error
+			if ops, err = wp.mapEnvelope(ctx, ops, glyph, r.m, lt); err != nil {
+				return nil, err
+			}
 		}
 		if len(ops) > 0 {
 			p := &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: t.Color, Rule: typeset.NonZero}}
@@ -487,12 +555,15 @@ func (wp *warper) text(r *warpRun) []typeset.Fragment {
 	}
 	hidden := *t
 	hidden.Invisible, hidden.Stroke = true, 0
-	return append(out, &typeset.Group{Transform: r.m, Opacity: 1, Content: []typeset.Fragment{&hidden}})
+	return append(out, &typeset.Group{Transform: r.m, Opacity: 1, Content: []typeset.Fragment{&hidden}}), nil
 }
 
 // textOnPath returns the glyphs of r each set on its lane's path, text
 // under its own transform.
-func (wp *warper) textOnPath(r *warpRun, lt *laneText) []typeset.Fragment {
+func (wp *warper) textOnPath(ctx context.Context, r *warpRun, lt *laneText) ([]typeset.Fragment, error) {
+	if err := wp.hold(ctx, int64(len(r.t.Glyphs))*(limits.RunCost+typeset.FragmentCost(&typeset.Group{Content: []typeset.Fragment{r.t}}))); err != nil {
+		return nil, err
+	}
 	out := make([]typeset.Fragment, 0, len(r.t.Glyphs))
 	for gi := range r.t.Glyphs {
 		x := r.m.Apply(typeset.Point{X: r.t.Origin.X + float64(r.t.Glyphs[gi].X*runHScale(r.t)), Y: r.t.Origin.Y})
@@ -504,7 +575,7 @@ func (wp *warper) textOnPath(r *warpRun, lt *laneText) []typeset.Fragment {
 		one.SliceGlyphs(gi, gi+1)
 		out = append(out, &typeset.Group{Transform: r.m.Then(c.m), Opacity: 1, Content: []typeset.Fragment{&one}})
 	}
-	return out
+	return out, nil
 }
 
 // cell returns the glyph place of the lane at x on the line of baseline
@@ -512,74 +583,98 @@ func (wp *warper) textOnPath(r *warpRun, lt *laneText) []typeset.Fragment {
 func (lt *laneText) cell(x, y float64) *glyphCell {
 	var best *glyphCell
 	bestD := math.Inf(1)
-	for i := range lt.cells {
-		c := &lt.cells[i]
-		dx := 0.0
-		switch {
-		case x < c.x0:
-			dx = c.x0 - x
-		case x > c.x1:
-			dx = x - c.x1
+	// The lines are looked at from the nearest, until the next is further
+	// than the glyph found.
+	under := sort.Search(len(lt.cells), func(i int) bool { return lt.cells[i].baseline >= y })
+	over := under - 1
+	for over >= 0 || under < len(lt.cells) {
+		i := over
+		if over < 0 || under < len(lt.cells) && lt.cells[under].baseline-y < y-lt.cells[over].baseline {
+			i = under
+			under++
+		} else {
+			over--
 		}
-		d := float64(dx*dx) + float64((y-c.baseline)*(y-c.baseline))
-		if d < bestD {
+		dy := y - lt.cells[i].baseline
+		if float64(dy*dy) >= bestD {
+			break
+		}
+		c, dx := lt.cells[i].nearest(x)
+		if d := float64(dx*dx) + float64(dy*dy); c != nil && d < bestD {
 			best, bestD = c, d
-			// No later cell is nearer, and a glyph most often has its own at
-			// no distance: without the stop a long text is scanned whole.
-			if d == 0 {
-				break
-			}
 		}
 	}
 	return best
 }
 
+// nearest returns the glyph of the line whose advance holds x, the first of
+// several, else the nearest, and how far from it x lies.
+func (l *cellLine) nearest(x float64) (*glyphCell, float64) {
+	reaching := func(x float64) int {
+		return sort.Search(len(l.cells), func(i int) bool { return l.cells[i].reach >= x })
+	}
+	var best *glyphCell
+	d := math.Inf(1)
+	i := reaching(x)
+	if i > 0 {
+		c := &l.cells[reaching(l.cells[i-1].reach)]
+		best, d = c, x-c.x1
+	}
+	if i < len(l.cells) {
+		if c := &l.cells[i]; c.x0-x < d {
+			best, d = c, max(c.x0-x, 0)
+		}
+	}
+	return best, d
+}
+
 // path returns the path p, mapped by m, warped: in an envelope its points
 // moved, on a path each subpath set with the glyph it covers. Nil when it
 // draws nothing.
-func (wp *warper) path(p *typeset.Path, m typeset.Matrix) *typeset.Path {
+func (wp *warper) path(ctx context.Context, p *typeset.Path, m typeset.Matrix) (*typeset.Path, error) {
 	if len(p.Ops) == 0 {
-		return nil
+		return nil, nil
 	}
 	_, cy := opsCentre(p.Ops, m)
 	lt := wp.laneOf(wp.lineAt(cy))
 	q := *p
-	if lt.lane.Envelope() {
-		if !lt.ink {
-			return nil
-		}
-		q.Ops = wp.mapEnvelope(nil, p.Ops, m, lt)
-	} else {
-		q.Ops = wp.mapOnPath(p.Ops, m, lt)
+	var err error
+	switch {
+	case !lt.lane.Envelope():
+		q.Ops, err = wp.mapOnPath(ctx, p.Ops, m, lt)
+	case lt.ink:
+		q.Ops, err = wp.mapEnvelope(ctx, nil, p.Ops, m, lt)
+	default:
+		return nil, nil
 	}
-	if len(q.Ops) == 0 {
-		return nil
+	if err != nil || len(q.Ops) == 0 {
+		return nil, err
 	}
-	return &q
+	return &q, nil
 }
 
 // lineAt returns the line of a mark at y, over or under its text: the one
 // with the nearest baseline, the distance to a baseline above y counted
 // twice.
 func (wp *warper) lineAt(y float64) int {
-	best, bestD := 0, math.Inf(1)
-	for _, r := range wp.runs {
-		d := r.baseline - y
-		if d < 0 {
-			// A mark under the baseline belongs to that line, nearer than
-			// one far below.
-			d = -2 * d
-		}
-		if d < bestD {
-			best, bestD = r.line, d
-		}
+	i := sort.Search(len(wp.sorted), func(i int) bool { return wp.sorted[i].baseline >= y })
+	// A mark under the baseline belongs to that line, nearer than one far
+	// below.
+	if i == len(wp.sorted) || i > 0 && 2*(y-wp.sorted[i-1].baseline) <= wp.sorted[i].baseline-y {
+		i--
 	}
-	return best
+	if i < 0 {
+		return 0
+	}
+	return wp.sorted[i].line
 }
 
 // mapOnPath returns ops, mapped by m, each subpath set with the glyph
 // whose advance holds its middle.
-func (wp *warper) mapOnPath(ops []typeset.PathOp, m typeset.Matrix, lt *laneText) []typeset.PathOp {
+func (wp *warper) mapOnPath(ctx context.Context, ops []typeset.PathOp, m typeset.Matrix, lt *laneText) ([]typeset.PathOp, error) {
+	if err := wp.hold(ctx, typeset.PathOpsCost(len(ops))); err != nil {
+		return nil, err
+	}
 	out := make([]typeset.PathOp, 0, len(ops))
 	for start := 0; start < len(ops); {
 		end := start + 1
@@ -588,12 +683,8 @@ func (wp *warper) mapOnPath(ops []typeset.PathOp, m typeset.Matrix, lt *laneText
 		}
 		sub := ops[start:end]
 		cx, cy := opsCentre(sub, m)
-		c := lt.cell(cx, wp.baselineOf(wp.lineAt(cy)))
+		c := lt.cell(cx, wp.baselines[wp.lineAt(cy)])
 		if c != nil {
-			if wp.ops += len(sub); wp.ops > MaxWarpOps {
-				wp.capped = true
-				return nil
-			}
 			full := m.Then(c.m)
 			for _, op := range sub {
 				o := op
@@ -605,24 +696,14 @@ func (wp *warper) mapOnPath(ops []typeset.PathOp, m typeset.Matrix, lt *laneText
 		}
 		start = end
 	}
-	return out
-}
-
-// baselineOf returns the baseline of line.
-func (wp *warper) baselineOf(line int) float64 {
-	for _, r := range wp.runs {
-		if r.line == line {
-			return r.baseline
-		}
-	}
-	return 0
+	return out, nil
 }
 
 // mapEnvelope appends to out ops, mapped by m, moved into the lane's envelope:
 // each segment cut into one piece for each warpStep of the ink box's width
 // it spans, at most maxWarpPieces, and drawn as cubic Béziers whose ends
-// and control points are moved. Nil past [MaxWarpOps].
-func (wp *warper) mapEnvelope(out, ops []typeset.PathOp, m typeset.Matrix, lt *laneText) []typeset.PathOp {
+// and control points are moved.
+func (wp *warper) mapEnvelope(ctx context.Context, out, ops []typeset.PathOp, m typeset.Matrix, lt *laneText) ([]typeset.PathOp, error) {
 	box := lt.box
 	toUV := func(p typeset.Point) (float64, float64) {
 		u, v := 0.5, 0.5
@@ -635,8 +716,7 @@ func (wp *warper) mapEnvelope(out, ops []typeset.PathOp, m typeset.Matrix, lt *l
 		return u, v
 	}
 	move := func(p typeset.Point) typeset.Point { return lt.lane.Map(toUV(p)) }
-	before := len(out)
-	out = slices.Grow(out, 2*len(ops))
+	charged := len(out)
 	var cur, start typeset.Point
 	curve := func(p0, p1, p2, p3 typeset.Point) {
 		u0, _ := toUV(p0)
@@ -677,13 +757,14 @@ func (wp *warper) mapEnvelope(out, ops []typeset.PathOp, m typeset.Matrix, lt *l
 			out = append(out, typeset.PathOp{Kind: typeset.ClosePath})
 			cur = start
 		}
-		if wp.ops+len(out)-before > MaxWarpOps {
-			wp.capped = true
-			return nil
+		if len(out)-charged >= warpChargeEvery {
+			if err := wp.hold(ctx, typeset.PathOpsCost(len(out)-charged)); err != nil {
+				return nil, err
+			}
+			charged = len(out)
 		}
 	}
-	wp.ops += len(out) - before
-	return out
+	return out, wp.hold(ctx, typeset.PathOpsCost(len(out)-charged))
 }
 
 // cubicPiece returns the part of the cubic Bézier p0..p3 from parameter

@@ -7,9 +7,10 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
-	"github.com/gotenberg/litho/pkg/internal/officefx"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // TestVMLTextPath checks Word's fit of a text path to its shape: an
@@ -132,18 +133,21 @@ func TestVMLTextPath_FollowsItsShapeTypePath(t *testing.T) {
 	}
 }
 
-// TestVMLTextPath_TooLongToWarp checks that a string of more glyphs than a
-// warp bends is drawn straight, fitted to its shape, and warned of.
-func TestVMLTextPath_TooLongToWarp(t *testing.T) {
+// TestVMLTextPath_TooLargeToWarp checks that a string whose warp takes more
+// than its share of the memory limit is drawn straight, fitted to its shape,
+// and warned of.
+func TestVMLTextPath_TooLargeToWarp(t *testing.T) {
 	t.Parallel()
 	b := build(t, `<w:p><w:r><w:pict><v:shapetype id="_x0000_t172" coordsize="21600,21600" o:spt="172" path="m0,10800l21600,0m0,21600l21600,21600e"><v:path textpathok="t"/><v:textpath on="t" fitshape="t"/></v:shapetype>`+
 		`<v:shape id="w" type="#_x0000_t172" style="width:200pt;height:50pt" fillcolor="red" stroked="f">`+
-		`<v:textpath style="font-family:&quot;Test Sans&quot;" trim="t" string="`+strings.Repeat("A", officefx.MaxWarpGlyphs+1)+`"/></v:shape></w:pict></w:r></w:p>`, nil)
+		`<v:textpath style="font-family:&quot;Test Sans&quot;" trim="t" string="`+strings.Repeat("A", 8000)+`"/></v:shape></w:pict></w:r></w:p>`, nil)
 	pics := find(b.root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
 	if len(pics) != 1 {
 		t.Fatalf("%d replaced boxes, want the text path", len(pics))
 	}
-	paths := filledPaths(pics[0].Picture.Vector(t.Context(), typeset.Rect{Width: 200, Height: 50}))
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 4 << 20})
+	defer done()
+	paths := filledPaths(pics[0].Picture.Vector(ctx, typeset.Rect{Width: 200, Height: 50}))
 	if len(paths) != 1 {
 		t.Fatalf("%d paths, want the text", len(paths))
 	}

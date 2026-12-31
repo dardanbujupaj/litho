@@ -143,18 +143,10 @@ func TestWarpText_SetsGlyphsOnAPath(t *testing.T) {
 	}
 }
 
-func TestWarpText_DrawsUnwarpedPastItsBounds(t *testing.T) {
+func TestWarpText_DrawsATurnedTextUnwarped(t *testing.T) {
 	box := typeset.Rect{Width: 100, Height: 50}
-	run := blockRun(10)
-	run.Glyphs = make([]typeset.Glyph, MaxWarpGlyphs+1)
-	m := typeset.Matrix{A: 1, D: 1, E: 3}
-	out, notes, err := WarpText(context.Background(), []typeset.Fragment{run}, m, &Warp{Lanes: lanesOf(box, "t", "b")}, &text.Outlines{})
-	if err != nil || !notes.Capped || len(out) != 1 || out[0].(*typeset.Group).Transform != m {
-		t.Errorf("err %v, notes %+v, %d fragments; want the text unwarped", err, notes, len(out))
-	}
-	// A turned text is not warped either.
 	turned := typeset.Matrix{B: 1, C: -1}
-	out, _, _ = WarpText(context.Background(), []typeset.Fragment{blockRun(10)}, turned, &Warp{Lanes: lanesOf(box, "t", "b")}, &text.Outlines{})
+	out, _, _ := WarpText(context.Background(), []typeset.Fragment{blockRun(10)}, turned, &Warp{Lanes: lanesOf(box, "t", "b")}, &text.Outlines{})
 	if len(out) != 1 || out[0].(*typeset.Group).Transform != turned {
 		t.Error("a turned text was warped")
 	}

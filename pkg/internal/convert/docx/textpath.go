@@ -184,7 +184,7 @@ func (d *document) vmlTextWarp(k, typ *ooxml.Element) *shape.TextWarp {
 // string, width at the widest, set along the path warp fitted to r, as officefx.WarpText sets
 // a body converted from WordArt, the lines stacked at their line
 // distance; false when warp is nil or draws nothing, and, with a warning,
-// for a string too long to warp ([document.warnWarp]). The string is not
+// for a string too large to warp ([document.warnWarp]). The string is not
 // kept as text: Word writes none for a VML text path, whose shape's
 // alternative text names it.
 //
@@ -226,7 +226,7 @@ func (d *document) warpTextPath(ctx context.Context, lines []text.Line, width fl
 		d.stop(err)
 		return nil, false
 	}
-	if d.warnWarp(notes); notes.Capped {
+	if d.warnWarp(notes); notes.Unwarped != "" {
 		return nil, false
 	}
 	var ops []typeset.PathOp

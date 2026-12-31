@@ -2,7 +2,7 @@ package docx
 
 import (
 	"context"
-	"fmt"
+	"sync/atomic"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -93,10 +93,20 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 		return nil
 	}
 	d.warnWarp(notes)
+	// The picture keeps the text, its runs beside what a page that shows it
+	// is charged.
+	cost := typeset.ContentCost(text)
+	if err := d.mem.Charge(cost+typeset.TextHeld(&typeset.Page{Content: text}), "warped text"); err != nil {
+		d.stop(err)
+		return nil
+	}
+	held := new(atomic.Int64)
+	held.Store(cost)
 	spPr := sp.Child(ooxml.NSWPS, "spPr")
 	g := ooxml.ParseGeometry(spPr)
 	n := d.vectorShape(st, g, ss, w, h)
 	paint := n.Picture.Vector
+	n.Picture.Held = held
 	n.Picture.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
 		out := paint(ctx, r)
 		if len(text) == 0 {
@@ -121,8 +131,8 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 
 // warnWarp warns of what a warp of text left out.
 func (d *document) warnWarp(notes officefx.WarpNotes) {
-	if notes.Capped {
-		d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("warped text of more than %d glyphs is drawn unwarped", officefx.MaxWarpGlyphs))
+	if notes.Unwarped != "" {
+		d.warn(warn.LimitReached, warn.Approximated, notes.Unwarped)
 	}
 	if notes.Effects {
 		d.warn(warn.ContentUnsupported, warn.Omitted, "the effects of warped text are not drawn")

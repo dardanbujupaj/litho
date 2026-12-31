@@ -500,16 +500,18 @@ func (b *builder) warpText(body *TextBody, box typeset.Rect, m typeset.Matrix, b
 	if err != nil {
 		return nil, false
 	}
-	if notes.Capped {
-		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("warped text of more than %d glyphs is drawn unwarped", officefx.MaxWarpGlyphs))
+	if notes.Unwarped != "" {
+		b.warn(warn.LimitReached, warn.Approximated, notes.Unwarped)
 	}
 	if notes.Effects {
 		b.warn(warn.ContentUnsupported, warn.Omitted, "the effects of warped text are not drawn")
 	}
 	// The warped outlines hold path operations a document can multiply
-	// by its glyphs; the page holds them until it is handed over.
+	// by its glyphs; the page holds them until it is handed over. A glyph set
+	// on a path is a run of its own, which the page gives back as one.
 	cost := typeset.ContentCost(out)
-	if err := b.mem.Charge(cost, "warped text"); err != nil {
+	runs := typeset.TextHeld(&typeset.Page{Content: out}) - typeset.TextHeld(&typeset.Page{Content: frags})
+	if err := b.mem.Charge(cost+max(runs, 0), "warped text"); err != nil {
 		// The refusal stops the conversion, which reports it.
 		return nil, true
 	}
