@@ -186,7 +186,7 @@ func linePaths(b Border, x1, y1, x2, y2 float64, extend bool, excel float64) []t
 		case vertical:
 			ox = off
 		}
-		s := &typeset.Stroke{Color: colorOf(b.Color), Width: lw, Cap: typeset.ButtCap}
+		s := &typeset.Stroke{Color: typeset.Color(b.Color), Width: lw, Cap: typeset.ButtCap}
 		switch b.Line {
 		case LineDashed:
 			s.Dash = []float64{3 * lw, lw}

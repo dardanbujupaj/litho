@@ -198,7 +198,7 @@ func (x *chartExReader) read(root *Element) {
 	if x.style != nil && len(x.style.colors) > 0 {
 		c.Palette = make([]typeset.Color, len(x.style.colors))
 		for i, col := range x.style.colors {
-			c.Palette[i] = toTypeset(col)
+			c.Palette[i] = typeset.Color(col)
 		}
 		c.PaletteCycleTint = false
 	}
@@ -857,7 +857,7 @@ func (x *chartExReader) waterfall(e *Element, s *chart.Series) {
 //     sheet's 51 per cent print scale.
 func (x *chartExReader) connectorLine() *chart.Stroke {
 	tx, _ := x.theme.Color("tx1")
-	def := &chart.Stroke{Color: toTypeset(tx), Width: themeLineWidth}
+	def := &chart.Stroke{Color: typeset.Color(tx), Width: themeLineWidth}
 	if x.style == nil {
 		return def
 	}
@@ -882,7 +882,7 @@ func (x *chartExReader) connectorLine() *chart.Stroke {
 func (x *chartExReader) paretoLines(lines []*Element, cols []*chart.Series) *chart.Group {
 	g := &chart.Group{Kind: chart.Line, XAxis: 0, YAxis: 2}
 	tx, _ := x.theme.Color("tx1")
-	ln := &chart.Stroke{Color: toTypeset(tx), Width: themeLineWidth}
+	ln := &chart.Stroke{Color: typeset.Color(tx), Width: themeLineWidth}
 	if x.style != nil {
 		if l, ok := x.styleLine("dataPointLine", tx); ok && l != nil {
 			ln = l
@@ -1013,7 +1013,7 @@ const boxLineShade = 0.8
 //     style giving the data point no line.
 func (x *chartExReader) boxLine(auto css.Color) (*chart.Stroke, *chart.Stroke) {
 	tx, _ := x.theme.Color("tx1")
-	marks := &chart.Stroke{Color: toTypeset(tx), Width: themeLineWidth}
+	marks := &chart.Stroke{Color: typeset.Color(tx), Width: themeLineWidth}
 	if x.style == nil {
 		return marks, nil
 	}

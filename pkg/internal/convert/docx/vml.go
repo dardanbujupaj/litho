@@ -679,7 +679,7 @@ func (d *document) shapeShadow(k *ooxml.Element) (*css.Color, float64, float64) 
 		d.warn(warn.ContentUnsupported, warn.Omitted, "a VML shadow of type "+warn.Shown(t)+" is left out")
 		return nil, 0, 0
 	}
-	col := css.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+	col := css.Color(*c)
 	if v, ok := ooxml.VMLFraction(attrOr(sh, "opacity")); ok {
 		col.A = v
 	}

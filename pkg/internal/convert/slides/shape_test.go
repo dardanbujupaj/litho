@@ -331,7 +331,7 @@ func TestShape_TableBackground(t *testing.T) {
 			filled = append(filled, p)
 		}
 	}
-	if len(filled) < 2 || filled[0].p.Fill.Color != colorOf(blue) || filled[1].p.Fill.Color != colorOf(red) {
+	if len(filled) < 2 || filled[0].p.Fill.Color != typeset.Color(blue) || filled[1].p.Fill.Color != typeset.Color(red) {
 		t.Fatalf("fills %+v, want the blue table under the red cell", filled)
 	}
 	if b := filled[0].bounds(); !near(b.Height, 40, 1e-6) || !near(b.Width, 100, 1e-6) {

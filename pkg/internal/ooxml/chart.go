@@ -527,11 +527,6 @@ func parseFloat(s string) float64 {
 	return v
 }
 
-// toTypeset converts a css colour.
-func toTypeset(c css.Color) typeset.Color {
-	return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
-}
-
 // blanks reads how the chart element ch draws blank points (21.2.2.42
 // dispBlanksAs, whose val is zero by default). A chart without the
 // element plots a blank as zero, unless Office 2007 saved it: Office 2007
@@ -613,7 +608,7 @@ func (p *chartReader) read(root *Element) {
 	for _, s := range p.autoLines {
 		b := *s.Border
 		sc := c.SeriesColor(s.Index, n)
-		b.Color = toTypeset(p.lineStyled(css.Color{R: sc.R, G: sc.G, B: sc.B, A: sc.A}))
+		b.Color = typeset.Color(p.lineStyled(css.Color(sc)))
 		s.Border = &b
 	}
 	for _, m := range p.autoMarks {
@@ -817,7 +812,7 @@ func (p *chartReader) categoryPositions() {
 func (p *chartReader) palette(accents []string) []typeset.Color {
 	col := func(name string) typeset.Color {
 		c, _ := p.theme.Color(name)
-		return toTypeset(c)
+		return typeset.Color(c)
 	}
 	switch m := (p.style - 1) % 8; {
 	case m == 1 || p.style == 42:
@@ -830,7 +825,7 @@ func (p *chartReader) palette(accents []string) []typeset.Color {
 		dk, _ := p.theme.Color("dk1")
 		var out []typeset.Color
 		for _, t := range []float64{0.885, 0.55, 0.78, 0.925, 0.70, 0.30} {
-			out = append(out, toTypeset(linearTint(dk, t)))
+			out = append(out, typeset.Color(linearTint(dk, t)))
 		}
 		return out
 	default:
@@ -879,7 +874,7 @@ func (p *chartReader) autoFrame(area bool) chart.Frame {
 		if tint < 1 {
 			c = linearTint(c, tint)
 		}
-		return &chart.Paint{Color: toTypeset(c)}
+		return &chart.Paint{Color: typeset.Color(c)}
 	}
 	switch {
 	case p.impress && p.style <= 32:
@@ -1005,7 +1000,7 @@ func (p *chartReader) tintedLine(t float64) *chart.Stroke {
 	if t < 1 {
 		c = linearTint(c, t)
 	}
-	return &chart.Stroke{Color: toTypeset(p.lineStyled(c)), Width: p.thinLine()}
+	return &chart.Stroke{Color: typeset.Color(p.lineStyled(c)), Width: p.thinLine()}
 }
 
 // lineStyled returns the colour an automatic line of colour c takes from
@@ -1086,7 +1081,7 @@ func (p *chartReader) fill(spPr *Element) (*chart.Paint, bool) {
 			return &chart.Paint{None: true}, true
 		case "solidFill":
 			if c, ok := SchemeColor(e, p.theme); ok {
-				return &chart.Paint{Color: toTypeset(c)}, true
+				return &chart.Paint{Color: typeset.Color(c)}, true
 			}
 			return nil, true
 		case "gradFill":
@@ -1106,10 +1101,10 @@ func (p *chartReader) fill(spPr *Element) (*chart.Paint, bool) {
 			// pattFill's fgClr and bgClr defaults, as LibreOffice reads them).
 			fg, bg := typeset.Black, typeset.Color{R: 1, G: 1, B: 1, A: 1}
 			if c, ok := SchemeColor(e.Child(NSA, "fgClr"), p.theme); ok {
-				fg = toTypeset(c)
+				fg = typeset.Color(c)
 			}
 			if c, ok := SchemeColor(e.Child(NSA, "bgClr"), p.theme); ok {
-				bg = toTypeset(c)
+				bg = typeset.Color(c)
 			}
 			prst := attrOr(e, "prst")
 			if prst == "" {
@@ -1187,12 +1182,12 @@ func (p *chartReader) stroke(ln *Element, def *chart.Stroke) *chart.Stroke {
 			return &chart.Stroke{None: true}
 		case "solidFill":
 			if c, ok := SchemeColor(e, p.theme); ok {
-				s.Color, s.None, set = toTypeset(c), false, true
+				s.Color, s.None, set = typeset.Color(c), false, true
 			}
 		case "gradFill":
 			if stops := e.Child(NSA, "gsLst").Kids(); len(stops) > 0 {
 				if c, ok := SchemeColor(stops[0], p.theme); ok {
-					s.Color, s.None, set = toTypeset(c), false, true
+					s.Color, s.None, set = typeset.Color(c), false, true
 				}
 			}
 		case "prstDash":
@@ -1348,7 +1343,7 @@ func (p *chartReader) runProps(t *textProps, rp *Element) {
 	}
 	if f := rp.Child(NSA, "solidFill"); f != nil {
 		if c, ok := SchemeColor(f, p.theme); ok {
-			cc := toTypeset(c)
+			cc := typeset.Color(c)
 			t.color = &cc
 		}
 	}
@@ -1403,7 +1398,7 @@ func (p *chartReader) styleOf(own textProps, def float64, bold bool, rel float64
 		name = "lt1"
 	}
 	if c, ok := p.theme.Color(name); ok {
-		st.Color = toTypeset(c)
+		st.Color = typeset.Color(c)
 	} else {
 		st.Color = typeset.Black
 	}

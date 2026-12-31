@@ -207,8 +207,8 @@ func TestText_ParagraphFields(t *testing.T) {
 		paths(pg.Content, typeset.Identity, &pp)
 		n := 0
 		for _, p := range pp {
-			fill := p.p.Fill != nil && (p.p.Fill.Color == colorOf(red) || p.p.Fill.Color == colorOf(green))
-			stroke := p.p.Stroke != nil && p.p.Stroke.Color == colorOf(red)
+			fill := p.p.Fill != nil && (p.p.Fill.Color == typeset.Color(red) || p.p.Fill.Color == typeset.Color(green))
+			stroke := p.p.Stroke != nil && p.p.Stroke.Color == typeset.Color(red)
 			if !fill && !stroke {
 				continue
 			}

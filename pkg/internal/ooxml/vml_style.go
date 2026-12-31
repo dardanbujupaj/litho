@@ -322,7 +322,6 @@ func vmlGradient(fill *Element, c css.Color) *Gradient {
 			alpha2 = v
 		}
 	}
-	tc := func(c css.Color) typeset.Color { return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A} }
 	if g.Stops = vmlStops(attrOr(fill, "colors"), c.A, alpha2); len(g.Stops) >= 2 {
 		g.Stops, g.Sampled = shadingStops(g.Stops)
 		return g
@@ -336,11 +335,11 @@ func vmlGradient(fill *Element, c css.Color) *Gradient {
 	f, _ := VMLFraction(attrOr(fill, "focus"))
 	stops := make([]typeset.ColorStop, 0, 3)
 	if f > 0 {
-		stops = append(stops, typeset.ColorStop{Offset: 0, Color: tc(c)})
+		stops = append(stops, typeset.ColorStop{Offset: 0, Color: typeset.Color(c)})
 	}
-	stops = append(stops, typeset.ColorStop{Offset: f, Color: tc(c2)})
+	stops = append(stops, typeset.ColorStop{Offset: f, Color: typeset.Color(c2)})
 	if f < 1 {
-		stops = append(stops, typeset.ColorStop{Offset: 1, Color: tc(c)})
+		stops = append(stops, typeset.ColorStop{Offset: 1, Color: typeset.Color(c)})
 	}
 	g.Stops = stops
 	return g

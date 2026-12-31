@@ -136,7 +136,7 @@ func (r *reader) shapeTextOf(tb, style *ooxml.Element) *shapeText {
 	base := text.Style{Families: r.themeFont("+mn-lt"), Size: shapeTextSize, Color: typeset.Color{A: 1}}
 	if fr := style.Child(ooxml.NSA, "fontRef"); fr != nil {
 		if c, ok := ooxml.SchemeColor(fr, r.theme); ok {
-			base.Color = typesetColor(c)
+			base.Color = typeset.Color(c)
 		}
 		if attr(fr, "idx") == "major" {
 			base.Families = r.themeFont("+mj-lt")
@@ -337,7 +337,7 @@ func (r *reader) runStyle(pr *ooxml.Element, base text.Style) text.Style {
 	}
 	if f := pr.Child(ooxml.NSA, "solidFill"); f != nil {
 		if c, ok := ooxml.SchemeColor(f, r.theme); ok {
-			s.Color = typesetColor(c)
+			s.Color = typeset.Color(c)
 		}
 	}
 	if l := attr(pr.Child(ooxml.NSA, "latin"), "typeface"); l != "" {
@@ -383,7 +383,7 @@ func (r *reader) runPaint(pr, def *ooxml.Element) runPaint {
 			break
 		}
 		w := min(st.LineWidth, maxRunLine)
-		p.line = shape.Line{Width: w, Color: typesetColor(*st.Line), Dash: shape.PresetDash(st.Dash, w), Cap: st.Cap, Join: st.Join}
+		p.line = shape.Line{Width: w, Color: typeset.Color(*st.Line), Dash: shape.PresetDash(st.Dash, w), Cap: st.Cap, Join: st.Join}
 		p.grad = st.LineGradient
 		break
 	}
@@ -418,7 +418,7 @@ func (r *reader) glyphFill(e *ooxml.Element) *shape.Paint {
 		g := st.Gradient
 		return &shape.Paint{Kind: shape.PaintGradient, Stops: g.Stops, Angle: g.Angle, Radial: g.Radial, Rect: g.Rect, Off: g.Off}
 	case st.Pattern != "" && st.Fill != nil && st.PatternBg != nil:
-		return &shape.Paint{Kind: shape.PaintPattern, Pattern: st.Pattern, Color: typesetColor(*st.Fill), Background: typesetColor(*st.PatternBg)}
+		return &shape.Paint{Kind: shape.PaintPattern, Pattern: st.Pattern, Color: typeset.Color(*st.Fill), Background: typeset.Color(*st.PatternBg)}
 	}
 	return nil
 }
@@ -477,11 +477,6 @@ func (r *reader) runEffects(pr, def *ooxml.Element) *css.OfficeEffects {
 // not spec-mandated: a line wider than the largest glyph a shape's text
 // holds ([maxShapeTextPt]) hides the text it outlines.
 const maxRunLine = maxShapeTextPt
-
-// typesetColor converts a CSS colour to a compose one.
-func typesetColor(c css.Color) typeset.Color {
-	return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
-}
 
 // draw lays the text out in box, inside the insets, each paragraph's
 // lines aligned and the whole anchored to the top, middle or bottom, and

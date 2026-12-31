@@ -231,7 +231,7 @@ func (w *sheetReader) control(kind controlKind, sp, cd *ooxml.Element) *control 
 				c.size = min(v/20, maxShapeTextPt)
 			}
 			if col, ok := ooxml.VMLColor(attr(f, "color")); ok {
-				c.color = typesetColor(col)
+				c.color = typeset.Color(col)
 			}
 		}
 	}

@@ -5,7 +5,6 @@ import (
 	"math"
 	"unsafe"
 
-	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -14,11 +13,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// colorOf returns c as a composition colour.
-func colorOf(c css.Color) typeset.Color {
-	return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
-}
 
 // fill returns what paints the area ops encloses, box being the shape's
 // box the fill is fitted to (ECMA-376 Part 1, 20.1.8: solidFill, gradFill,
@@ -35,7 +29,7 @@ func (b *builder) fill(f *Fill, box typeset.Rect, ops []typeset.PathOp, mode sha
 		if f.Color.A <= 0 {
 			return nil
 		}
-		return shape.Fill(ops, box, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(colorOf(f.Color), mode)})
+		return shape.Fill(ops, box, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(typeset.Color(f.Color), mode)})
 	case FillGradient:
 		if f.Gradient == nil || len(f.Gradient.Stops) < 2 {
 			return nil
@@ -47,14 +41,14 @@ func (b *builder) fill(f *Fill, box typeset.Rect, ops []typeset.PathOp, mode sha
 		border := 0.0
 		if g.Border > 0 && g.Border < 1 {
 			border = g.Border
-			p.Stops = append(p.Stops, typeset.ColorStop{Offset: 0, Color: colorOf(g.Stops[0].Color)})
+			p.Stops = append(p.Stops, typeset.ColorStop{Offset: 0, Color: typeset.Color(g.Stops[0].Color)})
 		}
 		stops := g.Stops
 		if g.Blend != nil {
 			stops = g.Blend
 		}
 		for _, st := range stops {
-			p.Stops = append(p.Stops, typeset.ColorStop{Offset: border + float64(st.Position*(1-border)), Color: colorOf(st.Color)})
+			p.Stops = append(p.Stops, typeset.ColorStop{Offset: border + float64(st.Position*(1-border)), Color: typeset.Color(st.Color)})
 		}
 		if len(p.Stops) > typeset.MaxShadingStops {
 			b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops))
@@ -222,11 +216,11 @@ func (b *builder) patternFill(f *Fill, box typeset.Rect, ops []typeset.PathOp) [
 		if f.Color.A > 0 && shape.PatternBlended(f.Pattern, box) {
 			b.warn(warn.LimitReached, warn.Approximated, "the pattern "+quote(f.Pattern)+" takes too many lines and is drawn as a blend of its colors")
 		}
-		return shape.Fill(ops, box, shape.Paint{Kind: shape.PaintPattern, Pattern: f.Pattern, Color: colorOf(f.Color), Background: colorOf(f.Background)})
+		return shape.Fill(ops, box, shape.Paint{Kind: shape.PaintPattern, Pattern: f.Pattern, Color: typeset.Color(f.Color), Background: typeset.Color(f.Background)})
 	}
 	var out []typeset.Fragment
 	if f.Background.A > 0 {
-		out = append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: colorOf(f.Background)}})
+		out = append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: typeset.Color(f.Background)}})
 	}
 	if f.Color.A <= 0 {
 		return out
@@ -238,14 +232,14 @@ func (b *builder) patternFill(f *Fill, box typeset.Rect, ops []typeset.PathOp) [
 	lines := hatchOps(b.mem, h, box)
 	if !ok || lines == nil {
 		b.warn(warn.ContentUnsupported, warn.Approximated, "the pattern "+quote(f.Pattern)+" is drawn as its foreground at half opacity")
-		c := colorOf(f.Color)
+		c := typeset.Color(f.Color)
 		c.A /= 2
 		return append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: c}})
 	}
 	return append(out, &typeset.Group{
 		Transform: typeset.Identity, Opacity: 1,
 		Clip:    &typeset.Path{Ops: ops, Fill: &typeset.Fill{}},
-		Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &typeset.Stroke{Color: colorOf(f.Color), Width: hatchLineWidth}}},
+		Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &typeset.Stroke{Color: typeset.Color(f.Color), Width: hatchLineWidth}}},
 	})
 }
 

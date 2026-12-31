@@ -217,7 +217,7 @@ func (p *chartExReader) styleFill(name string, auto css.Color) (*chart.Paint, bo
 		return f, true
 	}
 	if refIndex(e, "fillRef") > 0 {
-		return &chart.Paint{Color: toTypeset(ref)}, true
+		return &chart.Paint{Color: typeset.Color(ref)}, true
 	}
 	return &chart.Paint{None: true}, true
 }
@@ -236,14 +236,14 @@ func (p *chartExReader) styleLine(name string, auto css.Color) (*chart.Stroke, b
 	q := *p.chartReader
 	q.theme = placeholder(p.theme, ref)
 	if ln := e.Child(nsChartStyle, "spPr").Child(NSA, "ln"); ln != nil {
-		s := q.stroke(ln, &chart.Stroke{Color: toTypeset(ref), Width: themeLineWidth})
+		s := q.stroke(ln, &chart.Stroke{Color: typeset.Color(ref), Width: themeLineWidth})
 		if s != nil && s.None {
 			return nil, true
 		}
 		return s, true
 	}
 	if refIndex(e, "lnRef") > 0 {
-		return &chart.Stroke{Color: toTypeset(ref), Width: themeLineWidth}, true
+		return &chart.Stroke{Color: typeset.Color(ref), Width: themeLineWidth}, true
 	}
 	return nil, true
 }
@@ -259,7 +259,7 @@ func (p *chartExReader) styleText(name string) textProps {
 	}
 	fr := e.Child(nsChartStyle, "fontRef")
 	if c, ok := p.style.refColor(fr, p.theme, nil); ok {
-		cc := toTypeset(c)
+		cc := typeset.Color(c)
 		t.color = &cc
 	}
 	switch attrOr(fr, "idx") {
@@ -311,5 +311,5 @@ func (t textProps) over(own textProps) textProps {
 
 // toCSS returns c as a css colour.
 func toCSS(c typeset.Color) css.Color {
-	return css.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+	return css.Color(c)
 }

@@ -624,7 +624,7 @@ func TestText_Highlight(t *testing.T) {
 	var pp []placedPath
 	paths(pg.Content, typeset.Identity, &pp)
 	for _, p := range pp {
-		if p.p.Fill != nil && p.p.Fill.Color == colorOf(green) {
+		if p.p.Fill != nil && p.p.Fill.Color == typeset.Color(green) {
 			if b := p.bounds(); b.Height < 18 || b.Height > 22 || b.Width < 30 || b.Width > 40 {
 				t.Errorf("highlight %+v, want about 35 by 20", b)
 			}

@@ -371,7 +371,7 @@ func (st *style) apply(d css.SVGDeclaration, parent *style) bool {
 			return false
 		}
 		if !current {
-			st.color = typesetColor(c)
+			st.color = typeset.Color(c)
 		} else if parent != nil {
 			st.color = parent.color
 		}
@@ -381,7 +381,7 @@ func (st *style) apply(d css.SVGDeclaration, parent *style) bool {
 		if !ok {
 			return false
 		}
-		st.background = typesetColor(c)
+		st.background = typeset.Color(c)
 		if current {
 			st.background = st.color
 		}
@@ -740,11 +740,6 @@ func parsePaintOrder(v string) (strokeFirst bool, markersAt int8, ok bool) {
 	return stroke < fill, int8(slices.Index(f, "markers")), true //nolint:gosec // an index of a list of three
 }
 
-// typesetColor converts a CSS colour.
-func typesetColor(c css.Color) typeset.Color {
-	return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
-}
-
 // parsePaint parses a <paint> (SVG 2, 13.2): none, currentColor, a
 // colour, or a url() reference with an optional fallback. SVG 1.1's ICC
 // colour makes the value invalid, as SVG 2 and browsers have it.
@@ -782,7 +777,7 @@ func parsePaint(v string) (paint, bool) {
 	if current {
 		return paint{kind: paintCurrent}, true
 	}
-	return paint{kind: paintColor, color: typesetColor(c)}, true
+	return paint{kind: paintColor, color: typeset.Color(c)}, true
 }
 
 // parseURLRef parses url(#id), quoted or not, into the id. Only a

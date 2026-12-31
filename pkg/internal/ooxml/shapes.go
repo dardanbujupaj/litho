@@ -147,7 +147,7 @@ const maxVectorTiles = 64
 func (b *BlipFill) drawn(ops []typeset.PathOp, r typeset.Rect, m shape.FillMode) []typeset.Fragment {
 	var out []typeset.Fragment
 	if u := b.Under; u.A > 0 {
-		out = shape.Fill(ops, r, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(typeset.Color{R: u.R, G: u.G, B: u.B, A: u.A}, m)})
+		out = shape.Fill(ops, r, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(typeset.Color(u), m)})
 	}
 	if b.Fade >= 1 {
 		return out
@@ -293,7 +293,7 @@ func ParseShapeStyle(spPr, style *Element, theme *Theme) ShapeStyle {
 		case "gradFill":
 			if s.LineGradient = parseGradient(fill, theme); s.LineGradient != nil {
 				first := s.LineGradient.Stops[0].Color
-				s.Line = &css.Color{R: first.R, G: first.G, B: first.B, A: first.A}
+				s.Line = new(css.Color(first))
 			}
 		case "pattFill":
 			if c, ok := SchemeColor(fill.Child(NSA, "fgClr"), theme); ok {
@@ -353,7 +353,7 @@ func (s *ShapeStyle) themeFill(ref *Element, theme *Theme) {
 		if g := parseGradientIn(fill, themeResolver(theme, phOf(ph, ok))); g != nil {
 			s.Gradient = g
 			first := g.Stops[0].Color
-			s.Fill = &css.Color{R: first.R, G: first.G, B: first.B, A: first.A}
+			s.Fill = new(css.Color(first))
 		}
 	case ok:
 		// A copy, so that ph stays off the heap in the cases above.
@@ -580,7 +580,7 @@ func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient
 		if out.Stops == nil {
 			out.Stops = make([]typeset.ColorStop, 0, len(kids)-i)
 		}
-		out.Stops = append(out.Stops, typeset.ColorStop{Offset: pos / 100000, Color: typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}})
+		out.Stops = append(out.Stops, typeset.ColorStop{Offset: pos / 100000, Color: typeset.Color(c)})
 	}
 	if len(out.Stops) == 0 {
 		return nil
@@ -662,7 +662,7 @@ func (s ShapeStyle) Paint(mem *limits.Budget, g *shape.Geometry, r typeset.Rect)
 	var strokes []typeset.Fragment
 	for _, p := range paths {
 		if p.Stroke && s.Line != nil && s.LineWidth > 0 {
-			c := typeset.Color{R: s.Line.R, G: s.Line.G, B: s.Line.B, A: s.Line.A}
+			c := typeset.Color(*s.Line)
 			dash, lc := s.dash()
 			l := shape.Line{
 				Width: s.LineWidth, Color: c, Cap: lc, Join: s.Join,
@@ -715,7 +715,7 @@ func appendOwned(dst, frags []typeset.Fragment) []typeset.Fragment {
 func (s ShapeStyle) PaintOps(ops []typeset.PathOp, r typeset.Rect) []typeset.Fragment {
 	out := s.fill(ops, r, shape.FillNorm)
 	if s.Line != nil && s.LineWidth > 0 {
-		c := typeset.Color{R: s.Line.R, G: s.Line.G, B: s.Line.B, A: s.Line.A}
+		c := typeset.Color(*s.Line)
 		dash, lc := s.dash()
 		out = appendOwned(out, shape.Stroke(ops, shape.Line{Width: s.LineWidth, Color: c, Cap: lc, Join: s.Join, Dash: dash, Compound: s.Compound}))
 	}
@@ -799,7 +799,7 @@ func (s ShapeStyle) paint(m shape.FillMode) shape.Paint {
 		u := s.Blip.Under
 		p := shape.Paint{
 			Kind: shape.PaintPicture, Picture: s.Blip.Picture, Opacity: 1 - s.Blip.Fade, Upright: s.Blip.Upright,
-			Color: shape.Shade(typeset.Color{R: u.R, G: u.G, B: u.B, A: u.A}, m),
+			Color: shape.Shade(typeset.Color(u), m),
 		}
 		if s.Blip.Tile {
 			p.TileWidth, p.TileHeight = s.Blip.Width*s.Blip.ScaleX, s.Blip.Height*s.Blip.ScaleY
@@ -824,13 +824,13 @@ func (s ShapeStyle) paint(m shape.FillMode) shape.Paint {
 		fg, bg := s.Fill, s.PatternBg
 		return shape.Paint{
 			Kind: shape.PaintPattern, Pattern: s.Pattern,
-			Color:      shape.Shade(typeset.Color{R: fg.R, G: fg.G, B: fg.B, A: fg.A}, m),
-			Background: shape.Shade(typeset.Color{R: bg.R, G: bg.G, B: bg.B, A: bg.A}, m),
+			Color:      shape.Shade(typeset.Color(*fg), m),
+			Background: shape.Shade(typeset.Color(*bg), m),
 		}
 	}
 	if s.Fill == nil {
 		return shape.Paint{}
 	}
-	c := typeset.Color{R: s.Fill.R, G: s.Fill.G, B: s.Fill.B, A: s.Fill.A}
+	c := typeset.Color(*s.Fill)
 	return shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(c, m)}
 }

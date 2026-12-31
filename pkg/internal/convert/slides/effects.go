@@ -716,7 +716,7 @@ func (b *builder) hardShadow(ctx context.Context, sh *Shadow, glows, frags []typ
 	if bounds.Width == 0 && bounds.Height == 0 {
 		bounds = toSlide.Bounds(typeset.Rect{})
 	}
-	c := colorOf(sh.Color)
+	c := typeset.Color(sh.Color)
 	c.A = 1
 	var content []typeset.Fragment
 	for _, g := range glows {
@@ -783,7 +783,7 @@ func (p *effectPlan) recolorBitmap(ctx context.Context, f typeset.Fragment, sh *
 	if !ok {
 		return nil
 	}
-	c := colorOf(sh.Color)
+	c := typeset.Color(sh.Color)
 	c.A = 1
 	src := retint(ctx, img.Source, c)
 	if src == nil {
@@ -918,7 +918,7 @@ func (p *effectPlan) glow(ctx context.Context, outer bool) typeset.Fragment {
 			return nil, err
 		}
 		defer mask.Release()
-		c := colorOf(gl.Color)
+		c := typeset.Color(gl.Color)
 		c.A = min(gl.Opacity, 1)
 		return officefx.Tinted(ctx, mask, c)
 	}, reach)
@@ -1130,7 +1130,7 @@ func (p *effectPlan) shadow(ctx context.Context) typeset.Fragment {
 			return nil, err
 		}
 		defer mask.Release()
-		c := colorOf(sh.Color)
+		c := typeset.Color(sh.Color)
 		c.A = min(sh.Opacity, 1)
 		return officefx.Tinted(ctx, mask, c)
 	})
@@ -1253,7 +1253,7 @@ func (p *effectPlan) textShadow(ctx context.Context, text []typeset.Fragment, to
 	if err := officefx.BlurEdge(ctx, cov, officefx.Gaussian(g.Span(sigma))); err != nil {
 		return nil
 	}
-	c := colorOf(sh.Color)
+	c := typeset.Color(sh.Color)
 	c.A = min(sh.Opacity, 1)
 	img, err := officefx.Tinted(ctx, cov, c)
 	if err != nil {
@@ -1378,7 +1378,7 @@ func (b *builder) innerShadow(s *Shape, fills []typeset.Fragment, toSlide typese
 			return nil, err
 		}
 		defer mask.Release()
-		c := colorOf(sh.Color)
+		c := typeset.Color(sh.Color)
 		c.A = min(sh.Opacity, 1)
 		return officefx.Tinted(b.ctx, mask, c)
 	}, alpha)

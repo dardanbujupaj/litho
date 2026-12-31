@@ -82,7 +82,7 @@ func (r *reader) sparkGroup(e *ooxml.Element) *sheet.SparkGroup {
 	}
 	col := func(local string, def typeset.Color) typeset.Color {
 		if c, ok := r.color(e.Child(nsX14, local)); ok {
-			return typesetColor(c)
+			return typeset.Color(c)
 		}
 		return def
 	}

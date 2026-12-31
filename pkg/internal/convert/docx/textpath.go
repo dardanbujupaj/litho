@@ -275,7 +275,7 @@ func vmlShadow(k *ooxml.Element) (*typeset.Color, float64, float64) {
 			dy = v
 		}
 	}
-	return &typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}, dx, dy
+	return new(typeset.Color(c)), dx, dy
 }
 
 // opsBounds returns the box of the points of ops, control points

@@ -159,8 +159,8 @@ func (s ShapeStyle) Lit(shade func(typeset.Color) typeset.Color) ShapeStyle {
 		if c == nil {
 			return nil
 		}
-		t := shade(typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A})
-		return &css.Color{R: t.R, G: t.G, B: t.B, A: t.A}
+		t := shade(typeset.Color(*c))
+		return new(css.Color(t))
 	}
 	grad := func(g *Gradient) *Gradient {
 		if g == nil {
@@ -186,7 +186,7 @@ func (s ShapeStyle) Lit(shade func(typeset.Color) typeset.Color) ShapeStyle {
 func (s ShapeStyle) BevelColor() (typeset.Color, bool) {
 	switch {
 	case s.Fill != nil:
-		return typeset.Color{R: s.Fill.R, G: s.Fill.G, B: s.Fill.B, A: s.Fill.A}, s.Fill.A > 0
+		return typeset.Color(*s.Fill), s.Fill.A > 0
 	case s.Gradient != nil && len(s.Gradient.Stops) > 0:
 		var c typeset.Color
 		for _, st := range s.Gradient.Stops {
@@ -231,8 +231,8 @@ func (s ShapeStyle) SideColor(ext *Element, theme *Theme) (typeset.Color, bool) 
 		fill = *s.Fill
 	case s.Gradient != nil && len(s.Gradient.Stops) > 0:
 		c := s.Gradient.Stops[0].Color
-		fill = css.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+		fill = css.Color(c)
 	}
 	c := ExtrusionColor(e, line, fill, hasExt, stroked)
-	return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}, c.A > 0
+	return typeset.Color(c), c.A > 0
 }

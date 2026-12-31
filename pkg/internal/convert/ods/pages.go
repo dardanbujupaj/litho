@@ -233,7 +233,7 @@ const calcTwipScale = 2540.0 / 1440
 func (r *reader) bandFill(p odf.Props) *sheet.BandFill {
 	fill := &sheet.BandFill{Position: [2]float64{0.5, 0.5}}
 	if c, ok := color(p.Get("fo:background-color")); ok {
-		fill.Color = typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+		fill.Color = typeset.Color(c)
 	}
 	if img := p.Child("style:background-image"); img != nil && (img.A(odf.NSXLink, "href") != "" || img.Child(odf.NSOffice, "binary-data") != nil) {
 		if pic := r.picture(img); pic != nil {

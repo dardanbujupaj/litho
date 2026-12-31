@@ -487,7 +487,7 @@ func (r *reader) effects(fc *fillCtx, chain []*ooxml.Element, style *ooxml.Eleme
 		}
 		ext, hasExt := fc.sc.color(sc.Extrusion, fc.ph)
 		side := ooxml.ExtrusionColor(ext, s.Line.Color, fill, hasExt, s.Line.Width > 0 && s.Line.Color.A > 0)
-		scene.Side = typeset.Color{R: side.R, G: side.G, B: side.B, A: side.A}
+		scene.Side = typeset.Color(side)
 		s.Scene = &scene
 		return
 	}

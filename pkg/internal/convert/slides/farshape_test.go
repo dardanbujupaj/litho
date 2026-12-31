@@ -21,7 +21,7 @@ func TestShape_FarBox(t *testing.T) {
 		for _, w := range out.Warnings {
 			warned = warned || w.Effect == warn.Omitted
 		}
-		if got := hasFill(out.Pages[0].Content, colorOf(red)); got != drawn || warned == drawn {
+		if got := hasFill(out.Pages[0].Content, typeset.Color(red)); got != drawn || warned == drawn {
 			t.Errorf("a shape %v points wide: drawn %v, warnings %+v, want it drawn: %v", width, got, out.Warnings, drawn)
 		}
 	}

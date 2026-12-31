@@ -935,13 +935,13 @@ func (p *chartReader) autoSeriesBorder() *chart.Stroke {
 	switch {
 	case p.style >= 9 && p.style <= 16:
 		c, _ := p.theme.Color("lt1")
-		return &chart.Stroke{Color: toTypeset(c), Width: p.thinLine()}
+		return &chart.Stroke{Color: typeset.Color(c), Width: p.thinLine()}
 	case p.style == 33:
 		c, _ := p.theme.Color("dk1")
-		return &chart.Stroke{Color: toTypeset(shadeColor(c, 0.5)), Width: p.thinLine()}
+		return &chart.Stroke{Color: typeset.Color(shadeColor(c, 0.5)), Width: p.thinLine()}
 	case p.style >= 35 && p.style <= 40:
 		c, _ := p.theme.Color("accent" + strconv.Itoa(p.style-34))
-		return &chart.Stroke{Color: toTypeset(shadeColor(c, 0.5)), Width: p.thinLine()}
+		return &chart.Stroke{Color: typeset.Color(shadeColor(c, 0.5)), Width: p.thinLine()}
 	}
 	return nil
 }

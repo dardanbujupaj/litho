@@ -38,7 +38,7 @@ func gradientPaths(x, y, w, h float64, g *Gradient) []typeset.Fragment {
 	}
 	stops := make([]typeset.ColorStop, len(g.Stops))
 	for i, s := range g.Stops {
-		stops[i] = typeset.ColorStop{Offset: s.Position, Color: colorOf(s.Color)}
+		stops[i] = typeset.ColorStop{Offset: s.Position, Color: typeset.Color(s.Color)}
 	}
 	unit := typeset.Matrix{A: w, D: h, E: x, F: y}
 	at := func(u, v float64) typeset.Point {

@@ -192,7 +192,7 @@ func (r *reader) noteRuns(e *ooxml.Element) []text.Run {
 			st.Italic = ooxml.OnOff(v, has)
 		}
 		if c, ok := r.color(rPr.Child(nsMain, "color")); ok {
-			st.Color = typesetColor(c)
+			st.Color = typeset.Color(c)
 		}
 		if u := rPr.Child(nsMain, "u"); u != nil && attr(u, "val") != "none" || rPr.Child(nsMain, "strike") != nil {
 			r.warn(warn.ContentUnsupported, warn.Approximated, "the underlines and the struck text of a note's box are not drawn")
@@ -292,7 +292,7 @@ func (w *sheetReader) noteBox(sp, cd *ooxml.Element, n sheet.Note) {
 		if shadow {
 			out = append(out, filled(typeset.RectOps(typeset.Rect{X: b.X + noteShadow, Y: b.Y + noteShadow, Width: b.Width, Height: b.Height}), ctrlBlack))
 		}
-		out = append(out, &typeset.Path{Ops: typeset.RectOps(b), Fill: &typeset.Fill{Color: typesetColor(fill)}, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: noteLine}})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(b), Fill: &typeset.Fill{Color: typeset.Color(fill)}, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: noteLine}})
 		return append(out, noteLines(ctx, fonts, runs, b)...)
 	}}
 	w.sh.Drawings = append(w.sh.Drawings, arrow, box)

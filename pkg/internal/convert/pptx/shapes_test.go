@@ -588,7 +588,7 @@ func TestShapes_Scene3D(t *testing.T) {
 			if s.Scene == nil || s.Scene.Camera != tc.camera || s.Scene.Rig != "harsh" {
 				t.Fatalf("scene %+v, want camera %s under harsh", s.Scene, tc.camera)
 			}
-			if side := s.Scene.Side; !sameColor(css.Color{R: side.R, G: side.G, B: side.B, A: side.A}, rgb(tc.side)) {
+			if side := s.Scene.Side; !sameColor(css.Color(side), rgb(tc.side)) {
 				t.Errorf("side colour %+v, want %06X", side, tc.side)
 			}
 			if tc.camera == "perspectiveFront" && (!s.Scene.HasFOV || s.Scene.FOV != 120) {

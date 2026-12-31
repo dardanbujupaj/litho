@@ -114,8 +114,8 @@ func lit(s *Shape, box typeset.Rect) *Shape {
 		return s
 	}
 	shade := func(c css.Color) css.Color {
-		t := s.Scene.Shade(colorOf(c), box, s.Rotation, s.FlipH, s.FlipV)
-		return css.Color{R: t.R, G: t.G, B: t.B, A: t.A}
+		t := s.Scene.Shade(typeset.Color(c), box, s.Rotation, s.FlipH, s.FlipV)
+		return css.Color(t)
 	}
 	out := *s
 	out.Fill = litFill(s.Fill, shade)
@@ -162,7 +162,7 @@ func solid(s *Shape, paths []shape.Path, box typeset.Rect) shape.Solid {
 	if s.Fill.Kind == FillGradient && s.Fill.Gradient != nil && len(s.Fill.Gradient.Stops) > 0 {
 		back = s.Fill.Gradient.Stops[0].Color
 	}
-	return s.Scene.Solid(paths, box, s.Rotation, s.FlipH, s.FlipV, colorOf(back))
+	return s.Scene.Solid(paths, box, s.Rotation, s.FlipH, s.FlipV, typeset.Color(back))
 }
 
 // bevel returns the bands of s's top bevel, fitted to box, in page
@@ -201,7 +201,7 @@ func (b *builder) bevel(s *Shape, paths []shape.Path, box typeset.Rect) (bands [
 	if !(c.A > 0) && rim.Width == 0 {
 		return nil, nil, shape.Rim{}
 	}
-	bands, faceClip = s.Scene.BevelRim(paths, box, s.Rotation, s.FlipH, s.FlipV, colorOf(c), rim)
+	bands, faceClip = s.Scene.BevelRim(paths, box, s.Rotation, s.FlipH, s.FlipV, typeset.Color(c), rim)
 	if len(bands) == 0 {
 		return nil, nil, shape.Rim{}
 	}
@@ -219,7 +219,7 @@ func lineRim(s *Shape, paths []shape.Path) shape.Rim {
 	}
 	for _, p := range paths {
 		if p.Stroke {
-			return shape.Rim{Width: l.Width, Color: colorOf(l.Color)}
+			return shape.Rim{Width: l.Width, Color: typeset.Color(l.Color)}
 		}
 	}
 	return shape.Rim{}

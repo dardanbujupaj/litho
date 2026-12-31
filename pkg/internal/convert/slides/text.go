@@ -1919,7 +1919,7 @@ func (b *builder) textStyle(rs *RunStyle, k float64) text.Style {
 	if lang == "" {
 		lang = b.lang
 	}
-	return text.Style{Families: b.families(rs.Families), Weight: w, Italic: rs.Italic, Size: scaledSize(rs.Size, k), Lang: lang, Color: colorOf(textColor(rs.Color)), NoKerning: rs.NoKerning}
+	return text.Style{Families: b.families(rs.Families), Weight: w, Italic: rs.Italic, Size: scaledSize(rs.Size, k), Lang: lang, Color: typeset.Color(textColor(rs.Color)), NoKerning: rs.NoKerning}
 }
 
 // powerPointPlainTranslucent reports a run of a presentation PowerPoint

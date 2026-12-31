@@ -318,7 +318,7 @@ func TestShape_ShadowUnder(t *testing.T) {
 		c  css.Color
 		at float64
 	}{{light, 108}, {gray, 104}, {red, 100}} {
-		if got := ps[i].bounds(); ps[i].path.Fill == nil || ps[i].path.Fill.Color != colorOf(want.c) || !near(got.X, want.at, 1e-9) {
+		if got := ps[i].bounds(); ps[i].path.Fill == nil || ps[i].path.Fill.Color != typeset.Color(want.c) || !near(got.X, want.at, 1e-9) {
 			t.Errorf("fragment %d at %+v, want %+v at x %v", i, got, want.c, want.at)
 		}
 	}

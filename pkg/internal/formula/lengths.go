@@ -93,5 +93,5 @@ func attrColor(e *Element, name string) (typeset.Color, bool) {
 	if !ok || current {
 		return typeset.Color{}, false
 	}
-	return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}, true
+	return typeset.Color(c), true
 }

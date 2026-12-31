@@ -31,7 +31,7 @@ func (b *builder) stroke(l *Line, ops []typeset.PathOp) []typeset.Fragment {
 	} else if !numeric.PositiveFinite(width) {
 		return nil
 	}
-	sl := shape.Line{Width: min(width, maxLineWidth), Color: colorOf(l.Color), Head: arrowheadOf(l.Head), Tail: arrowheadOf(l.Tail), Compound: l.Compound, DashBands: true}
+	sl := shape.Line{Width: min(width, maxLineWidth), Color: typeset.Color(l.Color), Head: arrowheadOf(l.Head), Tail: arrowheadOf(l.Tail), Compound: l.Compound, DashBands: true}
 	if l.Hairline {
 		// A hairline has no width to split into bands.
 		sl.Compound = shape.CompoundSingle

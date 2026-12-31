@@ -1117,7 +1117,7 @@ func (b *pageBuilder) drawDataBar(u *unit) {
 	}
 	if math.Abs(z-a) > epsilon {
 		left, right := min(a, z), max(a, z)
-		c := colorOf(col)
+		c := typeset.Color(col)
 		fill := &typeset.Fill{Color: c}
 		if !rule.BarSolid {
 			clear := c
@@ -1195,10 +1195,10 @@ func (b *pageBuilder) drawExcelBar(u *unit, zero, length float64, col css.Color,
 	}
 	if (z-a)*(z-at) > 0 && math.Abs(z-a) > epsilon {
 		left, right := min(a, z), max(a, z)
-		c := colorOf(col)
+		c := typeset.Color(col)
 		fill := &typeset.Fill{Color: c}
 		if !rule.BarSolid {
-			far := colorOf(fade(col, excelBarFade))
+			far := typeset.Color(fade(col, excelBarFade))
 			fill = &typeset.Fill{Shading: &typeset.Shading{
 				Kind: typeset.Axial, From: typeset.Point{X: a, Y: y}, To: typeset.Point{X: z, Y: y},
 				Stops:     []typeset.ColorStop{{Offset: 0, Color: c}, {Offset: 1, Color: far}},
@@ -1211,7 +1211,7 @@ func (b *pageBuilder) drawExcelBar(u *unit, zero, length float64, col css.Color,
 			border = rule.BarNegativeBorder
 		}
 		if border.A > 0 && right-left > excelBarLine && h > excelBarLine {
-			stroke := typeset.Stroke{Color: colorOf(border), Width: excelBarLine}
+			stroke := typeset.Stroke{Color: typeset.Color(border), Width: excelBarLine}
 			half := excelBarLine / 2
 			b.fills = append(b.fills, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: left + half, Y: y + half, Width: right - left - excelBarLine, Height: h - excelBarLine}), Stroke: &stroke})
 		}
@@ -1221,7 +1221,7 @@ func (b *pageBuilder) drawExcelBar(u *unit, zero, length float64, col css.Color,
 		if c.A == 0 {
 			c = css.Color{A: 1}
 		}
-		stroke := typeset.Stroke{Color: colorOf(c), Width: excelBarLine, Dash: []float64{excelBarDash, excelBarGap}}
+		stroke := typeset.Stroke{Color: typeset.Color(c), Width: excelBarLine, Dash: []float64{excelBarDash, excelBarGap}}
 		b.fills = append(b.fills, &typeset.Path{Ops: typeset.LineOps(at, u.y, at, u.y+u.h), Stroke: &stroke})
 	}
 }

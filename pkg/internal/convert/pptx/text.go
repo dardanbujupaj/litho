@@ -280,7 +280,7 @@ func (r *reader) textScene(body *slides.TextBody, bodies chain, sc scope) {
 				side, ok = p.Runs[0].Style.Color, true
 			}
 		}
-		scene.Side = typeset.Color{R: side.R, G: side.G, B: side.B, A: side.A}
+		scene.Side = typeset.Color(side)
 		return
 	}
 }

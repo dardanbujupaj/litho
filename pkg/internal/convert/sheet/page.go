@@ -305,7 +305,7 @@ func (b *pageBuilder) region(rg *region) *layout.Node {
 			if s := b.shear(u); s != 0 {
 				ops = parallelogramOps(u, s)
 			}
-			b.fills = append(b.fills, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: colorOf(c)}})
+			b.fills = append(b.fills, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: typeset.Color(c)}})
 		}
 		if !g.sh.Page.BlackAndWhite {
 			// A sheet printed in black and white draws no data bar and
