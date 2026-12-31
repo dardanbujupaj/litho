@@ -1,0 +1,180 @@
+package pdf
+
+import (
+	"cmp"
+	"math"
+	"math/bits"
+	"slices"
+)
+
+// boxIndex finds boxes [minX minY maxX maxY] by where they lie, among those
+// added so far: a k-d tree over the four sides of the boxes. The tree is laid
+// out for every box from the start, and each part of it holds the bounds of its
+// boxes added so far, so a search passes over the parts that hold none for it.
+//
+// A box is known by its number, its place in boxes, and they are added in the
+// order of their numbers. Not safe for concurrent use while they are.
+type boxIndex struct {
+	boxes [][4]float64
+	// order holds the numbers of the boxes in the order of the tree, whose
+	// parts are its halves, the halves of those, and so on, and leaf is the
+	// smallest part each number is in.
+	order, leaf []int
+	// parts holds the tree by levels, the two halves of part k at 2k+1 and
+	// 2k+2, down to parts of [boxIndexLeaf] boxes at the most.
+	parts []boxPart
+	// added is how many boxes were added, those numbered below it.
+	added int
+}
+
+// boxPart is what a part of the tree of a [boxIndex] holds so far: the bounds
+// of its boxes and the lowest of their numbers.
+type boxPart struct {
+	bounds [4]float64
+	first  int
+}
+
+// boxIndexLeaf is how many boxes a part of a [boxIndex] holds before it is
+// halved. Not spec-mandated: so few are compared faster than they are parted.
+const boxIndexLeaf = 8
+
+// boxIndexBytes is about what a [boxIndex] holds for each of its boxes: the box,
+// its number and part in the tree, and its share of the parts, of 40 bytes
+// each, one for two boxes at the most.
+const boxIndexBytes = 32 + 2*8 + 40/2
+
+// emptyBounds holds nothing: every box widens it.
+var emptyBounds = [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+
+// newBoxIndex returns an index of boxes, none of them added. It keeps the slice.
+func newBoxIndex(boxes [][4]float64) *boxIndex {
+	n, levels := len(boxes), 0
+	for size := n; size > boxIndexLeaf; size = (size + 1) / 2 {
+		levels++
+	}
+	x := &boxIndex{boxes: boxes, order: make([]int, n), leaf: make([]int, n), parts: make([]boxPart, 2<<levels-1)}
+	for i := range x.order {
+		x.order[i] = i
+	}
+	for k := range x.parts {
+		x.parts[k] = boxPart{bounds: emptyBounds, first: n}
+	}
+	x.halve(0, 0, n, 0)
+	return x
+}
+
+// halve orders the boxes from lo to hi, those of part k, so that the first half
+// has the lower sides: the left ones, the bottom ones, the right ones and the
+// top ones in turn, level after level.
+func (x *boxIndex) halve(k, lo, hi, side int) {
+	if x.isLeaf(k) {
+		for _, i := range x.order[lo:hi] {
+			x.leaf[i] = k
+		}
+		return
+	}
+	mid := (lo + hi) / 2
+	x.placeMiddle(lo, hi, mid, side)
+	x.halve(2*k+1, lo, mid, (side+1)%4)
+	x.halve(2*k+2, mid, hi, (side+1)%4)
+}
+
+// isLeaf reports a part that is not halved.
+func (x *boxIndex) isLeaf(k int) bool {
+	return k >= len(x.parts)/2
+}
+
+// placeMiddle orders the boxes from lo to hi around the one at mid: none before
+// it has a higher side, none after it a lower one. It parts them around a pivot
+// until mid is in place, and sorts what is left when the pivots of a crafted
+// file part them badly.
+func (x *boxIndex) placeMiddle(lo, hi, mid, side int) {
+	at := func(p int) float64 { return x.boxes[x.order[p]][side] }
+	for rounds := 2 * bits.Len(uint(hi-lo)); hi-lo > 1; rounds-- { // fits uint: hi is past lo
+		if rounds == 0 {
+			slices.SortFunc(x.order[lo:hi], func(a, b int) int { return cmp.Compare(x.boxes[a][side], x.boxes[b][side]) })
+			return
+		}
+		a, b, c := at(lo), at((lo+hi)/2), at(hi-1)
+		pivot := max(min(a, b), min(max(a, b), c))
+		below, above := lo, hi
+		for p := lo; p < above; {
+			switch v := at(p); {
+			case v < pivot:
+				x.order[p], x.order[below] = x.order[below], x.order[p]
+				below++
+				p++
+			case v > pivot:
+				above--
+				x.order[p], x.order[above] = x.order[above], x.order[p]
+			default:
+				p++
+			}
+		}
+		switch {
+		case mid < below:
+			hi = below
+		case mid >= above:
+			lo = above
+		default:
+			return
+		}
+	}
+}
+
+// addTo adds the boxes numbered below n.
+func (x *boxIndex) addTo(n int) {
+	for ; x.added < n; x.added++ {
+		box := &x.boxes[x.added]
+		// A part that holds the box already lies in others that do.
+		for k := x.leaf[x.added]; x.parts[k].widen(box, x.added) && k > 0; {
+			k = (k - 1) / 2
+		}
+	}
+}
+
+// widen makes the bounds of p hold box, numbered number, and reports whether
+// they did not already. A comparison with NaN is false, so a side that is no
+// number widens nothing, and no search finds a box by it.
+func (p *boxPart) widen(box *[4]float64, number int) bool {
+	wider := false
+	if number < p.first {
+		p.first, wider = number, true
+	}
+	if box[0] < p.bounds[0] {
+		p.bounds[0], wider = box[0], true
+	}
+	if box[1] < p.bounds[1] {
+		p.bounds[1], wider = box[1], true
+	}
+	if box[2] > p.bounds[2] {
+		p.bounds[2], wider = box[2], true
+	}
+	if box[3] > p.bounds[3] {
+		p.bounds[3], wider = box[3], true
+	}
+	return wider
+}
+
+// any reports whether holds is true of a box added. What is true of a box must
+// be true of every box around it, as sharing area with another box is.
+func (x *boxIndex) any(holds func(box [4]float64) bool) bool {
+	return x.anyIn(0, 0, len(x.order), holds)
+}
+
+// anyIn is [boxIndex.any] for part k, the boxes from lo to hi.
+func (x *boxIndex) anyIn(k, lo, hi int, holds func(box [4]float64) bool) bool {
+	if !holds(x.parts[k].bounds) {
+		return false
+	}
+	if x.isLeaf(k) {
+		for _, i := range x.order[lo:hi] {
+			if i < x.added && holds(x.boxes[i]) {
+				return true
+			}
+		}
+		return false
+	}
+	mid := (lo + hi) / 2
+	return x.anyIn(2*k+1, lo, mid, holds) || x.anyIn(2*k+2, mid, hi, holds)
+}

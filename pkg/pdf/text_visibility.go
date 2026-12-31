@@ -128,7 +128,11 @@ func (r *Reader) judgeWhiteText(ctx context.Context, pg *document.Page) (whiteVe
 	var runs [][]int
 	var region [4]float64
 	for _, run := range sceneRuns(s.elements, func(i int) bool { return s.elements[i].Invisible && s.whiteFills[i] }) {
-		if !s.paintedUnder(run) {
+		painted, err := s.paintedUnder(ctx, run)
+		if err != nil {
+			return nil, err
+		}
+		if !painted {
 			continue
 		}
 		runs = append(runs, run)

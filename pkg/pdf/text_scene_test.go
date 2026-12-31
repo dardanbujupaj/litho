@@ -1,0 +1,147 @@
+package pdf
+
+import (
+	"context"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gotenberg/litho/pkg/internal/graphics"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
+	"github.com/gotenberg/litho/pkg/models"
+)
+
+// randomScene is a scene of glyphs, most of them white, among what its page
+// paints between them.
+func randomScene(r *rand.Rand, glyphs int) *textScene {
+	s := &textScene{}
+	for range glyphs {
+		for r.IntN(3) == 0 {
+			k := r.IntN(len(s.painted))
+			s.painted[k] = append(s.painted[k], randomBox(r))
+		}
+		el := models.TextElement{Text: "a", InkBox: randomBox(r), Invisible: r.IntN(5) > 0}
+		if r.IntN(20) == 0 {
+			el.InkBox = [4]float64{}
+		}
+		p := &graphics.TextPaint{PaintsBefore: [3]int{len(s.painted[0]), len(s.painted[1]), len(s.painted[2])}}
+		if r.IntN(200) == 0 {
+			p.Mode = textClipModes
+		}
+		s.elements, s.paints = append(s.elements, el), append(s.paints, p)
+	}
+	return s
+}
+
+// paintedUnderPlainly is what [textScene.paintedUnder] answers, by a look at
+// each mark painted before each glyph.
+func paintedUnderPlainly(s *textScene, run []int) bool {
+	return slices.ContainsFunc(run, func(i int) bool {
+		box := s.elements[i].InkBox
+		if box == [4]float64{} {
+			return false
+		}
+		meets := func(b [4]float64) bool { return boxesMeet(box, b) }
+		for k, n := range s.paints[i].PaintsBefore {
+			if slices.ContainsFunc(s.painted[k][:n], meets) {
+				return true
+			}
+		}
+		return s.paints[i].Mode >= textClipModes || slices.ContainsFunc(s.elements[:i], func(el models.TextElement) bool {
+			return !el.Invisible && meets(el.InkBox)
+		})
+	})
+}
+
+// TestPaintedUnderFindsWhatLiesUnderEachGlyph expects of the white runs of
+// generated pages, short and long enough for their marks to be indexed, the
+// answers a look at each mark gives.
+func TestPaintedUnderFindsWhatLiesUnderEachGlyph(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(4, 4))
+	answers := map[bool]int{}
+	for _, glyphs := range []int{5, 50, 400, 400, 400} {
+		s := randomScene(r, glyphs)
+		for i := 0; i < glyphs; {
+			run := []int{i}
+			for i++; i < glyphs && r.IntN(3) == 0; i++ {
+				run = append(run, i)
+			}
+			run = slices.DeleteFunc(run, func(i int) bool { return !s.elements[i].Invisible })
+			got, err := s.paintedUnder(t.Context(), run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := paintedUnderPlainly(s, run); got != want {
+				t.Fatalf("run %v of %d glyphs is painted under: %v, want %v", run, glyphs, got, want)
+			}
+			answers[got]++
+		}
+		if glyphs == 400 && s.marks == nil {
+			t.Errorf("a page of %d glyphs indexes no mark", glyphs)
+		}
+	}
+	if answers[true] < 100 || answers[false] < 100 {
+		t.Errorf("%d runs painted under and %d not, too few of one", answers[true], answers[false])
+	}
+}
+
+// TestPaintedUnderEndsWithItsContext stops at an ended context, whether the
+// marks are indexed or not.
+func TestPaintedUnderEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	s := randomScene(rand.New(rand.NewPCG(5, 5)), 10)
+	if _, err := s.paintedUnder(ctx, []int{0}); err == nil {
+		t.Error("paintedUnder answers after its context ended")
+	}
+}
+
+// TestReadingWhiteTextFollowsItsGlyphs reads a page of one long white line, in
+// time of its glyphs and not of their square.
+func TestReadingWhiteTextFollowsItsGlyphs(t *testing.T) {
+	r := openLimited(t, layeredPDF("BT 1 g /F1 2 Tf 10 100 Td ("+strings.Repeat("a", 100_000)+") Tj ET"), models.Limits{})
+	start := time.Now()
+	if text, err := r.ExtractText(t.Context(), 1); err != nil || text != "" {
+		t.Errorf("ExtractText = %.20q, %v, want nothing", text, err)
+	}
+	if took := time.Since(start); took > testlimit.Duration(time.Second) {
+		t.Errorf("read in %v", took)
+	}
+}
+
+// TestJudgingAGlyphCostsNoOther gives each step that judges glyphs, copies or
+// runs as many of them at one place, or as far apart as the page is wide, and
+// expects it to look at each a few times.
+func TestJudgingAGlyphCostsNoOther(t *testing.T) {
+	const n = 50_000
+	all := make([]int, n)
+	for i := range all {
+		all[i] = i
+	}
+	for name, judge := range map[string]func(t *testing.T){
+		"white glyphs beside as many marks": func(t *testing.T) {
+			s := &textScene{painted: [3][][4]float64{make([][4]float64, n)}}
+			for i := range n {
+				x, y := float64(i%1000), float64(i/1000)
+				s.painted[0][i] = [4]float64{x, y, x + 0.4, y + 1}
+				s.elements = append(s.elements, models.TextElement{Invisible: true, InkBox: [4]float64{x + 0.5, y, x + 0.9, y + 1}})
+				s.paints = append(s.paints, &graphics.TextPaint{PaintsBefore: [3]int{n}})
+			}
+			if under, err := s.paintedUnder(t.Context(), all); under || err != nil {
+				t.Errorf("painted under: %v, %v, want nothing", under, err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			judge(t)
+			if took := time.Since(start); took > testlimit.Duration(time.Second) {
+				t.Errorf("judged in %v", took)
+			}
+		})
+	}
+}
