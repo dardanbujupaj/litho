@@ -2,7 +2,6 @@ package odt
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/xml"
 	"fmt"
 	"math"
@@ -56,9 +55,6 @@ func (b *builder) loadPicture(_ context.Context, u string) (*layout.Picture, err
 func (b *builder) picture(href string, bin *odf.Element) *layout.Picture {
 	key := href
 	if href == "" {
-		if bin == nil {
-			return nil
-		}
 		key = fmt.Sprintf("binary:%p", bin)
 	}
 	if r, ok := b.pics[key]; ok {
@@ -90,38 +86,10 @@ func (b *builder) pdfFailure(href string, bin *odf.Element) error {
 //     the tiles 19 points apart. pagestyle_background_lo70.odt tiles one
 //     that states no resolution 14.25 points apart.
 func (b *builder) decodePicture(href string, bin *odf.Element) *layout.Picture {
-	var data []byte
-	switch {
-	case href != "":
-		if strings.Contains(href, "://") {
-			b.warn("external-picture", warn.PictureMissing, warn.Omitted, "a linked picture outside the package is not fetched")
-			return nil
-		}
-		if b.pkg.Flat {
-			b.warn("missing-picture", warn.PictureMissing, warn.Omitted, fmt.Sprintf("the picture %s is not in the document", warn.Shown(href)))
-			return nil
-		}
-		d, err := b.pkg.ReadFile(b.ctx, href)
-		if err != nil {
-			if b.stop(err) {
-				return nil
-			}
-			b.warn("missing-picture", warn.PictureMissing, warn.Omitted, fmt.Sprintf("the picture %s is not read: %v", warn.Shown(href), err))
-			return nil
-		}
-		data = d
-	default:
-		d, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(bin.TextContent()), ""))
-		if err != nil {
-			b.warn("binary-data", warn.PictureUnreadable, warn.Omitted, "an inline picture's base64 does not decode")
-			return nil
-		}
-		data = d
-	}
 	d := odf.PictureDecoder{Fonts: b.fonts, Warn: b.warn, Stop: b.stop}
 	// The frame warns of a PDF that does not draw, drawing its replacement
 	// picture if it has one (see [builder.frame]).
-	pic, err := d.Decode(b.ctx, data, href)
+	pic, err := d.Picture(b.ctx, b.pkg, href, bin)
 	b.pdfErr = err
 	return pic
 }

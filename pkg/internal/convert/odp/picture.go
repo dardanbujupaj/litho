@@ -2,7 +2,6 @@ package odp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -57,21 +56,10 @@ func (r *reader) pdfFailure(el *odf.Element) error {
 // decodePicture reads and decodes one picture: PNG, JPEG, GIF, BMP, TIFF,
 // SVG, EMF or WMF; the StarView metafile is not drawn.
 func (r *reader) decodePicture(el *odf.Element) *layout.Picture {
-	data, err := r.pkg.PictureBytes(r.ctx, el)
-	switch {
-	case errors.Is(err, odf.ErrExternalPicture):
-		r.warn("external-picture", warn.PictureMissing, warn.Omitted, "a linked picture outside the package is not fetched")
-		return nil
-	case r.stop(err):
-		return nil
-	case err != nil:
-		r.warn("missing-picture", warn.PictureMissing, warn.Omitted, fmt.Sprintf("a picture is not read: %v", err))
-		return nil
-	}
 	d := odf.PictureDecoder{Fonts: r.fonts, SVG: naturalSVG, Warn: r.warn, Stop: r.stop}
 	// The frame warns of a PDF that does not draw, drawing its replacement
 	// picture if it has one (see [reader.frame]).
-	pic, err := d.Decode(r.ctx, data, el.A(odf.NSXLink, "href"))
+	pic, err := d.Picture(r.ctx, r.pkg, el.A(odf.NSXLink, "href"), el.Child(odf.NSOffice, "binary-data"))
 	r.pdfErr = err
 	return pic
 }

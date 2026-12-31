@@ -6,12 +6,15 @@ import (
 	"hash/crc32"
 	"image"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/odf"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // lineWith returns the first line of the page holding s, and whether one
@@ -159,6 +162,16 @@ func TestPictureDensity(t *testing.T) {
 	}
 	if p := b.decodePicture("Pictures/b.png", nil); p == nil || !near(p.Width, 3, 0.01) {
 		t.Errorf("picture of no resolution = %+v, want 3 pt wide", p)
+	}
+}
+
+// TestPicture_WithoutDataIsReported checks that a draw:image that names no
+// picture is reported, as in a presentation or a spreadsheet.
+func TestPicture_WithoutDataIsReported(t *testing.T) {
+	body := `<text:p><draw:frame svg:width="2cm" svg:height="1cm" text:anchor-type="as-char"><draw:image/></draw:frame></text:p>`
+	res := convertDoc(t, doc{body: body}.pack(t), office.Options{})
+	if !slices.ContainsFunc(res.Warnings, func(w typeset.Warning) bool { return w.Code == warn.PictureMissing && w.Effect == warn.Omitted }) {
+		t.Errorf("warnings %+v, want the picture reported", res.Warnings)
 	}
 }
 

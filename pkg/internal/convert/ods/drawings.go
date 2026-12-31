@@ -1,7 +1,6 @@
 package ods
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -495,21 +494,10 @@ func (r *reader) framePicture(el *odf.Element) *layout.Picture {
 // decodePicture reads and decodes one picture: PNG, JPEG, GIF, BMP, TIFF,
 // SVG, EMF or WMF; the StarView metafile is not drawn.
 func (r *reader) decodePicture(img *odf.Element) *layout.Picture {
-	data, err := r.pkg.PictureBytes(r.ctx, img)
-	switch {
-	case errors.Is(err, odf.ErrExternalPicture):
-		r.warn("external-picture", warn.PictureMissing, warn.Omitted, "a linked picture outside the package is not fetched")
-		return nil
-	case r.stop(err):
-		return nil
-	case err != nil:
-		r.warn("missing-picture", warn.PictureMissing, warn.Omitted, fmt.Sprintf("a picture is not read: %v", err))
-		return nil
-	}
 	d := odf.PictureDecoder{Fonts: r.fonts, Warn: r.warn, Stop: r.stop}
 	// The frame warns of a PDF that does not draw, drawing its replacement
 	// picture if it has one (see [reader.framePicture]).
-	pic, err := d.Decode(r.ctx, data, img.A(odf.NSXLink, "href"))
+	pic, err := d.Picture(r.ctx, r.pkg, img.A(odf.NSXLink, "href"), img.Child(odf.NSOffice, "binary-data"))
 	r.pdfErr = err
 	return pic
 }

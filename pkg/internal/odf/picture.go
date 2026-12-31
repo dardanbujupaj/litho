@@ -24,17 +24,6 @@ import (
 // package, which a converter does not fetch.
 var ErrExternalPicture = errors.New("odf: the picture is linked outside the package")
 
-// PictureBytes returns the bytes of the picture a draw:image holds (ODF
-// 1.3, Part 3, 10.4.4): the package entry its xlink:href names, else its
-// office:binary-data child in base64 (10.4.5), which a flat document uses.
-// It fails with [ErrExternalPicture] for an href that holds "://" or is a
-// data: URI, an error [IsNotExist] reports for an entry the package does
-// not hold, the errors of [Package.ReadFile], and office.ErrMalformed for
-// base64 that does not decode or a draw:image with neither.
-func (p *Package) PictureBytes(ctx context.Context, img *Element) ([]byte, error) {
-	return p.embeddedBytes(ctx, img, "picture")
-}
-
 // pictureLabel names a picture in a message: "picture " and the entry
 // href names, or "an embedded picture" for one held as base64 data.
 func pictureLabel(href string) string {
@@ -47,15 +36,23 @@ func pictureLabel(href string) string {
 // FontBytes returns the font program an svg:font-face-uri embeds (ODF
 // 1.3, Part 3, 16.23): the package entry its xlink:href names, else its
 // office:binary-data child in base64, which a flat document uses. It
-// fails as [Package.PictureBytes] does.
+// fails as [Package.embeddedBytes] does.
 func (p *Package) FontBytes(ctx context.Context, uri *Element) ([]byte, error) {
-	return p.embeddedBytes(ctx, uri, "font")
+	return p.embeddedBytes(ctx, uri.A(NSXLink, "href"), uri.Child(NSOffice, "binary-data"), "font")
 }
 
-// embeddedBytes returns the bytes el holds, a picture or a font, what,
-// by its xlink:href or its office:binary-data child.
-func (p *Package) embeddedBytes(ctx context.Context, el *Element, what string) ([]byte, error) {
-	if href := el.A(NSXLink, "href"); href != "" {
+// errNotBase64 reports office:binary-data that does not decode.
+var errNotBase64 = fmt.Errorf("%w: not base64", office.ErrMalformed)
+
+// embeddedBytes returns the bytes of a picture or a font, what: the package
+// entry href names, else the office:binary-data bin in base64 (ODF 1.3, Part
+// 3, 10.4.5), which a flat document uses. It fails with [ErrExternalPicture]
+// for an href that holds "://" or is a data: URI, an error [IsNotExist]
+// reports for an entry the package does not hold, the errors of
+// [Package.ReadFile], and office.ErrMalformed for base64 that does not decode
+// or for neither.
+func (p *Package) embeddedBytes(ctx context.Context, href string, bin *Element, what string) ([]byte, error) {
+	if href != "" {
 		if strings.Contains(href, "://") || strings.HasPrefix(href, "data:") {
 			return nil, ErrExternalPicture
 		}
@@ -64,13 +61,12 @@ func (p *Package) embeddedBytes(ctx context.Context, el *Element, what string) (
 		}
 		return p.ReadFile(ctx, href)
 	}
-	bin := el.Child(NSOffice, "binary-data")
 	if bin == nil {
 		return nil, fmt.Errorf("%w: a %s with neither an href nor binary data", office.ErrMalformed, what)
 	}
 	data, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(bin.TextContent()), ""))
 	if err != nil {
-		return nil, fmt.Errorf("%w: a %s's binary data does not decode: %w", office.ErrMalformed, what, err)
+		return nil, fmt.Errorf("%w: a %s's binary data does not decode: %w", errNotBase64, what, err)
 	}
 	return data, nil
 }
@@ -121,6 +117,27 @@ type PictureDecoder struct {
 	Warn func(construct string, code warn.Code, effect warn.Effect, msg string)
 	// Stop reports whether an error ends the conversion, and keeps it.
 	Stop func(error) bool
+}
+
+// Picture reads the picture a draw:image of p holds (ODF 1.3, Part 3,
+// 10.4.4), the entry href or, for no href, its office:binary-data bin, and
+// decodes it as [PictureDecoder.Decode] does. It returns nil, reported, for
+// one linked outside the package, one p does not hold or one that does not
+// read.
+func (r *PictureDecoder) Picture(ctx context.Context, p *Package, href string, bin *Element) (*layout.Picture, error) {
+	data, err := p.embeddedBytes(ctx, href, bin, "picture")
+	switch {
+	case err == nil:
+		return r.Decode(ctx, data, href)
+	case errors.Is(err, ErrExternalPicture):
+		r.Warn("external-picture", warn.PictureMissing, warn.Omitted, "a linked picture outside the package is not fetched")
+	case r.Stop(err):
+	case errors.Is(err, errNotBase64):
+		r.Warn("binary-data", warn.PictureUnreadable, warn.Omitted, "an inline picture's base64 does not decode")
+	default:
+		r.Warn("missing-picture", warn.PictureMissing, warn.Omitted, fmt.Sprintf("a picture is not read: %v", err))
+	}
+	return nil, nil
 }
 
 // Decode decodes the picture data, the entry href names or "" for one held
