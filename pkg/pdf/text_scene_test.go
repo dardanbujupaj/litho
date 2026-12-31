@@ -302,6 +302,69 @@ func TestGlyphsWithinTheBoxesOfAWord(t *testing.T) {
 	}
 }
 
+// spellingPlainly is what [spelling] answers, by a comparison from each glyph.
+func spellingPlainly(s *textScene, within []int, token string) []int {
+	want := strings.Join(strings.Fields(token), "")
+	if want == "" {
+		return within
+	}
+	var out []int
+	for start := 0; start < len(within); start++ {
+		if strings.TrimSpace(s.elements[within[start]].Text) == "" {
+			continue
+		}
+		var got strings.Builder
+		for end := start; end < len(within); end++ {
+			got.WriteString(strings.Join(strings.Fields(s.elements[within[end]].Text), ""))
+			if !strings.HasPrefix(want, got.String()) {
+				break
+			}
+			if got.Len() == len(want) {
+				out = append(out, within[start:end+1]...)
+				start = end
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		return within
+	}
+	return out
+}
+
+// TestSpellingFindsEachStretch compares the glyphs that spell a word with those
+// a comparison from each glyph finds, over glyphs of no, one and more characters.
+func TestSpellingFindsEachStretch(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(10, 10))
+	texts := []string{"a", "a", "a", "b", "b", "ab", "ba", " ", "", " a", "a b", "aab"}
+	stretches := 0
+	for range 3000 {
+		s := &textScene{}
+		var within []int
+		for i := range r.IntN(40) {
+			s.elements = append(s.elements, models.TextElement{Text: texts[r.IntN(len(texts))]})
+			if r.IntN(8) > 0 {
+				within = append(within, i)
+			}
+		}
+		var token strings.Builder
+		for range r.IntN(5) {
+			token.WriteString(texts[r.IntN(len(texts))])
+		}
+		got, want := spelling(s, within, token.String()), spellingPlainly(s, within, token.String())
+		if !slices.Equal(got, want) {
+			t.Fatalf("%q spelled by %v, want %v, in %+v", token.String(), got, want, s.elements)
+		}
+		if len(want) < len(within) {
+			stretches++
+		}
+	}
+	if stretches < 1000 {
+		t.Errorf("%d words spelled by some of the glyphs, too few", stretches)
+	}
+}
+
 // TestARunOfGlyphsAtOnePlaceShows measures the contrast of 65,536 letters drawn
 // at one place, whose glyph boxes all hold the same pixels.
 func TestARunOfGlyphsAtOnePlaceShows(t *testing.T) {
@@ -485,6 +548,16 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 			}
 			if got := s.copiedBy([][]int{all[:n-1]}, [][]int{all[n-1:]}, true); !got[0] {
 				t.Error("the run is not copied by its last copy")
+			}
+		},
+		"a word the glyphs start to spell again and again": func(t *testing.T) {
+			s := &textScene{elements: make([]models.TextElement, n)}
+			for i := range s.elements {
+				s.elements[i].Text = "a"
+			}
+			s.elements[n-1].Text = "b"
+			if got := spelling(s, all, strings.Repeat("a", 9_999)+"b"); !slices.Equal(got, all[n-10_000:]) {
+				t.Errorf("%d glyphs spell it, want the last 10,000", len(got))
 			}
 		},
 		"copies of removed words": func(t *testing.T) {

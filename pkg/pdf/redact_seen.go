@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/models"
@@ -174,36 +175,75 @@ func (s *textScene) glyphsWithinAny(boxes [][4]float64) []int {
 // spells the token, a copy extraction reads differently from how the
 // content shows it, every glyph inside the boxes stands for the copy.
 func spelling(s *textScene, within []int, token string) []int {
-	want := strings.Join(strings.Fields(token), "")
+	want := unspaced(token)
 	if want == "" {
 		return within
 	}
+	// The characters are compared with the token once each: matched is how many
+	// of its bytes the last ones read are, the most there are, and falls back to
+	// fewer when the next one differs (Knuth, Morris and Pratt).
+	fewer := borders(want)
+	matched, read, taken := 0, 0, 0
+	// starts holds where in what is read each glyph starts, and in within; those
+	// before first start too early for what is still to match.
+	var starts []struct{ at, glyph int }
+	first := 0
 	var out []int
-	taken := make(map[int]bool)
-	for start := 0; start < len(within); start++ {
-		if strings.TrimSpace(s.elements[within[start]].Text) == "" {
+	for n, i := range within {
+		text := unspaced(s.elements[i].Text)
+		if text == "" {
 			continue
 		}
-		var got strings.Builder
-		for end := start; end < len(within); end++ {
-			got.WriteString(strings.Join(strings.Fields(s.elements[within[end]].Text), ""))
-			if !strings.HasPrefix(want, got.String()) {
-				break
+		starts = append(starts, struct{ at, glyph int }{read, n})
+		for k := range len(text) {
+			for matched > 0 && (matched == len(want) || want[matched] != text[k]) {
+				matched = fewer[matched-1]
 			}
-			if got.Len() == len(want) {
-				for _, e := range within[start : end+1] {
-					if !taken[e] {
-						taken[e] = true
-						out = append(out, e)
-					}
-				}
-				start = end
-				break
+			if want[matched] == text[k] {
+				matched++
 			}
+		}
+		read += len(text)
+		if matched < len(want) {
+			continue
+		}
+		from := read - len(want)
+		for first < len(starts) && starts[first].at < from {
+			first++
+		}
+		// The stretch starts with a glyph, not within one, and after the last.
+		if first < len(starts) && starts[first].at == from && from >= taken {
+			out = append(out, within[starts[first].glyph:n+1]...)
+			taken = read
 		}
 	}
 	if len(out) == 0 {
 		return within
+	}
+	return out
+}
+
+// unspaced returns text without its white space.
+func unspaced(text string) string {
+	if !strings.ContainsFunc(text, unicode.IsSpace) {
+		return text
+	}
+	return strings.Join(strings.Fields(text), "")
+}
+
+// borders returns, for each byte of s, the length of the longest string that the
+// bytes up to it both start and end with, themselves aside.
+func borders(s string) []int {
+	out := make([]int, len(s))
+	for i := 1; i < len(s); i++ {
+		n := out[i-1]
+		for n > 0 && s[i] != s[n] {
+			n = out[n-1]
+		}
+		if s[i] == s[n] {
+			n++
+		}
+		out[i] = n
 	}
 	return out
 }
