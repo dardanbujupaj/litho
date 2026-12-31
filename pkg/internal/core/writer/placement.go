@@ -1,7 +1,6 @@
 package writer
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -209,6 +208,7 @@ type placementWalk struct {
 	done         map[drawKey]bool
 	// tainted are the resources whose images [placementWalk.taint] marked.
 	tainted   map[ploc]bool
+	repeats   *content.Repeats[ploc]
 	operators int
 }
 
@@ -238,6 +238,7 @@ func measurePlacements(ctx context.Context, pending map[int]ast.PdfObject, trail
 		xobjectDicts: make(map[ploc]bool),
 		done:         make(map[drawKey]bool),
 		tainted:      make(map[ploc]bool),
+		repeats:      content.NewRepeats[ploc](limits.MaxPageContentBytes(lim)),
 	}
 	root := pnode{val: trailer, at: ploc{obj: -1}}
 	catalog, ok := w.child(root, "Root")
@@ -510,33 +511,23 @@ func (w *placementWalk) draw(ctx context.Context, c, res pnode, hasRes bool, m l
 			w.xobjectDicts[xobjects.at] = true
 		}
 	}
-	data, ok, err := w.contentBytes(ctx, c)
-	if err != nil {
-		return err
+	// Pages that share a stream each list it in an array of their own.
+	at := c.at
+	if parts := w.elements(c); len(parts) == 1 {
+		at = parts[0].at
 	}
-	if !ok {
-		w.taint(ctx, res, hasRes, reasonUnreadContent)
-		return nil
-	}
-	for _, opts := range [][]content.Option{nil, {content.SplitGluedOperators()}} {
-		ops, err := content.ParseStreamData(content.WithWholeStreams(ctx), data, opts...)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("reading a content stream: %w", ctxErr)
-		}
-		if err != nil || (len(ops) == 0 && len(bytes.TrimSpace(data)) > 0) {
-			// A stream the parser gives up on draws what a reader makes of
-			// it, which the walk cannot tell.
-			w.taint(ctx, res, hasRes, reasonUnreadContent)
-			return nil //nolint:nilerr // A stream that does not parse leaves the images it may draw at their resolution; the write goes on.
-		}
-		if err := w.interpret(ctx, ops, res, hasRes, m, depth); err != nil {
-			return err
-		}
+	ok, err := w.repeats.Read(ctx, at, func() ([]byte, bool, error) {
+		return w.contentBytes(ctx, c)
+	}, func(ops []content.Operation) error {
 		if w.out.aborted != "" {
 			return nil
 		}
+		return w.interpret(ctx, ops, res, hasRes, m, depth)
+	})
+	if err == nil && !ok {
+		w.taint(ctx, res, hasRes, reasonUnreadContent)
 	}
-	return nil
+	return err
 }
 
 // contentBytes returns the decoded content of a stream, or of a page's

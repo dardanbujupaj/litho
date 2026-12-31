@@ -1,7 +1,6 @@
 package fontsubset
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -87,6 +86,8 @@ type walk struct {
 	// every font, "" when it can.
 	aborted string
 
+	repeats *content.Repeats[loc]
+
 	queue []job
 	done  map[[2]loc]bool
 	// bound is how many pairs of a stream and a resource dictionary the
@@ -100,8 +101,9 @@ func newWalk(ctx context.Context, g *graph, dec *filter.Decoder, lim models.Limi
 		g: g, dec: dec, lim: lim,
 		owners: make(map[loc]bool), resources: make(map[loc]bool), fontDicts: make(map[loc]bool),
 		tainted: make(map[loc]bool), formRes: make(map[loc]bool), uses: make(map[loc]*fontUse),
-		done:  make(map[[2]loc]bool),
-		bound: streamsWalkedBound(len(g.pending)),
+		repeats: content.NewRepeats[loc](limits.MaxPageContentBytes(lim)),
+		done:    make(map[[2]loc]bool),
+		bound:   streamsWalkedBound(len(g.pending)),
 	}
 	catalog, ok := g.child(g.root(), "Root")
 	if !ok {
@@ -252,36 +254,26 @@ func (w *walk) run(ctx context.Context, j job) error {
 			w.formRes[j.res.at] = true
 		}
 	}
-	data, ok, err := w.contentBytes(ctx, j)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		w.taint(j)
-		return nil
-	}
 	var fonts map[ast.PdfName]node
 	if j.hasRes {
 		if f, ok := w.g.child(j.res, "Font"); ok {
 			fonts = w.g.entries(f)
 		}
 	}
-	for _, opts := range [][]content.Option{nil, {content.SplitGluedOperators()}} {
-		ops, err := content.ParseStreamData(content.WithWholeStreams(ctx), data, opts...)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("reading a content stream: %w", ctxErr)
-		}
-		if err != nil || (len(ops) == 0 && len(bytes.TrimSpace(data)) > 0) {
-			// A stream the parser gives up on shows what a reader makes of
-			// it, which the walk cannot tell.
-			w.taint(j)
-			return nil //nolint:nilerr // A stream that does not parse taints its resources, which leaves their fonts whole; the write goes on.
-		}
-		if err := w.interpret(ctx, ops, fonts, j.page); err != nil {
-			return err
-		}
+	// Pages that share a stream each list it in an array of their own.
+	at := j.content.at
+	if parts, _ := j.content.val.(ast.PdfArray); len(parts) == 1 {
+		at = w.g.deref(parts[0], at.slot("0")).at
 	}
-	return nil
+	ok, err := w.repeats.Read(ctx, at, func() ([]byte, bool, error) {
+		return w.contentBytes(ctx, j)
+	}, func(ops []content.Operation) error {
+		return w.interpret(ctx, ops, fonts, j.page)
+	})
+	if err == nil && !ok {
+		w.taint(j)
+	}
+	return err
 }
 
 // taint records that the walk could not read what a stream shows with the
