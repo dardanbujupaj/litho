@@ -300,18 +300,20 @@ func (s *textScene) copiedBy(runs, by [][]int, later bool) []bool {
 	if s.copies == nil || len(runs) == 0 || len(by) == 0 {
 		return out
 	}
-	root := func(i int) int {
-		// A copy names an earlier glyph, which may copy one earlier still.
-		for s.copies[i] >= 0 {
-			i = s.copies[i]
+	// roots holds the first glyph each one draws again, itself when it draws
+	// none. A copy names an earlier glyph, which may copy one earlier still.
+	roots := make([]int, len(s.copies))
+	for i, c := range s.copies {
+		roots[i] = i
+		if c >= 0 {
+			roots[i] = roots[c]
 		}
-		return i
 	}
 	// last[r] is the last glyph of by drawn as first glyph r or a copy of it.
 	last := make(map[int]int)
 	for _, run := range by {
 		for _, j := range run {
-			r := root(j)
+			r := roots[j]
 			if prev, ok := last[r]; !ok || j > prev {
 				last[r] = j
 			}
@@ -320,7 +322,7 @@ func (s *textScene) copiedBy(runs, by [][]int, later bool) []bool {
 	for k, run := range runs {
 		shown := 0
 		for _, i := range run {
-			if j, ok := last[root(i)]; ok && j != i && (!later || j > i) && strings.TrimSpace(s.elements[i].Text) != "" {
+			if j, ok := last[roots[i]]; ok && j != i && (!later || j > i) && strings.TrimSpace(s.elements[i].Text) != "" {
 				shown++
 			}
 		}

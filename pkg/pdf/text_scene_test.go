@@ -212,6 +212,31 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 				t.Errorf("%d pixels held, want 8 a run", held)
 			}
 		},
+		"a run many runs copy a glyph of": func(t *testing.T) {
+			s := &textScene{}
+			runs := [][]int{all}
+			for i := range 2 * n {
+				s.elements = append(s.elements, models.TextElement{
+					Text: string(rune('a' + i%n%26)), X: float64(i % n), Y: float64(i/n) / 100, Width: 1, FontSize: 1, Chunk: i / n,
+				})
+				if i >= n {
+					runs = append(runs, []int{i})
+				}
+			}
+			stacks, err := s.stackRuns(t.Context(), runs, nil)
+			if err != nil || len(stacks) != 1 {
+				t.Errorf("%d stacks, %v, want one", len(stacks), err)
+			}
+		},
+		"glyphs that each copy the one before": func(t *testing.T) {
+			s := &textScene{elements: make([]models.TextElement, n), copies: make([]int, n)}
+			for i := range s.copies {
+				s.copies[i], s.elements[i].Text = i-1, "a"
+			}
+			if got := s.copiedBy([][]int{all[:n-1]}, [][]int{all[n-1:]}, true); !got[0] {
+				t.Error("the run is not copied by its last copy")
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()

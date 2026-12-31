@@ -69,8 +69,19 @@ func (s *textScene) stackRuns(ctx context.Context, runs [][]int, same func(a, b 
 		links[[2]int{min(a, b), max(a, b)}]++
 	}
 	pairs := make([][2]int, 0, len(links))
+	// A long run may share glyphs with each of many short ones, so its glyphs
+	// are counted once.
+	inks := make(map[int]int)
+	inkOf := func(k int) int {
+		n, ok := inks[k]
+		if !ok {
+			n = inked(s, runs[k])
+			inks[k] = n
+		}
+		return n
+	}
 	for pair, n := range links {
-		if float64(n) >= stackMinShare*float64(min(inked(s, runs[pair[0]]), inked(s, runs[pair[1]]))) {
+		if float64(n) >= stackMinShare*float64(min(inkOf(pair[0]), inkOf(pair[1]))) {
 			pairs = append(pairs, pair)
 		}
 	}
