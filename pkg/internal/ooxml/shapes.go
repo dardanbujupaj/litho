@@ -561,6 +561,26 @@ func parseGradientStops(g *Element, theme *Theme) *Gradient {
 	return gradientStops(g, func(gs *Element) (css.Color, bool) { return SchemeColor(gs, theme) })
 }
 
+// GradientScaled reports a linear gradient whose direction lin scales to its
+// box (20.1.8.41 lin scaled, false when absent; [shape.Paint] Scaled).
+//
+// # Corpus evidence
+//
+//   - litho/docx shapes-fills-lines: Word runs a gradient of 45 degrees,
+//     scaled, over a box of 93 by 64 points at 55.3 degrees.
+//   - litho/pptx fill-gradient, background-gradient: PowerPoint runs one over
+//     a box of 126 by 97 points at 52.4 degrees and over a slide of 960 by
+//     540 at 60.6, and one of 135 degrees that is not scaled at 135.
+//   - libreoffice/pptx sd/subtitle-animation-save.pptx: PowerPoint runs a
+//     scaled gradient of 102 degrees over a slide of 960 by 540 points at
+//     96.8.
+//   - openxmlsdk/xlsx O14ISOStrict/Excel/xl8galry.xlsx: Excel runs one of 45
+//     degrees over charts of 508 by 345 points at 55.8.
+func GradientScaled(lin *Element) bool {
+	v, ok := lin.Attr("scaled")
+	return ok && OnOff(v, true)
+}
+
 // gradientStops reads a gradient fill's stops, each colour by color, and
 // its direction.
 func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient {
@@ -591,6 +611,7 @@ func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient
 		if v, err := strconv.ParseFloat(attrOr(lin, "ang"), 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
 			out.Angle = v / 60000
 		}
+		out.Scaled = GradientScaled(lin)
 	} else if p := g.Child(NSA, "path"); p != nil {
 		out.Radial = attrOr(p, "path") != "rect"
 		if out.Rect = !out.Radial; out.Rect {

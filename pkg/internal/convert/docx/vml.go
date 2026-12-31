@@ -285,8 +285,8 @@ var vmlWrapDistance = [4]float64{0, 9, 0, 9}
 // line's from the nearer of its end points (Part 4, 14.1.2.12 from and
 // to), its mso-left-percent and mso-top-percent of the area it is placed
 // from in place of them, its mso-position alignments and references, a
-// negative z-index behind the text ([ooxml.VMLBehind]), and its w10:wrap (none when absent: in
-// front of the text).
+// negative z-index behind the text ([ooxml.VMLBehind]), and its w10:wrap
+// (none when absent: in front of the text).
 //
 // # Corpus evidence
 //

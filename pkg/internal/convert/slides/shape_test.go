@@ -133,6 +133,10 @@ func TestShape_Fills(t *testing.T) {
 	if sh := up[0].(*typeset.Path).Fill.Shading; !near(sh.From.Y, 100, 1e-9) || !near(sh.To.Y, 0, 1e-9) {
 		t.Errorf("shading %+v of a shape turned by 90 degrees, want it upwards, to the right on the page", sh)
 	}
+	scaled := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Angle: 45, Scaled: true, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
+	if sh := scaled[0].(*typeset.Path).Fill.Shading; !near(sh.To.Y-sh.From.Y, 2*(sh.To.X-sh.From.X), 1e-9) {
+		t.Errorf("shading %+v scaled to its box, want it at right angles to the diagonal", sh)
+	}
 	rad := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Radial: true, CenterX: 0.5, CenterY: 0.5, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
 	// The engine draws a radial gradient as the unit circle mapped onto
 	// the ellipse through the box's corners, centred on the box.

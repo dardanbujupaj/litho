@@ -206,6 +206,35 @@ func TestParseShapeStyle_Gradient(t *testing.T) {
 	}
 }
 
+// TestGradientScaled checks that lin scaled, false when absent, reaches the
+// paint of a shape and of a chart, where it turns the gradient's direction
+// with the box.
+func TestGradientScaled(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		attrs string
+		want  float64 // the axis's direction over a box of 200 by 100, in degrees
+	}{
+		{``, 45},
+		{` scaled="0"`, 45},
+		{` scaled="1"`, math.Atan(2) * 180 / math.Pi},
+	} {
+		props := `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="2700000"` + tc.attrs + `/></a:gradFill>`
+		box := typeset.Rect{Width: 200, Height: 100}
+		style := ParseShapeStyle(spPrOf(t, props), nil, nil)
+		c := readChart(t, chartXML("", "", `<c:barChart><c:barDir val="col"/>`+ser(0, "A", `<c:spPr>`+props+`</c:spPr>`, "1")+`</c:barChart>`), false)
+		for name, frags := range map[string][]typeset.Fragment{
+			"shape": style.Paint(nil, nil, box),
+			"chart": shape.Fill(typeset.RectOps(box), box, *c.Groups[0].Series[0].Fill.Shape),
+		} {
+			sh := frags[0].(*typeset.Path).Fill.Shading
+			if got := math.Atan2(sh.To.Y-sh.From.Y, sh.To.X-sh.From.X) * 180 / math.Pi; math.Abs(got-tc.want) > 1e-9 {
+				t.Errorf("%s, lin%s: a direction of %v degrees, want %v", name, tc.attrs, got, tc.want)
+			}
+		}
+	}
+}
+
 // TestShapeStylePaint_Shades checks a 3D-looking preset's darkened face.
 func TestShapeStylePaint_Shades(t *testing.T) {
 	s := ParseShapeStyle(spPrOf(t, `<a:solidFill><a:srgbClr val="808080"/></a:solidFill><a:ln><a:noFill/></a:ln>`), nil, nil)

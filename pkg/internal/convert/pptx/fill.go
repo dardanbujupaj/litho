@@ -251,7 +251,7 @@ func (r *reader) gradient(fc *fillCtx, k *ooxml.Element) *slides.Gradient {
 	}
 	if lin := k.Child(ooxml.NSA, "lin"); lin != nil {
 		a, _ := intAttr(lin, "ang")
-		g.Angle = float64(a) / 60000
+		g.Angle, g.Scaled = float64(a)/60000, ooxml.GradientScaled(lin)
 	} else if path := k.Child(ooxml.NSA, "path"); path != nil {
 		// The centre is the middle of the focus rectangle (20.1.8.31
 		// fillToRect: its insets from the box, in thousandths of a

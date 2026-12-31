@@ -600,11 +600,11 @@ func TestShapes_Scene3D(t *testing.T) {
 
 // TestShapes_GradientTurn checks the turn a gradient does not follow in a
 // shape flipped and turned by 90 degrees: its own under rotWithShape false,
-// never its camera's.
+// never its camera's, and that the gradient is read as scaled.
 func TestShapes_GradientTurn(t *testing.T) {
 	t.Parallel()
 	grad := func(attrs string) string {
-		return `<a:gradFill ` + attrs + `><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>`
+		return `<a:gradFill ` + attrs + `><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="1"/></a:gradFill>`
 	}
 	camera := `<a:scene3d><a:camera prst="orthographicFront"><a:rot lat="0" lon="0" rev="5400000"/></a:camera><a:lightRig rig="threePt" dir="t"/></a:scene3d>`
 	for _, tc := range []struct {
@@ -619,8 +619,8 @@ func TestShapes_GradientTurn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := oneSlide(t, sp("S", tc.spPr, "")).Shapes[0]
-			if s.Fill.Gradient == nil || s.Fill.Gradient.Angle != 0 || s.Fill.Gradient.Upright != tc.want {
-				t.Errorf("gradient %+v, want an angle of 0, upright by %v", s.Fill.Gradient, tc.want)
+			if s.Fill.Gradient == nil || s.Fill.Gradient.Angle != 0 || s.Fill.Gradient.Upright != tc.want || !s.Fill.Gradient.Scaled {
+				t.Errorf("gradient %+v, want an angle of 0, scaled, upright by %v", s.Fill.Gradient, tc.want)
 			}
 		})
 	}

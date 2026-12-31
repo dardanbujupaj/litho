@@ -42,7 +42,7 @@ var sameBytesCases = []struct {
 	{formatXLSX, "xlsx/parts/charts_pie_doughnut", "a1c44bfa13fdfdf77d71f70888948bf97b54f0375829cc300ce2de87760dc851"},
 	{formatPPTX, "pptx/parts/chart-pie", "37664e6cba90b8ddc839881a810f88d04b16a3bdc36d48d0126d3d179a65e313"},
 	{formatPPTX, "pptx/parts/chart-3d", "7a35bacdcf3f087cca0b9e03957defc26636279f205fded1cd59aa1649a39506"},
-	{formatPPTX, "pptx/parts/fill-gradient", "0d06e7f5a67e330ebb3a0dc20adf87ce10bd93d96b07c5754a4ac45396afe36a"},
+	{formatPPTX, "pptx/parts/fill-gradient", "82ff9dc1e0736be57304982792a21387016462885cfe18eeed06368ebf740cc5"},
 	{formatPPTX, "pptx/parts/effects-glow-softedge-reflection", "d256cab3071d922dbd588af8dfea8c9f4e86cbfa40773d0fd3aaf92423639e7c"},
 	{formatODT, "odt/sources/mixed-sections", "28db8020ea2011618a206b393fb75c240de5cbdb17967a4f59e12bde36f6208d"},
 	{formatODS, "ods/sources/mixed-sheets", "891100c6e3a38d9bbe7b34595ce75bfb9e651666e82ea0d52f90cbcbdb966351"},
