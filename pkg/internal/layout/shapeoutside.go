@@ -240,21 +240,26 @@ func (e *engine) vectorShape(pic *Picture, k shapeKey, cols, n int) (*effect.Sur
 	return ss[0], nil
 }
 
-// fillAlpha returns the opacity of the fill at x, y: its colour's, or
-// its shading's there, the shading extended past its ends.
+// fillAlpha returns the opacity of the fill of a gradient at x, y: its
+// colour's, its shading's there, the shading extended past its ends, or that
+// of the cell it repeats ([gradientTiling]).
 func fillAlpha(fill *typeset.Fill, x, y float64) float64 {
+	if t := fill.Tiling; t != nil {
+		p, ok := unmapped(t.Transform, x, y)
+		if !ok {
+			return 0
+		}
+		cell := t.Content[0].(*typeset.Path)
+		return fillAlpha(cell.Fill, p.X-float64(math.Floor(p.X/t.XStep)*t.XStep), p.Y)
+	}
 	sh := fill.Shading
 	if sh == nil {
 		return fill.Color.A
 	}
-	tm := sh.Transform.OrIdentity()
-	det := float64(tm.A*tm.D) - float64(tm.B*tm.C)
-	if det == 0 {
+	p, ok := unmapped(sh.Transform, x, y)
+	if !ok {
 		return 0
 	}
-	// The point in the shading's coordinates: tm inverted.
-	ux, uy := x-tm.E, y-tm.F
-	p := typeset.Point{X: (float64(tm.D*ux) - float64(tm.C*uy)) / det, Y: (float64(tm.A*uy) - float64(tm.B*ux)) / det}
 	var t float64
 	switch sh.Kind {
 	case typeset.Axial:
@@ -290,6 +295,18 @@ func fillAlpha(fill *typeset.Fill, x, y float64) float64 {
 		}
 	}
 	return stops[len(stops)-1].Color.A
+}
+
+// unmapped returns the point tm maps to x, y, false for a matrix without an
+// inverse.
+func unmapped(tm typeset.Matrix, x, y float64) (typeset.Point, bool) {
+	tm = tm.OrIdentity()
+	det := float64(tm.A*tm.D) - float64(tm.B*tm.C)
+	if det == 0 {
+		return typeset.Point{}, false
+	}
+	ux, uy := x-tm.E, y-tm.F
+	return typeset.Point{X: (float64(tm.D*ux) - float64(tm.C*uy)) / det, Y: (float64(tm.A*uy) - float64(tm.B*ux)) / det}, true
 }
 
 // newFloatShape returns the float area of the float f of shape-outside so,

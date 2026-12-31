@@ -164,20 +164,31 @@ func TestGradient_ColorStops(t *testing.T) {
 		},
 		{"radial before its centre", &css.Gradient{Stops: gstops(red, -3.0, blue, -1.0)}, typeset.Color{B: 1, A: 1}},
 	} {
-		_, _, _, solid, ok := e.colorStops(tc.g, px(10), px(10), tc.name == "radial before its centre", false, 0)
+		ramp, ok := e.colorStops(tc.g, px(10), px(10), tc.name == "radial before its centre", false, 0)
+		solid := ramp.solid
 		if ok || math.Abs(solid.R-tc.solid.R) > 1e-6 || math.Abs(solid.B-tc.solid.B) > 1e-6 || solid.A != tc.solid.A {
 			t.Errorf("%s: solid %v %v, want %v", tc.name, solid, ok, tc.solid)
 		}
 	}
-	// Too many periods fall back to the average colour, with a warning.
-	g := &css.Gradient{Repeating: true, Stops: gstops(red, 0.0, blue, 0.01)}
-	if _, _, _, _, ok := e.colorStops(g, 1000, 1000, false, false, 0); ok || len(e.warnings) != 1 {
-		t.Errorf("unrolled %v, warnings %v", ok, e.warnings)
+	// More periods than a shading holds: a linear gradient repeats a run of
+	// them, a finer one than a device shows is its average colour, both
+	// without a warning, and a radial one its average colour with one.
+	g := &css.Gradient{Repeating: true, Stops: gstops(red, 0.0, blue, 1.0)}
+	if ramp, ok := e.colorStops(g, 1000, 1000, false, false, 0); !ok || !near(ramp.step, px(1)*(tiledPieces-1)) || !near(ramp.hi-ramp.lo, px(1)*tiledPieces) || len(e.warnings) != 0 {
+		t.Errorf("repeated %v each %v over [%v, %v], warnings %v", ok, ramp.step, ramp.lo, ramp.hi, e.warnings)
+	}
+	fine := &css.Gradient{Repeating: true, Stops: gstops(red, 0.0, blue, 0.01)}
+	if ramp, ok := e.colorStops(fine, 1000, 1000, true, false, 0); ok || !near(ramp.solid.R, 0.5) || len(e.warnings) != 0 {
+		t.Errorf("a period no device shows: %v %+v, warnings %v", ok, ramp.solid, e.warnings)
+	}
+	if ramp, ok := e.colorStops(g, 1000, 1000, true, false, 0); ok || !near(ramp.solid.R, 0.5) || len(e.warnings) != 1 {
+		t.Errorf("unrolled %v %+v, warnings %v", ok, ramp.solid, e.warnings)
 	}
 	// A hint and a change of alpha split their ramp; the stops stay in
 	// order within [0, 1].
 	g = &css.Gradient{Stops: gstops(red, 0.0, nil, 2.0, css.Color{B: 1, A: 0.5}, 10.0)}
-	stops, lo, hi, _, ok := e.colorStops(g, px(10), px(10), false, false, 0)
+	ramp, ok := e.colorStops(g, px(10), px(10), false, false, 0)
+	stops, lo, hi := ramp.stops, ramp.lo, ramp.hi
 	if !ok || len(stops) < gradientSplits || math.IsNaN(hi) || math.IsNaN(lo) || hi <= lo || stops[0].Offset != 0 || stops[len(stops)-1].Offset != 1 {
 		t.Fatalf("stops %v over [%v, %v]", stops, lo, hi)
 	}
@@ -187,6 +198,65 @@ func TestGradient_ColorStops(t *testing.T) {
 	}}}}
 	if err := doc.Validate(t.Context()); err != nil {
 		t.Errorf("Validate: %v", err)
+	}
+}
+
+// TestGradient_FineStripes draws a repeating gradient of more periods than a
+// shading holds, whole on every page of its box: each stripe of a pixel shows,
+// across the seams of the cells that repeat it, of an opaque gradient and of
+// a transparent one, turned or not, and shape-outside reads the same alpha.
+func TestGradient_FineStripes(t *testing.T) {
+	t.Parallel()
+	const wide = 2400
+	for name, tt := range map[string]struct {
+		odd  css.Color
+		want [2]rune
+	}{
+		"opaque":      {blue, [2]rune{'R', 'B'}},
+		"transparent": {css.Color{}, [2]rune{'R', '_'}},
+	} {
+		g := &css.Gradient{Angle: 90, Repeating: true, Stops: gstops(red, 0.0, red, 1.0, tt.odd, 1.0, tt.odd, 2.0)}
+		res := run(t, doc(el(sty(width(wide), height(3), grad(g)))), page(wide, 3))
+		if len(res.Warnings) != 0 {
+			t.Errorf("%s: warnings %v", name, res.Warnings)
+		}
+		for y, row := range grid(render(t, res, 1)) {
+			for x, c := range []rune(row) {
+				if c != tt.want[x%2] {
+					t.Fatalf("%s: pixel %d, %d is %c, want %c", name, x, y, c, tt.want[x%2])
+				}
+			}
+		}
+		e := newEngine(t.Context(), nil, Options{}, 100, 100)
+		fill, ok := e.gradientFill(g, px(wide), px(3), 0)
+		if !ok || fill.Tiling == nil {
+			t.Fatalf("%s: fill %+v, want a tiling", name, fill)
+		}
+		for x := range wide {
+			want := 1.0
+			if x%2 == 1 {
+				want = tt.odd.A
+			}
+			if a := fillAlpha(fill, px(float64(x)+0.5), px(1)); a != want {
+				t.Fatalf("%s: alpha %v at pixel %d, want %v", name, a, x, want)
+			}
+		}
+	}
+	// Along the diagonal of a square: the stripes cut the anti-diagonal, so a
+	// pixel has the color of the ones up right and down left of it.
+	g := &css.Gradient{Angle: 135, Repeating: true, Stops: gstops(red, 0.0, red, 2.0, blue, 2.0, blue, 4.0)}
+	rows := grid(render(t, run(t, doc(el(sty(width(900), height(900), grad(g)))), page(900, 900)), 1))
+	seen := map[byte]int{}
+	for y := 1; y < len(rows); y++ {
+		for x := range len(rows[y]) - 1 {
+			if a, b := rows[y][x], rows[y-1][x+1]; a != b && a != '?' && b != '?' {
+				t.Fatalf("pixel %d, %d is %c, %c up right of it", x, y, a, b)
+			}
+			seen[rows[y][x]]++
+		}
+	}
+	if seen['R'] < 900*900/5 || seen['B'] < 900*900/5 {
+		t.Errorf("pixels by color %v", seen)
 	}
 }
 

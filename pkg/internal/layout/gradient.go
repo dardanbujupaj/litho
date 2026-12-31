@@ -11,13 +11,23 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxGradientStops bounds the stops the shading of one gradient holds once
-// a repeating gradient is unrolled over its box and the curved parts are
-// split: past it a repeating gradient is painted with its average colour,
-// with a warning. It is the typeset model's own bound. Anti-DoS guard,
-// not spec-mandated: a page-wide stripe pattern of 10 point periods holds
-// some 250 stops.
-const maxGradientStops = 1024
+// maxUnrolledPieces bounds the pieces a repeating gradient is unrolled in
+// over its box, [typeset.MaxShadingStops] at most: past it a linear one is
+// repeated as a tiling pattern ([gradientTiling]). Not spec-mandated: a
+// page-wide stripe pattern of 10 point periods holds some 250 pieces.
+const maxUnrolledPieces = typeset.MaxShadingStops / 2
+
+// tiledPieces is about how many pieces the cell of a repeated gradient holds
+// ([gradientTiling]), two periods at least: few, for some readers draw a
+// shading by a few hundred of its colours evenly apart, which miss the narrow
+// stripes of a long run.
+const tiledPieces = 32
+
+// maxRampStops bounds the stops of a gradient before they are fitted to a
+// shading ([typeset.FitStops]): a gradient of more pieces has its curved ones
+// split in fewer. Anti-DoS guard, not spec-mandated: eight stops for each one
+// a shading holds.
+const maxRampStops = 8 * typeset.MaxShadingStops
 
 // gradientSplits is the number of linear pieces a curved segment of a
 // gradient is split into: a segment with a transition hint (CSS Images 4,
@@ -191,16 +201,28 @@ func pieces(stops []gstop, g *css.Gradient) []gpiece {
 	return out
 }
 
-// colorStops returns the stops of g as a shading over [lo, hi] along its
-// line or ray, positions in points resolved against length, and lo and hi.
+// colorRamp is the colours of a gradient along its line, ray or turn.
+type colorRamp struct {
+	// stops are the stops of a shading over [lo, hi], positions in points.
+	stops  []typeset.ColorStop
+	lo, hi float64
+	// step, when not 0, is the distance at which the colours from lo on
+	// repeat, the shading spanning one step or more.
+	step float64
+	// solid is the one colour of a gradient without stops.
+	solid typeset.Color
+}
+
+// colorStops returns the colours of g, positions resolved against length.
 // A repeating gradient is unrolled over [0, to], the part of the line
-// or ray its box shows; a plain one spans its stops and the shading
-// extends past them. ray clamps the span at 0, where a radial gradient
-// starts; turn spans [0, to] whatever the stops, the full turn of a
-// conic gradient. ok is false when the gradient paints a single colour,
-// solid, which is then returned.
-func (e *engine) colorStops(g *css.Gradient, length, to float64, ray, turn bool, y float64) (stops []typeset.ColorStop, lo, hi float64, solid typeset.Color, ok bool) {
-	from := 0.0
+// or ray its box shows, a linear one of more than maxUnrolledPieces
+// pieces over a run of its periods; a plain one spans its stops and the
+// shading extends past them. ray clamps the span at 0, where a radial
+// gradient starts; turn spans [0, to] whatever the stops, the full turn of
+// a conic gradient. ok is false when the gradient paints a single colour.
+func (e *engine) colorStops(g *css.Gradient, length, to float64, ray, turn bool, y float64) (ramp colorRamp, ok bool) {
+	var lo, hi float64
+	flat := func(c typeset.Color) (colorRamp, bool) { return colorRamp{solid: c}, false }
 	gs := fixStops(g, length)
 	ps := pieces(gs, g)
 	var first, last typeset.Color
@@ -212,22 +234,32 @@ func (e *engine) colorStops(g *css.Gradient, length, to float64, ray, turn bool,
 	first = gs[0].c
 	if len(ps) == 0 {
 		// One stop paints its colour everywhere (CSS Images 4, 3.5.1).
-		return nil, 0, 0, first, false
+		return flat(first)
 	}
 	p0, pn := ps[0].a, ps[len(ps)-1].b
 	var span []gpiece
 	if g.Repeating {
 		period := pn - p0
 		if math.IsNaN(period) || period <= eps {
-			return nil, 0, 0, averageEquidistant(gs), false
+			return flat(averageEquidistant(gs))
 		}
-		if ray {
-			from = max(from, 0)
-		}
-		kmin, kmax := math.Floor((from-p0)/period), math.Ceil((to-p0)/period)
-		if n := (kmax - kmin + 1) * float64(len(ps)); math.IsNaN(n) || n > maxGradientStops/2 {
-			e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a repeating gradient of more than %d stops was painted with its average colour", maxGradientStops), y)
-			return nil, 0, 0, average(ps), false
+		kmin, kmax := math.Floor(-p0/period), math.Ceil((to-p0)/period)
+		hi = to
+		if n := (kmax - kmin + 1) * float64(len(ps)); !(n <= maxUnrolledPieces) {
+			if period < finestPeriod || math.IsNaN(n) {
+				return flat(average(ps))
+			}
+			if ray || turn {
+				if n > maxRampStops || kmax-kmin+1 > maxUnrolledPieces {
+					e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a repeating gradient of more than %d stops was painted with its average colour", typeset.MaxShadingStops), y)
+					return flat(average(ps))
+				}
+			} else {
+				runs := max(math.Floor(tiledPieces/float64(len(ps))), 2)
+				kmin, kmax = 0, runs-1
+				lo, hi = p0, p0+float64(runs*period)
+				ramp.step = float64((runs - 1) * period)
+			}
 		}
 		for k := kmin; k <= kmax; k++ {
 			for _, p := range ps {
@@ -236,7 +268,6 @@ func (e *engine) colorStops(g *css.Gradient, length, to float64, ray, turn bool,
 				span = append(span, p)
 			}
 		}
-		lo, hi = from, to
 	} else {
 		span = append(span, gpiece{a: math.Inf(-1), b: p0, ca: first, cb: first, hint: -1})
 		span = append(span, ps...)
@@ -246,50 +277,48 @@ func (e *engine) colorStops(g *css.Gradient, length, to float64, ray, turn bool,
 		// colour its end offsets carry.
 		lo, hi = p0-1, pn+1
 		if turn {
-			lo, hi = from, to
+			lo, hi = 0, to
 		}
 		if ray {
 			if pn <= 0 {
-				return nil, 0, 0, last, false
+				return flat(last)
 			}
 			lo = max(lo, 0)
 		}
 	}
 	if !numeric.Positive(hi - lo) {
-		return nil, 0, 0, last, false
+		return flat(last)
 	}
-	splits := gradientSplits
-	for range 2 {
-		stops = stops[:0]
-		for _, p := range span {
-			a, b := max(p.a, lo), min(p.b, hi)
-			if b < a || (b == a && p.b > p.a) {
-				continue
-			}
-			n := 1
-			if p.curved() && b > a {
-				n = splits
-				if p.g != nil && splits > 1 {
-					n = int(min(max(math.Ceil((b-a)/interpolatedStep), interpolatedMin), interpolatedMax)) // fits int: at most interpolatedMax
-				}
-			}
-			for i := 0; i <= n; i++ {
-				s := a + (b-a)*float64(i)/float64(n)
-				c := p.at(s)
-				if i == 0 && p.b <= p.a {
-					c = p.ca
-				}
-				stops = appendStop(stops, typeset.ColorStop{Offset: (s - lo) / (hi - lo), Color: c})
-			}
+	most := max(maxRampStops/len(span), 1)
+	var stops []typeset.ColorStop
+	for _, p := range span {
+		a, b := max(p.a, lo), min(p.b, hi)
+		if b < a || (b == a && p.b > p.a) {
+			continue
 		}
-		if len(stops) <= maxGradientStops {
-			break
+		n := 1
+		if p.curved() && b > a {
+			n = gradientSplits
+			if p.g != nil {
+				n = int(min(max(math.Ceil((b-a)/interpolatedStep), interpolatedMin), interpolatedMax)) // fits int: at most interpolatedMax
+			}
+			n = min(n, most)
 		}
-		splits = 1
+		for i := 0; i <= n; i++ {
+			s := a + (b-a)*float64(i)/float64(n)
+			c := p.at(s)
+			if i == 0 && p.b <= p.a {
+				c = p.ca
+			}
+			stops = appendStop(stops, typeset.ColorStop{Offset: (s - lo) / (hi - lo), Color: c})
+		}
 	}
-	if len(stops) > maxGradientStops || len(stops) < 2 {
-		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops was painted with its average colour", maxGradientStops), y)
-		return nil, 0, 0, average(ps), false
+	if len(stops) < 2 {
+		return flat(average(ps))
+	}
+	stops, sampled := typeset.FitStops(stops)
+	if sampled {
+		e.warnOnce(warn.LimitReached, warn.Approximated, typeset.SampledStops, y)
 	}
 	stops[0].Offset, stops[len(stops)-1].Offset = 0, 1
 	visible := false
@@ -301,9 +330,10 @@ func (e *engine) colorStops(g *css.Gradient, length, to float64, ray, turn bool,
 		visible = visible || stops[i].Color.A > 0
 	}
 	if !visible {
-		return nil, 0, 0, typeset.Color{}, false
+		return flat(typeset.Color{})
 	}
-	return stops, lo, hi, typeset.Color{}, true
+	ramp.stops, ramp.lo, ramp.hi = stops, lo, hi
+	return ramp, true
 }
 
 // appendStop appends s unless it repeats the last stop.
@@ -391,17 +421,75 @@ func (e *engine) gradientFill(g *css.Gradient, w, h, y float64) (*typeset.Fill, 
 	}
 	dx, dy := detmath.Sin(theta), -detmath.Cos(theta)
 	length := math.Abs(w*dx) + math.Abs(h*dy)
-	stops, lo, hi, solid, ok := e.colorStops(g, length, length, false, false, y)
+	ramp, ok := e.colorStops(g, length, length, false, false, y)
 	if !ok {
-		return flatFill(solid)
+		return flatFill(ramp.solid)
 	}
 	sx, sy := float64(w/2)-float64(dx*length/2), float64(h/2)-float64(dy*length/2)
+	if ramp.step > 0 {
+		return &typeset.Fill{Tiling: gradientTiling(ramp, typeset.Point{X: sx, Y: sy}, dx, dy, w, h)}, true
+	}
 	return &typeset.Fill{Shading: &typeset.Shading{
 		Kind:  typeset.Axial,
-		From:  typeset.Point{X: sx + float64(dx*lo), Y: sy + float64(dy*lo)},
-		To:    typeset.Point{X: sx + float64(dx*hi), Y: sy + float64(dy*hi)},
-		Stops: stops,
+		From:  typeset.Point{X: sx + float64(dx*ramp.lo), Y: sy + float64(dy*ramp.lo)},
+		To:    typeset.Point{X: sx + float64(dx*ramp.hi), Y: sy + float64(dy*ramp.hi)},
+		Stops: ramp.stops,
 	}}, true
+}
+
+// finestPeriod is the period in points under which a repeating gradient of
+// more pieces than a shading holds paints its average colour, as CSS Images
+// 3, 3.4.1 asks of a period the device cannot resolve: a pixel of a device of
+// 720 dots an inch.
+const finestPeriod = 0.1
+
+// gradientTiling returns the tiling pattern that repeats the ramp along the
+// gradient line from the point start in the direction (dx, dy), over a w by h
+// box at the origin. A cell is as wide across the line as the box is from it,
+// both ways, and as long along it as its step. The cells of an opaque ramp
+// span all its colours, past the step: each starts over the end of the one
+// before it, of the same colours, so no seam shows between them.
+func gradientTiling(ramp colorRamp, start typeset.Point, dx, dy, w, h float64) *typeset.Tiling {
+	length := ramp.hi - ramp.lo
+	cell := typeset.Tiling{Width: length, XStep: ramp.step, Height: 2 * (w + h)}
+	for _, s := range ramp.stops {
+		if s.Color.A < 1 {
+			cell.Width = ramp.step
+			break
+		}
+	}
+	cell.YStep = cell.Height
+	cell.Content = []typeset.Fragment{&typeset.Path{
+		Ops:  typeset.RectOps(typeset.Rect{Width: cell.Width, Height: cell.Height}),
+		Fill: &typeset.Fill{Shading: &typeset.Shading{Kind: typeset.Axial, To: typeset.Point{X: length}, Stops: ramp.stops}},
+	}}
+	// The cell's x axis is the gradient line, its middle on the line.
+	at := typeset.Point{X: start.X + float64(dx*ramp.lo), Y: start.Y + float64(dy*ramp.lo)}
+	half := cell.Height / 2
+	cell.Transform = typeset.Matrix{A: dx, B: dy, C: -dy, D: dx, E: at.X + float64(dy*half), F: at.Y - float64(dx*half)}
+	return &cell
+}
+
+// movedFill returns fill moved by (x, y).
+func movedFill(fill *typeset.Fill, x, y float64) *typeset.Fill {
+	out := *fill
+	moved := func(m typeset.Matrix) typeset.Matrix {
+		m = m.OrIdentity()
+		m.E += x
+		m.F += y
+		return m
+	}
+	switch {
+	case fill.Shading != nil:
+		sh := *fill.Shading
+		sh.Transform = moved(sh.Transform)
+		out.Shading = &sh
+	case fill.Tiling != nil:
+		t := *fill.Tiling
+		t.Transform = moved(t.Transform)
+		out.Tiling = &t
+	}
+	return &out
 }
 
 // pointsScale is the length a radial -webkit-gradient() lays its stops
@@ -420,34 +508,34 @@ func (e *engine) pointsFill(g *css.Gradient, w, h, y float64) (*typeset.Fill, bo
 	x0, y0 := resolve(pt.From[0], w), resolve(pt.From[1], h)
 	x1, y1 := resolve(pt.To[0], w), resolve(pt.To[1], h)
 	if g.Kind == css.RadialGradient {
-		stops, lo, hi, solid, ok := e.colorStops(g, pointsScale, pointsScale, true, false, y)
+		ramp, ok := e.colorStops(g, pointsScale, pointsScale, true, false, y)
 		if !ok {
-			return flatFill(solid)
+			return flatFill(ramp.solid)
 		}
 		at := func(t float64) (typeset.Point, float64) {
 			t /= pointsScale
 			return typeset.Point{X: x0 + float64(t*(x1-x0)), Y: y0 + float64(t*(y1-y0))},
 				max(pt.FromRadius+float64(t*(pt.ToRadius-pt.FromRadius)), 0)
 		}
-		from, r0 := at(lo)
-		to, r1 := at(hi)
-		return &typeset.Fill{Shading: &typeset.Shading{Kind: typeset.Radial, From: from, FromRadius: r0, To: to, ToRadius: r1, Stops: stops}}, true
+		from, r0 := at(ramp.lo)
+		to, r1 := at(ramp.hi)
+		return &typeset.Fill{Shading: &typeset.Shading{Kind: typeset.Radial, From: from, FromRadius: r0, To: to, ToRadius: r1, Stops: ramp.stops}}, true
 	}
 	length := detmath.Hypot(x1-x0, y1-y0)
 	if !numeric.Positive(length) {
 		c, _ := colorOf(g.Stops[len(g.Stops)-1].Color)
 		return flatFill(c)
 	}
-	stops, lo, hi, solid, ok := e.colorStops(g, length, length, false, false, y)
+	ramp, ok := e.colorStops(g, length, length, false, false, y)
 	if !ok {
-		return flatFill(solid)
+		return flatFill(ramp.solid)
 	}
 	ux, uy := (x1-x0)/length, (y1-y0)/length
 	return &typeset.Fill{Shading: &typeset.Shading{
 		Kind:  typeset.Axial,
-		From:  typeset.Point{X: x0 + float64(ux*lo), Y: y0 + float64(uy*lo)},
-		To:    typeset.Point{X: x0 + float64(ux*hi), Y: y0 + float64(uy*hi)},
-		Stops: stops,
+		From:  typeset.Point{X: x0 + float64(ux*ramp.lo), Y: y0 + float64(uy*ramp.lo)},
+		To:    typeset.Point{X: x0 + float64(ux*ramp.hi), Y: y0 + float64(uy*ramp.hi)},
+		Stops: ramp.stops,
 	}}, true
 }
 
@@ -529,14 +617,14 @@ func (e *engine) radialFill(g *css.Gradient, w, h, y float64) (*typeset.Fill, bo
 	for _, c := range corners {
 		reach = max(reach, detmath.Hypot(c[0], c[1]/k))
 	}
-	stops, lo, hi, solid, ok := e.colorStops(g, rx, reach, true, false, y)
+	ramp, ok := e.colorStops(g, rx, reach, true, false, y)
 	if !ok {
-		return flatFill(solid)
+		return flatFill(ramp.solid)
 	}
 	c := typeset.Point{X: cx, Y: cy}
 	return &typeset.Fill{Shading: &typeset.Shading{
-		Kind: typeset.Radial, From: c, To: c, FromRadius: lo, ToRadius: hi,
-		Stops:     stops,
+		Kind: typeset.Radial, From: c, To: c, FromRadius: ramp.lo, ToRadius: ramp.hi,
+		Stops:     ramp.stops,
 		Transform: typeset.Matrix{A: 1, D: k, F: cy * (1 - k)},
 	}}, true
 }
@@ -546,16 +634,16 @@ func (e *engine) radialFill(g *css.Gradient, w, h, y float64) (*typeset.Fill, bo
 // centre, starting at its from angle, 0deg up and growing clockwise.
 // Positions are fractions of the turn, resolved here against 360.
 func (e *engine) conicFill(g *css.Gradient, w, h, y float64) (*typeset.Fill, bool) {
-	stops, _, _, solid, ok := e.colorStops(g, 360, 360, false, true, y)
+	ramp, ok := e.colorStops(g, 360, 360, false, true, y)
 	if !ok {
-		return flatFill(solid)
+		return flatFill(ramp.solid)
 	}
 	cx, cy := resolve(g.Center[0], w), resolve(g.Center[1], h)
 	a := g.Angle * math.Pi / 180
 	c := typeset.Point{X: cx, Y: cy}
 	return &typeset.Fill{Shading: &typeset.Shading{
 		Kind: typeset.Conic, From: c, To: typeset.Point{X: cx + detmath.Sin(a), Y: cy - detmath.Cos(a)},
-		Stops: stops,
+		Stops: ramp.stops,
 	}}, true
 }
 
@@ -566,15 +654,7 @@ func (e *engine) gradientRect(g *css.Gradient, r typeset.Rect) typeset.Fragment 
 	if !ok {
 		return nil
 	}
-	if fill.Shading != nil {
-		sh := *fill.Shading
-		m := sh.Transform.OrIdentity()
-		m.E += r.X
-		m.F += r.Y
-		sh.Transform = m
-		fill = &typeset.Fill{Shading: &sh}
-	}
-	return &typeset.Path{Ops: typeset.RectOps(r), Fill: fill}
+	return &typeset.Path{Ops: typeset.RectOps(r), Fill: movedFill(fill, r.X, r.Y)}
 }
 
 // gradientTiles returns the paths painting the gradient of the
@@ -616,18 +696,7 @@ func (e *engine) gradientTiles(l *css.BackgroundLayer, area, clip typeset.Rect, 
 	}
 	out := make([]*typeset.Path, 0, len(tiles))
 	for _, t := range tiles {
-		var f *typeset.Fill
-		if fill.Shading != nil {
-			sh := *fill.Shading
-			m := sh.Transform.OrIdentity()
-			m.E += t.X
-			m.F += t.Y
-			sh.Transform = m
-			f = &typeset.Fill{Shading: &sh}
-		} else {
-			f = &typeset.Fill{Color: fill.Color}
-		}
-		out = append(out, &typeset.Path{Ops: typeset.RectOps(t), Fill: f})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(t), Fill: movedFill(fill, t.X, t.Y)})
 	}
 	return out
 }
