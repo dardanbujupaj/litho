@@ -185,3 +185,24 @@ func TestFormula_Names(t *testing.T) {
 		}
 	}
 }
+
+// TestFormula_NameOfACell checks that a name spelled as a cell is the name on
+// its own, and the cell where a range starts with it.
+func TestFormula_NameOfACell(t *testing.T) {
+	t.Parallel()
+	number := func(col int, n float64) Cell { return Cell{Column: col, Value: Value{Kind: Number, Number: n}} }
+	doc := &Document{
+		Names: []DefinedName{{Name: "b1", Sheet: -1, Formula: "S!$D$1"}, {Name: "rate", Sheet: -1, Formula: "S!$B$1"}},
+		Sheets: []*Sheet{{Name: "S", Rows: []Row{{Cells: []Cell{
+			number(1, 1), number(2, 2), number(3, 40),
+			{Column: 4, Formula: "b1"}, {Column: 5, Formula: "SUM(b1:C1)"}, {Column: 6, Formula: "SUM(rate:C1)"},
+		}}}}},
+	}
+	b := newBuilder(context.Background(), doc, nil, office.Options{})
+	got := b.formulasOf(t, doc).Sheets[0].Rows[0].Cells
+	for i, want := range []float64{40, 3, 3} {
+		if c := got[i+3]; c.Value.Number != want {
+			t.Errorf("%s gives %+v, want %v", doc.Sheets[0].Rows[0].Cells[i+3].Formula, c.Value, want)
+		}
+	}
+}

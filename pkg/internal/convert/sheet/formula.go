@@ -1106,10 +1106,13 @@ func (p *fparser) word() string {
 }
 
 // cellsOrName reads the word just read, of the sheet s, as the defined name
-// it is, else as the A1 reference it starts: no name looks like a reference
-// (ECMA-376 Part 1, 18.17.2.5).
+// it is, else as the A1 reference it starts: no name of an Excel book looks
+// like a reference (ECMA-376 Part 1, 18.17.2.5). One of an OpenDocument book
+// may, num1 say, which is a cell where a range starts with it, as Calc reads
+// num1:num2.
 func (p *fparser) cellsOrName(s int, word string) (fval, bool) {
-	if f, ok := p.e.definedName(s, word); ok {
+	cells := p.pos < len(p.src) && p.src[p.pos] == ':' && isCell(word)
+	if f, ok := p.e.definedName(s, word); ok && !cells {
 		if p.placing {
 			return p.defined(f)
 		}
@@ -1388,6 +1391,13 @@ func (p *fparser) cellRef() (row, col int, ok bool) {
 		row, col = row%maxRows, col%maxColumns
 	}
 	return row, col, true
+}
+
+// isCell reports whether the whole of word names a cell.
+func isCell(word string) bool {
+	q := fparser{src: word}
+	_, _, ok := q.cellRef()
+	return ok && q.pos == len(word)
 }
 
 // moved notes that the value read depends on the place of the cell that reads
