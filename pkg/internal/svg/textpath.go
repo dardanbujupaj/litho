@@ -52,7 +52,7 @@ func (r *renderer) resolveTextPath(n *html.Node, st *style) *textPath {
 	es := r.styleOf(el)
 	ops := r.geometry(el, es)
 	if m := r.transformOf(el, es); !isIdentity(m) {
-		ops = transformOps(ops, m)
+		ops = typeset.MapOps(ops, m)
 	}
 	tp := &textPath{anchor: st.anchor}
 	tp.flatten(ops, func(n int) bool { return r.pass(n, segmentCost) })

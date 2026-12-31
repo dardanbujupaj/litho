@@ -466,7 +466,7 @@ func (r *renderer) clipPath(id string, box func() bbox, seen []*html.Node) ([]cl
 				return nil, true
 			}
 			for _, p := range sr {
-				reg = append(reg, &typeset.Path{Ops: transformOps(p.Ops, mb.m), Fill: p.Fill})
+				reg = append(reg, &typeset.Path{Ops: typeset.MapOps(p.Ops, mb.m), Fill: p.Fill})
 			}
 			regions = append(regions, reg)
 		}
@@ -550,7 +550,7 @@ func (r *renderer) clipChild(c *html.Node, m typeset.Matrix) (clipMember, bool) 
 	}
 	cm := local.Then(m)
 	r.clipOutside(es)
-	return clipMember{ops: transformOps(g, cm), rule: rule, clip: es.clipPath, m: cm, box: opsBBox(g)}, true
+	return clipMember{ops: typeset.MapOps(g, cm), rule: rule, clip: es.clipPath, m: cm, box: opsBBox(g)}, true
 }
 
 // bboxOf returns the bounding box of the element n styled st, in the
@@ -573,7 +573,7 @@ func (r *renderer) bboxOf(n *html.Node, st *style, m typeset.Matrix) bbox {
 	defer r.leave()
 	switch {
 	case shapes[n.Data]:
-		return opsBBox(transformOps(r.geometry(n, st), m))
+		return opsBBox(typeset.MapOps(r.geometry(n, st), m))
 	case n.Data == "text":
 		return r.textBBox(r.measureText(n, st), m)
 	case n.Data == "image":

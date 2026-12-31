@@ -330,15 +330,12 @@ func (pb *pathBuilder) cmd(c *Cmd) {
 	case CmdQuadrantX, CmdQuadrantY:
 		x0, y0, x, y := pb.cx, pb.cy, a(0), a(1)
 		if c.Kind == CmdQuadrantX {
-			pb.curveTo(x0+float64(kappa*(x-x0)), y0, x, y+float64(kappa*(y0-y)), x, y)
+			pb.curveTo(x0+float64(typeset.Kappa*(x-x0)), y0, x, y+float64(typeset.Kappa*(y0-y)), x, y)
 		} else {
-			pb.curveTo(x0, y0+float64(kappa*(y-y0)), x+float64(kappa*(x0-x)), y, x, y)
+			pb.curveTo(x0, y0+float64(typeset.Kappa*(y-y0)), x+float64(typeset.Kappa*(x0-x)), y, x, y)
 		}
 	}
 }
-
-// kappa places the control points of a cubic Bézier quarter ellipse.
-const kappa = 0.5522847498
 
 // arcTo draws the DrawingML arc of radii wR and hR from the current point,
 // which sits at angle st on the ellipse, sweeping sw (ECMA-376 Part 1,

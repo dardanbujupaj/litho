@@ -296,11 +296,11 @@ func (b *pageBuilder) region(rg *region) *layout.Node {
 				b.fills = append(b.fills, gradientPaths(u.x, u.y, u.w, u.h, gr)...)
 			}
 		} else if c := u.st.Fill.Color; c.A > 0 && !draft {
-			ops := rectOps(u.x, u.y, u.w, u.h)
+			ops := typeset.RectOps(typeset.Rect{X: u.x, Y: u.y, Width: u.w, Height: u.h})
 			if b.doc.ExcelRules {
 				z := g.printZoom()
 				start, bleed := excelFillStart/z, excelFillBleed/z
-				ops = rectOps(u.x+start, u.y+start, u.w+bleed, u.h+bleed)
+				ops = typeset.RectOps(typeset.Rect{X: u.x + start, Y: u.y + start, Width: u.w + bleed, Height: u.h + bleed})
 			}
 			if s := b.shear(u); s != 0 {
 				ops = parallelogramOps(u, s)
@@ -369,7 +369,7 @@ func (b *pageBuilder) region(rg *region) *layout.Node {
 	// Fills and borders of a region stay in it.
 	if len(b.fills) > clipFills {
 		grp := &typeset.Group{
-			Clip:    &typeset.Path{Ops: rectOps(rg.x0, rg.y0, rg.w, rg.h), Fill: &typeset.Fill{}},
+			Clip:    &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: rg.x0, Y: rg.y0, Width: rg.w, Height: rg.h}), Fill: &typeset.Fill{}},
 			Opacity: 1, Transform: typeset.Identity, Content: append([]typeset.Fragment(nil), b.fills[clipFills:]...),
 		}
 		b.drawn -= int64(len(b.fills) - clipFills - 1) // one group stands for them
@@ -452,7 +452,7 @@ func (b *pageBuilder) grid(rg *region, spans map[int][][2]float64) {
 		stroke.Width, d = excelBand(excelPixel, g.printZoom())
 	}
 	add := func(x1, y1, x2, y2 float64) {
-		b.gridPaths = append(b.gridPaths, &typeset.Path{Ops: lineOps(x1+d, y1+d, x2+d, y2+d), Stroke: stroke})
+		b.gridPaths = append(b.gridPaths, &typeset.Path{Ops: typeset.LineOps(x1+d, y1+d, x2+d, y2+d), Stroke: stroke})
 	}
 	inMerge := func(r, c int, vertical bool) bool {
 		if tl, ok := g.covers.covering(r, c); ok {
@@ -543,7 +543,7 @@ func (b *pageBuilder) headings(regs []*region) []*layout.Node {
 		stroke.Width, d = excelBand(excelHeadingFrame, g.printZoom())
 	}
 	label := func(x, y, w, h float64, s string) {
-		b.gridPaths = append(b.gridPaths, &typeset.Path{Ops: rectOps(x+d, y+d, w, h), Stroke: stroke})
+		b.gridPaths = append(b.gridPaths, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x + d, Y: y + d, Width: w, Height: h}), Stroke: stroke})
 		st := b.style()
 		st.Position = css.Absolute
 		st.Left, st.Top, st.Width, st.Height = css.Pts(x+2*d), css.Pts(y+d), css.Pts(max(w, 0.01)), css.Pts(max(h, 0.01))
@@ -591,7 +591,7 @@ func (b *pageBuilder) headings(regs []*region) []*layout.Node {
 			}
 			if b.doc.ExcelRules && rg.y0 == g.headH {
 				// Excel frames the corner where the headings meet.
-				b.gridPaths = append(b.gridPaths, &typeset.Path{Ops: rectOps(x+d, d, g.headW, g.headH), Stroke: stroke})
+				b.gridPaths = append(b.gridPaths, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x + d, Y: d, Width: g.headW, Height: g.headH}), Stroke: stroke})
 			}
 		}
 	}
@@ -630,6 +630,6 @@ const (
 func invalidCircle(u *unit) typeset.Fragment {
 	x0, y0 := u.x-circleGrowX, u.y-circleGrowY
 	rx, ry := float64(u.w/2)+circleGrowX, float64(u.h/2)+circleGrowY
-	ops := ellipse(x0+rx, y0+ry, rx, ry)
+	ops := typeset.EllipseOps(x0+rx, y0+ry, rx, ry)
 	return &typeset.Path{Ops: ops, Stroke: &typeset.Stroke{Color: typeset.Color{R: 1, A: 1}, Width: circleWidth, Join: typeset.RoundJoin}}
 }

@@ -134,7 +134,7 @@ func noteLines(r typeset.Rect) []typeset.PathOp {
 	var ops []typeset.PathOp
 	for i := 1; i <= handoutNoteLines; i++ {
 		y := r.Y + r.Height*float64(i)/handoutNoteLines
-		ops = append(ops, lineOps(r.X, y, r.X+r.Width, y)...)
+		ops = append(ops, typeset.LineOps(r.X, y, r.X+r.Width, y)...)
 	}
 	return ops
 }
@@ -240,7 +240,7 @@ func (b *builder) handoutPage(n int, group []*Slide, numberOf func(*Slide) int) 
 	sw, sh := b.slideSize()
 	areas, ruled := handoutAreas(hw, hh, b.doc.HandoutMargins, sw, sh, b.opts.Handouts)
 	whole := typeset.Rect{Width: hw, Height: hh}
-	content := b.fill(&b.doc.HandoutBackground, whole, rectOps(whole), shape.FillNorm)
+	content := b.fill(&b.doc.HandoutBackground, whole, typeset.RectOps(whole), shape.FillNorm)
 	var links []typeset.Link
 	sects := make([]*typeset.StructElem, 0, len(group))
 	gray := typeset.Color{R: notesFrameGray, G: notesFrameGray, B: notesFrameGray, A: 1}
@@ -256,14 +256,14 @@ func (b *builder) handoutPage(n int, group []*Slide, numberOf func(*Slide) int) 
 		m := typeset.Matrix{A: k, D: k, E: r.X, F: r.Y}
 		content = append(content, &typeset.Group{
 			Transform: m, Opacity: 1,
-			Clip:    &typeset.Path{Ops: rectOps(typeset.Rect{Width: sw, Height: sh}), Fill: &typeset.Fill{}},
+			Clip:    &typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: sw, Height: sh}), Fill: &typeset.Fill{}},
 			Content: frags,
 		})
 		for _, l := range slideLinks {
 			l.Rect = m.Bounds(l.Rect)
 			links = append(links, l)
 		}
-		content = append(content, &typeset.Path{Ops: rectOps(r), Stroke: &typeset.Stroke{Color: gray, Width: notesFrameWidth}})
+		content = append(content, &typeset.Path{Ops: typeset.RectOps(r), Stroke: &typeset.Stroke{Color: gray, Width: notesFrameWidth}})
 		if i < len(ruled) {
 			content = append(content, &typeset.Path{Ops: noteLines(ruled[i]), Stroke: &typeset.Stroke{Color: typeset.Color{A: 1}, Width: notesFrameWidth}})
 		}

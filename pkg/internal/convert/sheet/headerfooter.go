@@ -308,7 +308,7 @@ func bandFill(ctx context.Context, fill *BandFill, r typeset.Rect) []typeset.Fra
 	}
 	var out []typeset.Fragment
 	if fill.Color.A > 0 {
-		out = append(out, &typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, r.Height), Fill: &typeset.Fill{Color: fill.Color}})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: fill.Color}})
 	}
 	pic, w, h := fill.Picture, fill.Width, fill.Height
 	if pic == nil || !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
@@ -330,7 +330,7 @@ func bandFill(ctx context.Context, fill *BandFill, r typeset.Rect) []typeset.Fra
 			}
 		}
 	}
-	g := &typeset.Group{Transform: typeset.Identity, Opacity: 1, Clip: &typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, r.Height), Fill: &typeset.Fill{}}}
+	g := &typeset.Group{Transform: typeset.Identity, Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}}}
 	for _, t := range tiles {
 		switch {
 		case pic.Vector != nil:
@@ -350,7 +350,7 @@ func zoomed(frags []typeset.Fragment, z, pageW, pageH float64) []typeset.Fragmen
 	}
 	return []typeset.Fragment{&typeset.Group{
 		Transform: typeset.Matrix{A: z, D: z},
-		Clip:      &typeset.Path{Ops: rectOps(0, 0, pageW/z, pageH/z), Fill: &typeset.Fill{}},
+		Clip:      &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: pageW / z, Height: pageH / z}), Fill: &typeset.Fill{}},
 		Opacity:   1,
 		Content:   frags,
 	}}

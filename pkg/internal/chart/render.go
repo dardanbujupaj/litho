@@ -397,7 +397,7 @@ func (rd *renderer) areaPath(r typeset.Rect) *typeset.Path {
 // quarter circles of radius rad.
 func roundedRectPath(r typeset.Rect, rad float64) *typeset.Path {
 	x0, y0, x1, y1 := r.X, r.Y, r.X+r.Width, r.Y+r.Height
-	k := float64(rad * (1 - kappa))
+	k := float64(rad * (1 - typeset.Kappa))
 	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
 	return &typeset.Path{Ops: []typeset.PathOp{
 		{Kind: typeset.MoveTo, P: [3]typeset.Point{pt(x0+rad, y0)}},
@@ -414,16 +414,7 @@ func roundedRectPath(r typeset.Rect, rad float64) *typeset.Path {
 }
 
 // rectPath returns the outline of r.
-func rectPath(r typeset.Rect) *typeset.Path {
-	x0, y0, x1, y1 := r.X, r.Y, r.X+r.Width, r.Y+r.Height
-	return &typeset.Path{Ops: []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x0, Y: y0}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x1, Y: y0}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x1, Y: y1}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x0, Y: y1}}},
-		{Kind: typeset.ClosePath},
-	}}
-}
+func rectPath(r typeset.Rect) *typeset.Path { return &typeset.Path{Ops: typeset.RectOps(r)} }
 
 // line returns a straight segment stroked with s, nil for no stroke.
 func line(x0, y0, x1, y1 float64, s *Stroke) *typeset.Path {

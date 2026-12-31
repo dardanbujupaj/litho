@@ -540,7 +540,7 @@ func placedOnce(pic *layout.Picture, ref string, size fillImageSize) *layout.Pic
 		} else {
 			content = []typeset.Fragment{&typeset.Image{Rect: at, Source: src.Source}}
 		}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: shape.RectOps(area)}, Content: content}}
+		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(area)}, Content: content}}
 	}}
 }
 
@@ -659,7 +659,7 @@ func (t tiling) picture(pic *layout.Picture) *layout.Picture {
 				content = append(content, draw(typeset.Rect{X: x, Y: y, Width: w, Height: h})...)
 			}
 		}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: shape.RectOps(area)}, Content: content}}
+		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(area)}, Content: content}}
 	}}
 }
 

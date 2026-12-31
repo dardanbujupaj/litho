@@ -119,7 +119,7 @@ func TestShape_TextTurns(t *testing.T) {
 func TestShape_Fills(t *testing.T) {
 	box := typeset.Rect{X: 0, Y: 0, Width: 200, Height: 100}
 	b := &builder{warned: map[string]bool{}}
-	ops := rectOps(box)
+	ops := typeset.RectOps(box)
 	lin := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Stops: []Stop{{0.2, red}, {1, css.Color{B: 1, A: 1}}}}}, box, ops, shape.FillNorm)
 	sh := lin[0].(*typeset.Path).Fill.Shading
 	if sh.Kind != typeset.Axial || !near(sh.From.X, 0, 1e-9) || !near(sh.To.X, 200, 1e-9) || len(sh.Stops) != 3 || sh.Stops[0].Offset != 0 {
@@ -201,7 +201,7 @@ func TestShape_Fills(t *testing.T) {
 func TestShape_TiledFillRule(t *testing.T) {
 	b := &builder{warned: map[string]bool{}}
 	box := typeset.Rect{X: 10, Y: 20, Width: 200, Height: 100}
-	ops := rectOps(box)
+	ops := typeset.RectOps(box)
 	pic := tinyPicture(t)
 	pic.Width, pic.Height = 8, 8
 	tiling := func(rule *TileRule) *typeset.Tiling {
@@ -242,7 +242,7 @@ func TestShape_Arrowheads(t *testing.T) {
 		{ArrowOval, true},
 	} {
 		l := &Line{Width: 1, Color: red, Tail: Arrow{Kind: tc.kind}}
-		out := b.stroke(l, lineOps(0, 0, 100, 0))
+		out := b.stroke(l, typeset.LineOps(0, 0, 100, 0))
 		if len(out) < 1 || (tc.kind != ArrowNone && len(out) < 2) {
 			t.Errorf("kind %d: %d fragments", tc.kind, len(out))
 			continue
@@ -264,7 +264,7 @@ func TestShape_Arrowheads(t *testing.T) {
 			}
 		}
 	}
-	if out := b.stroke(&Line{Width: 2, Color: red, Dash: []float64{4, 2}, Head: Arrow{Kind: ArrowTriangle}}, rectOps(typeset.Rect{Width: 5, Height: 5})); len(out) != 1 || len(out[0].(*typeset.Path).Stroke.Dash) != 2 {
+	if out := b.stroke(&Line{Width: 2, Color: red, Dash: []float64{4, 2}, Head: Arrow{Kind: ArrowTriangle}}, typeset.RectOps(typeset.Rect{Width: 5, Height: 5})); len(out) != 1 || len(out[0].(*typeset.Path).Stroke.Dash) != 2 {
 		t.Errorf("closed dashed outline %+v", out)
 	}
 }
@@ -276,7 +276,7 @@ func TestShape_Arrowheads(t *testing.T) {
 func TestShape_PaintedLine(t *testing.T) {
 	b := &builder{warned: map[string]bool{}}
 	g := &Fill{Kind: FillGradient, Gradient: &Gradient{Stops: []Stop{{0, red}, {1, css.Color{B: 1, A: 1}}}}}
-	out := b.stroke(&Line{Width: 4, Color: red, Paint: g}, rectOps(typeset.Rect{X: 10, Y: 10, Width: 100, Height: 50}))
+	out := b.stroke(&Line{Width: 4, Color: red, Paint: g}, typeset.RectOps(typeset.Rect{X: 10, Y: 10, Width: 100, Height: 50}))
 	if len(out) != 1 {
 		t.Fatalf("fragments %+v", out)
 	}
@@ -287,7 +287,7 @@ func TestShape_PaintedLine(t *testing.T) {
 	if sh := p.Fill.Shading; !near(sh.From.X, 10, 1e-9) || !near(sh.To.X, 110, 1e-9) {
 		t.Errorf("shading from %v to %v, want across the outline's bounds", sh.From, sh.To)
 	}
-	arrowed := b.stroke(&Line{Width: 4, Color: red, Paint: g, Tail: Arrow{Kind: ArrowTriangle}}, lineOps(0, 0, 100, 0))
+	arrowed := b.stroke(&Line{Width: 4, Color: red, Paint: g, Tail: Arrow{Kind: ArrowTriangle}}, typeset.LineOps(0, 0, 100, 0))
 	if p, ok := arrowed[0].(*typeset.Path); !ok || p.Stroke == nil {
 		t.Errorf("arrowed gradient line %+v, want a solid stroke", arrowed[0])
 	}
@@ -438,7 +438,7 @@ func TestShape_Hairline(t *testing.T) {
 		{Line{Hairline: true, Color: red, Tail: arrow}, 2, 0.1},
 		{Line{Color: red}, 0, 0},
 	} {
-		out := b.stroke(&tc.line, lineOps(0, 0, 100, 0))
+		out := b.stroke(&tc.line, typeset.LineOps(0, 0, 100, 0))
 		if len(out) < tc.n {
 			t.Errorf("%+v: %d fragments", tc.line, len(out))
 			continue

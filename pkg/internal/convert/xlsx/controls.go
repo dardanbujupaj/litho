@@ -354,18 +354,18 @@ func (c *control) draw(ctx context.Context, fonts *text.Fonts, box typeset.Rect)
 		out = append(out, c.group(ctx, fonts, box)...)
 	case ctrlDrop:
 		btn := typeset.Rect{X: box.X + box.Width - min(box.Height, box.Width), Y: box.Y, Width: min(box.Height, box.Width), Height: box.Height}
-		out = append(out, &typeset.Path{Ops: rectOps(box), Fill: &typeset.Fill{Color: ctrlWhite}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(box), Fill: &typeset.Fill{Color: ctrlWhite}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}})
 		out = append(out, stroked([]typeset.PathOp{moveOp(btn.X, btn.Y), lineOp(btn.X, btn.Y+btn.Height)}, ctrlBorder))
 		out = append(out, arrow(btn, 'd', 0.45))
 		out = append(out, c.text(ctx, fonts, box.X+dropTextInset, cy, 0, false)...)
 	case ctrlList:
 		col := typeset.Rect{X: box.X + box.Width - min(box.Width, 12), Y: box.Y, Width: min(box.Width, 12), Height: box.Height}
-		out = append(out, &typeset.Path{Ops: rectOps(box), Fill: &typeset.Fill{Color: ctrlWhite}, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: controlLine}})
-		out = append(out, stroked(rectOps(col), ctrlBorder))
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(box), Fill: &typeset.Fill{Color: ctrlWhite}, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: controlLine}})
+		out = append(out, stroked(typeset.RectOps(col), ctrlBorder))
 	case ctrlSpin, ctrlScroll:
 		out = append(out, c.bar(box)...)
 	}
-	return []typeset.Fragment{&typeset.Group{Clip: ooxml.RectPath(box), Content: out}}
+	return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(box)}, Content: out}}
 }
 
 // markBox returns the box of a check box's square or an option button's
@@ -378,7 +378,7 @@ func (c *control) markBox(box typeset.Rect) typeset.Rect {
 // with its check mark or its dot when checked.
 func (c *control) mark(m typeset.Rect, checked bool) []typeset.Fragment {
 	if c.kind == ctrlCheckbox {
-		out := []typeset.Fragment{markFace(rectOps(m))}
+		out := []typeset.Fragment{markFace(typeset.RectOps(m))}
 		if checked {
 			out = append(out, &typeset.Path{Ops: []typeset.PathOp{
 				moveOp(m.X+float64(m.Width*0.3), m.Y+float64(m.Height*0.52)),
@@ -414,8 +414,8 @@ func (c *control) bar(box typeset.Rect) []typeset.Fragment {
 			b = typeset.Rect{X: box.X, Y: box.Y + float64(box.Height/2), Width: box.Width, Height: box.Height / 2}
 		}
 		out := []typeset.Fragment{
-			&typeset.Path{Ops: rectOps(a), Fill: &typeset.Fill{Color: ctrlFace}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}},
-			&typeset.Path{Ops: rectOps(b), Fill: &typeset.Fill{Color: ctrlFace}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}},
+			&typeset.Path{Ops: typeset.RectOps(a), Fill: &typeset.Fill{Color: ctrlFace}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}},
+			&typeset.Path{Ops: typeset.RectOps(b), Fill: &typeset.Fill{Color: ctrlFace}, Stroke: &typeset.Stroke{Color: ctrlBorder, Width: controlLine}},
 		}
 		if horiz {
 			return append(out, arrow(a, 'l', 0.4), arrow(b, 'r', 0.4))
@@ -434,7 +434,7 @@ func (c *control) bar(box typeset.Rect) []typeset.Fragment {
 		b = typeset.Rect{X: box.X, Y: box.Y + box.Height - s, Width: box.Width, Height: s}
 		track = typeset.Rect{X: box.X, Y: box.Y + s, Width: box.Width, Height: box.Height - 2*s}
 	}
-	out := []typeset.Fragment{filled(rectOps(box), ctrlWhite), filled(rectOps(track), ctrlTrack)}
+	out := []typeset.Fragment{filled(typeset.RectOps(box), ctrlWhite), filled(typeset.RectOps(track), ctrlTrack)}
 	if horiz {
 		x := track.X + float64(track.Width*c.pos)
 		out = append(out, stroked([]typeset.PathOp{moveOp(x, track.Y), lineOp(x, track.Y+track.Height)}, ctrlBorder), arrow(a, 'l', 0.45), arrow(b, 'r', 0.45))
@@ -525,36 +525,16 @@ func lineOp(x, y float64) typeset.PathOp {
 	return typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x, Y: y}}}
 }
 
-// rectOps returns the outline of r.
-func rectOps(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{moveOp(r.X, r.Y), lineOp(r.X+r.Width, r.Y), lineOp(r.X+r.Width, r.Y+r.Height), lineOp(r.X, r.Y+r.Height), {Kind: typeset.ClosePath}}
-}
-
-// kappa places the control points of a quarter ellipse.
-const kappa = 0.5522847498
-
 // ellipseOps returns the ellipse inscribed in r.
 func ellipseOps(r typeset.Rect) []typeset.PathOp {
 	rx, ry := float64(r.Width/2), float64(r.Height/2)
-	cx, cy := r.X+rx, r.Y+ry
-	kx, ky := float64(kappa*rx), float64(kappa*ry)
-	curve := func(x1, y1, x2, y2, x, y float64) typeset.PathOp {
-		return typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: x1, Y: y1}, {X: x2, Y: y2}, {X: x, Y: y}}}
-	}
-	return []typeset.PathOp{
-		moveOp(cx+rx, cy),
-		curve(cx+rx, cy+ky, cx+kx, cy+ry, cx, cy+ry),
-		curve(cx-kx, cy+ry, cx-rx, cy+ky, cx-rx, cy),
-		curve(cx-rx, cy-ky, cx-kx, cy-ry, cx, cy-ry),
-		curve(cx+kx, cy-ry, cx+rx, cy-ky, cx+rx, cy),
-		{Kind: typeset.ClosePath},
-	}
+	return typeset.EllipseOps(r.X+rx, r.Y+ry, rx, ry)
 }
 
 // roundRectOps returns r with corners of radius rad.
 func roundRectOps(r typeset.Rect, rad float64) []typeset.PathOp {
 	rad = max(0, min(rad, float64(r.Width/2), float64(r.Height/2)))
-	k := float64(kappa * rad)
+	k := float64(typeset.Kappa * rad)
 	x0, y0, x1, y1 := r.X, r.Y, r.X+r.Width, r.Y+r.Height
 	curve := func(x1, y1, x2, y2, x, y float64) typeset.PathOp {
 		return typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: x1, Y: y1}, {X: x2, Y: y2}, {X: x, Y: y}}}
@@ -637,7 +617,7 @@ func (w *sheetReader) controlField(c *control, cd *ooxml.Element, n int, group s
 		return &sheet.DrawingField{
 			Field: f,
 			Page: func(ctx context.Context, box typeset.Rect) []typeset.Fragment {
-				return []typeset.Fragment{&typeset.Group{Clip: ooxml.RectPath(box), Content: c.text(ctx, fonts, box.X+captionInset, box.Y+float64(box.Height/2), 0, false)}}
+				return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(box)}, Content: c.text(ctx, fonts, box.X+captionInset, box.Y+float64(box.Height/2), 0, false)}}
 			},
 			Widget: func(_ context.Context, box typeset.Rect) (typeset.Rect, []typeset.Fragment, []typeset.Fragment, bool) {
 				// The widget holds the outline's outer half too.

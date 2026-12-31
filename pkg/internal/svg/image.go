@@ -74,7 +74,7 @@ func (r *renderer) image(n *html.Node, st *style, s sink) {
 	if par.slice && !par.none {
 		c := &container{}
 		r.emit(sink{c: c, pending: identity, alpha: 1, ctm: inner.ctm}, img)
-		g := &typeset.Group{Clip: &typeset.Path{Ops: rectOps(x, y, w, h), Fill: &typeset.Fill{}}, Opacity: 1, Content: c.out}
+		g := &typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x, Y: y, Width: w, Height: h}), Fill: &typeset.Fill{}}, Opacity: 1, Content: c.out}
 		r.emit(inner, g)
 		return
 	}

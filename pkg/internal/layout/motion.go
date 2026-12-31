@@ -153,32 +153,13 @@ func offsetOps(m *css.MotionPath, r, f typeset.Rect, radii [4][2]float64) ([]typ
 			return []typeset.PathOp{{Kind: typeset.MoveTo, P: [3]typeset.Point{c}}}, true
 		}
 		x0, y0, x1, y1 := opsBounds(p.Ops)
-		return ellipseOps((x0+x1)/2, (y0+y1)/2, (x1-x0)/2, (y1-y0)/2), true
+		return typeset.EllipseOps((x0+x1)/2, (y0+y1)/2, (x1-x0)/2, (y1-y0)/2), true
 	}
 	p, ok := shapePath(s, f)
 	if !ok {
 		return nil, true
 	}
 	return p.Ops, true
-}
-
-// ellipseOps returns the ellipse of centre (cx, cy) and radii rx and ry
-// from its rightmost point, through its bottom, as SVG 2, 10.5 lays out
-// an ellipse's path, in four cubic curves.
-func ellipseOps(cx, cy, rx, ry float64) []typeset.PathOp {
-	kx, ky := float64(kappa*rx), float64(kappa*ry)
-	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
-	curve := func(c1, c2, to typeset.Point) typeset.PathOp {
-		return typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{c1, c2, to}}
-	}
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{pt(cx+rx, cy)}},
-		curve(pt(cx+rx, cy+ky), pt(cx+kx, cy+ry), pt(cx, cy+ry)),
-		curve(pt(cx-kx, cy+ry), pt(cx-rx, cy+ky), pt(cx-rx, cy)),
-		curve(pt(cx-rx, cy-ky), pt(cx-kx, cy-ry), pt(cx, cy-ry)),
-		curve(pt(cx+kx, cy-ry), pt(cx+rx, cy-ky), pt(cx+rx, cy)),
-		{Kind: typeset.ClosePath},
-	}
 }
 
 // walkPath calls seg for each straight piece of ops in order, a cubic

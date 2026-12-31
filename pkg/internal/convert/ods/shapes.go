@@ -454,14 +454,6 @@ func arrowhead(x, y, fx, fy, w float64, c typeset.Color) typeset.Fragment {
 	}, Fill: &typeset.Fill{Color: c}}
 }
 
-// segment returns the path of the line from (x1, y1) to (x2, y2).
-func segment(x1, y1, x2, y2 float64) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x1, Y: y1}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x2, Y: y2}}},
-	}
-}
-
 // bounds returns the bounding box of the points pts, grown by pad.
 func bounds(pts [][2]float64, pad float64) typeset.Rect {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
@@ -496,7 +488,7 @@ func lineArt(el *odf.Element, s *shapeStroke, dx, dy float64) (shapeArt, bool) {
 	return shapeArt{
 		bounds: bounds([][2]float64{{x1, y1}, {x2, y2}}, pad),
 		draw: func(context.Context) []typeset.Fragment {
-			out := s.stroke(segment(x1, y1, x2, y2))
+			out := s.stroke(typeset.LineOps(x1, y1, x2, y2))
 			if s.startArrow > 0 {
 				out = appendFrag(out, arrowhead(x1, y1, x2, y2, s.startArrow, s.line.Color))
 			}

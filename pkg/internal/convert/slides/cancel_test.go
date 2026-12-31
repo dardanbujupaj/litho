@@ -52,7 +52,7 @@ func TestChargedBands_StopsWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(ctx)
 	cancel()
 	b := &builder{ctx: ctx, mem: mem}
-	bands := []typeset.Fragment{&typeset.Path{Ops: rectOps(typeset.Rect{Width: 10, Height: 10}), Fill: &typeset.Fill{}}}
+	bands := []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: 10, Height: 10}), Fill: &typeset.Fill{}}}
 	if got := b.chargedBands(bands); got != nil {
 		t.Errorf("bands under an ended context kept: %+v", got)
 	}

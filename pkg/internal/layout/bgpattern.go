@@ -110,5 +110,5 @@ func (e *engine) patternTiles(l *css.BackgroundLayer, pic *Picture, area, clip t
 		return nil
 	}
 	t.Content = []typeset.Fragment{content}
-	return &typeset.Path{Ops: rectOps(span), Fill: &typeset.Fill{Tiling: t}}
+	return &typeset.Path{Ops: typeset.RectOps(span), Fill: &typeset.Fill{Tiling: t}}
 }

@@ -68,7 +68,7 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64, 
 	s := &silhouette{flat: true}
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	add := func(ops []typeset.PathOp, width float64, c typeset.Color, tr typeset.Matrix) {
-		ops = mapOps(ops, tr)
+		ops = typeset.MapOps(ops, tr)
 		width *= math.Sqrt(math.Abs(float64(tr.A*tr.D) - float64(tr.B*tr.C)))
 		hw := float64(width / 2)
 		for _, op := range ops {
@@ -103,7 +103,7 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64, 
 				}
 			case *typeset.Image:
 				s.flat, s.filled = false, true
-				add(rectOps(f.Rect), 0, typeset.Color{A: 1}, tr)
+				add(typeset.RectOps(f.Rect), 0, typeset.Color{A: 1}, tr)
 			case *typeset.Group:
 				t := f.Transform.OrIdentity()
 				if f.Clip != nil {
@@ -181,19 +181,6 @@ func pathBounds(ops []typeset.PathOp, m typeset.Matrix) typeset.Rect {
 		}
 	}
 	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
-}
-
-// mapOps returns ops mapped through m.
-func mapOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
-	out := make([]typeset.PathOp, len(ops))
-	for i, op := range ops {
-		out[i].Kind = op.Kind
-		for j, p := range op.P {
-			x, y := m.ApplyXY(p.X, p.Y)
-			out[i].P[j] = typeset.Point{X: x, Y: y}
-		}
-	}
-	return out
 }
 
 // filledAsDrawn returns the silhouette's paths filled by the rule a shape's
@@ -1589,7 +1576,7 @@ func (b *builder) overlay(s *Shape, box typeset.Rect) []typeset.Fragment {
 	if s.FillOverlay == nil {
 		return nil
 	}
-	return b.fill(&s.FillOverlay.Fill, box, shape.RectOps(grow(box, max(box.Width, box.Height))), shape.FillNorm)
+	return b.fill(&s.FillOverlay.Fill, box, typeset.RectOps(grow(box, max(box.Width, box.Height))), shape.FillNorm)
 }
 
 // fadeContent fades the content surface c by the shape's soft edge, in

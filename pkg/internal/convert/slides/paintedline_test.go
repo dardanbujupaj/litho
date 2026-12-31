@@ -25,7 +25,7 @@ func TestStroke_PaintedLineInOneColorIsWarned(t *testing.T) {
 		b := &builder{warned: map[string]bool{}}
 		l := tc.line
 		l.Width, l.Color, l.Paint = 4, red, paint
-		if b.stroke(&l, rectOps(typeset.Rect{Width: 100, Height: 50})); len(b.warnings) != tc.want {
+		if b.stroke(&l, typeset.RectOps(typeset.Rect{Width: 100, Height: 50})); len(b.warnings) != tc.want {
 			t.Errorf("%s: warnings %+v, want %d", name, b.warnings, tc.want)
 		}
 	}

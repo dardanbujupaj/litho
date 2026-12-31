@@ -414,7 +414,7 @@ func TestConvert_DrawingsAreFigures(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	pic := &layout.Picture{Source: source(t, img), Width: 2, Height: 2}
 	box := &layout.Picture{Width: 2, Height: 2, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
-		return []typeset.Fragment{&typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, r.Height), Fill: &typeset.Fill{}}}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}}}
 	}}
 	sh := &Sheet{
 		Name: "S",
@@ -487,7 +487,7 @@ func TestConvert_DrawingsAreFigures(t *testing.T) {
 //     failed ISO 14289-2, 8.8; as Figures they pass PDF/UA-1 and PDF/UA-2.
 func TestConvert_ShapeTextIsFigure(t *testing.T) {
 	box := &layout.Picture{Width: 2, Height: 2, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
-		return []typeset.Fragment{&typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, r.Height), Fill: &typeset.Fill{}}}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}}}
 	}}
 	sh := &Sheet{
 		Name: "S",

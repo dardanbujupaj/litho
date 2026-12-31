@@ -80,7 +80,9 @@ func intersect(a, b box) box {
 	return r
 }
 
-// rectOps returns the closed path of b.
+// rectOps returns the closed path of b, through its four corners as they
+// are: [typeset.RectOps] takes a size, whose sum with the first corner may
+// round off the second.
 func rectOps(b box) []typeset.PathOp {
 	return []typeset.PathOp{
 		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: b.x0, Y: b.y0}}},

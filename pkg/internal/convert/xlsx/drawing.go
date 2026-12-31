@@ -971,7 +971,7 @@ func (r *reader) composite(leaves []leaf, d *sheet.Drawing) *layout.Picture {
 		var outlines text.Outlines
 		flush := func() {
 			if len(frags) > 0 {
-				drawn = append(drawn, &typeset.Group{Clip: ooxml.RectPath(clip), Content: frags})
+				drawn = append(drawn, &typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(clip)}, Content: frags})
 				frags = nil
 			}
 		}

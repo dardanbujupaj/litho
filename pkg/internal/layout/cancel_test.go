@@ -29,7 +29,7 @@ func TestPaint_StopsSoonAfterCancel(t *testing.T) {
 	pic := &Picture{Width: px(4), Height: px(2), Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 		drawn++
 		cancel()
-		return []typeset.Fragment{&typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}}
 	}}
 	kids := make([]*Node, n)
 	for i := range kids {

@@ -175,8 +175,8 @@ func TestFilter_RootFiltersTheCanvas(t *testing.T) {
 func TestFilter_HiddenTaggedPaintsNothing(t *testing.T) {
 	elem := &typeset.StructElem{Role: "P"}
 	run1 := &typeset.Text{Size: 10, Parent: elem, Stroke: 1, Glyphs: []typeset.Glyph{{GID: 1}}}
-	path := &typeset.Path{Ops: rectOps(typeset.Rect{Width: 5, Height: 5}), Fill: &typeset.Fill{Color: typeset.Black}, Parent: elem}
-	artifact := &typeset.Path{Ops: rectOps(typeset.Rect{Width: 5, Height: 5}), Fill: &typeset.Fill{Color: typeset.Black}}
+	path := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: 5, Height: 5}), Fill: &typeset.Fill{Color: typeset.Black}, Parent: elem}
+	artifact := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: 5, Height: 5}), Fill: &typeset.Fill{Color: typeset.Black}}
 	out := hiddenTagged([]typeset.Fragment{artifact, &typeset.Group{Opacity: 0.5, Transparency: &typeset.TransparencyGroup{}, Content: []typeset.Fragment{run1, path}}}, 0)
 	if len(out) != 1 {
 		t.Fatalf("%d fragments, want the group", len(out))
@@ -231,7 +231,7 @@ func TestFilter_HoldsAbsolute(t *testing.T) {
 func TestFilter_ReducedGridOnWholePixels(t *testing.T) {
 	e := &engine{ctx: context.Background(), warned: map[string]bool{}}
 	sq := typeset.Rect{Width: px(1500), Height: px(1500)}
-	frags := []typeset.Fragment{&typeset.Path{Ops: rectOps(sq), Fill: &typeset.Fill{Color: typeset.Black}}}
+	frags := []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(sq), Fill: &typeset.Fill{Color: typeset.Black}}}
 	img, err := e.filterImage([]css.Filter{{Kind: css.FilterInvert, Amount: 1}}, frags, sq, nil, 1, &effect.Page{})
 	if err != nil || img == nil {
 		t.Fatalf("filterImage: %v, %v", img, err)

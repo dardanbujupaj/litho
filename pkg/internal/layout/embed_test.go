@@ -26,7 +26,7 @@ func embedded(make func(w, h float64) *Embedded) *Picture {
 func redDoc(side float64) *Embedded {
 	p := &typeset.StructElem{Role: "P"}
 	return &Embedded{
-		Content:   []typeset.Fragment{&typeset.Path{Ops: rectOps(typeset.Rect{Width: px(side), Height: px(side)}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}, Parent: p}},
+		Content:   []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: px(side), Height: px(side)}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}, Parent: p}},
 		Structure: &typeset.StructElem{Role: "Document", Lang: "fr", Kids: []*typeset.StructElem{p}},
 	}
 }
@@ -221,7 +221,7 @@ func TestEmbed_NoRoomUnderGroupsIsDrawn(t *testing.T) {
 	make := func(float64, float64) *Embedded {
 		d := redDoc(4)
 		for range MaxEmbedDepth {
-			d.Content = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(typeset.Rect{Width: 100, Height: 100})}, Content: d.Content}}
+			d.Content = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: 100, Height: 100})}, Content: d.Content}}
 		}
 		return d
 	}

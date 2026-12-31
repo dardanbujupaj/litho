@@ -329,7 +329,7 @@ func (e *engine) assemble(d *ditem, canvas, rb *box, used map[*typeset.StructEle
 		pb := e.assembledBox(k, fitH)
 		pg := &typeset.Page{Width: pb.Width + 2*pb.Bleed, Height: pb.Height + 2*pb.Bleed, Fitted: e.opts.FittedLimit > 0}
 		if c, ok := colorOf(e.opts.PageColor); ok {
-			pg.Content = append(pg.Content, &typeset.Path{Ops: rectOps(typeset.Rect{Width: pg.Width, Height: pg.Height}), Fill: &typeset.Fill{Color: c}})
+			pg.Content = append(pg.Content, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: pg.Width, Height: pg.Height}), Fill: &typeset.Fill{Color: c}})
 		}
 		e.paintPageBackground(pg, pb)
 		e.paintMarks(pg, pb)
@@ -401,7 +401,7 @@ func (e *engine) assemble(d *ditem, canvas, rb *box, used map[*typeset.StructEle
 			}
 			pg.Content = append(pg.Content, &typeset.Group{
 				Transform: typeset.Translate(pb.Margin[css.Left], pb.Margin[css.Top]-top+shift+aligned),
-				Clip:      &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}},
+				Clip:      &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{}},
 				Opacity:   1,
 				Content:   frags[i:j],
 			})
@@ -825,7 +825,7 @@ func (e *engine) paintPageLayers(pg *typeset.Page, st *css.Style, whole typeset.
 	modes := layerBlends(st)
 	var out []typeset.Fragment
 	if c, ok := colorOf(st.BackgroundColor); ok {
-		out = append(out, &typeset.Path{Ops: rectOps(whole), Fill: &typeset.Fill{Color: c}})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(whole), Fill: &typeset.Fill{Color: c}})
 	}
 	for i := st.BackgroundLayerCount() - 1; i >= 0; i-- {
 		l := st.BackgroundLayer(i)
@@ -850,7 +850,7 @@ func (e *engine) paintPageLayers(pg *typeset.Page, st *css.Style, whole typeset.
 // background layer l over the rectangle whole, positioned in area and
 // composited under blend; nil when it paints nothing.
 func (e *engine) pageLayer(l *css.BackgroundLayer, area, whole typeset.Rect, blend typeset.BlendMode) *typeset.Group {
-	g := &typeset.Group{Transform: typeset.Identity, Opacity: 1, Blend: blend, Clip: &typeset.Path{Ops: rectOps(whole), Fill: &typeset.Fill{}}}
+	g := &typeset.Group{Transform: typeset.Identity, Opacity: 1, Blend: blend, Clip: &typeset.Path{Ops: typeset.RectOps(whole), Fill: &typeset.Fill{}}}
 	switch {
 	case l.Gradient != nil:
 		for _, pa := range e.gradientTiles(l, area, whole, -1) {

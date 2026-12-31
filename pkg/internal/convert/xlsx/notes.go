@@ -290,9 +290,9 @@ func (w *sheetReader) noteBox(sp, cd *ooxml.Element, n sheet.Note) {
 	box.Picture = &layout.Picture{Width: 1, Height: 1, Vector: func(ctx context.Context, b typeset.Rect) []typeset.Fragment {
 		var out []typeset.Fragment
 		if shadow {
-			out = append(out, filled(rectOps(typeset.Rect{X: b.X + noteShadow, Y: b.Y + noteShadow, Width: b.Width, Height: b.Height}), ctrlBlack))
+			out = append(out, filled(typeset.RectOps(typeset.Rect{X: b.X + noteShadow, Y: b.Y + noteShadow, Width: b.Width, Height: b.Height}), ctrlBlack))
 		}
-		out = append(out, &typeset.Path{Ops: rectOps(b), Fill: &typeset.Fill{Color: typesetColor(fill)}, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: noteLine}})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(b), Fill: &typeset.Fill{Color: typesetColor(fill)}, Stroke: &typeset.Stroke{Color: ctrlBlack, Width: noteLine}})
 		return append(out, noteLines(ctx, fonts, runs, b)...)
 	}}
 	w.sh.Drawings = append(w.sh.Drawings, arrow, box)

@@ -126,7 +126,7 @@ func (d *document) effectFailed(notes officefx.Notes, err error) {
 // silhouette of a raster picture.
 func silhouette(mem *limits.Budget, frags []typeset.Fragment, r typeset.Rect, box bool) []effect.Path {
 	if box {
-		return []effect.Path{{Ops: ooxml.RectPath(r).Ops}}
+		return []effect.Path{{Ops: typeset.RectOps(r)}}
 	}
 	var out []effect.Path
 	var walk func(frags []typeset.Fragment, m typeset.Matrix, depth int)
@@ -135,11 +135,11 @@ func silhouette(mem *limits.Budget, frags []typeset.Fragment, r typeset.Rect, bo
 			switch v := f.(type) {
 			case *typeset.Path:
 				for _, p := range officefx.Outlines(mem, v) {
-					p.Ops = mapOps(p.Ops, m)
+					p.Ops = typeset.MapOps(p.Ops, m)
 					out = append(out, p)
 				}
 			case *typeset.Image:
-				out = append(out, effect.Path{Ops: mapOps(ooxml.RectPath(v.Rect).Ops, m)})
+				out = append(out, effect.Path{Ops: typeset.MapOps(typeset.RectOps(v.Rect), m)})
 			case *typeset.Group:
 				if depth < layout.MaxVectorDepth {
 					t := v.Transform.OrIdentity()
@@ -149,21 +149,5 @@ func silhouette(mem *limits.Budget, frags []typeset.Fragment, r typeset.Rect, bo
 		}
 	}
 	walk(frags, typeset.Identity, 0)
-	return out
-}
-
-// mapOps returns ops mapped by m, ops itself under the identity.
-func mapOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
-	if m == typeset.Identity {
-		return ops
-	}
-	out := make([]typeset.PathOp, len(ops))
-	for i, op := range ops {
-		out[i] = op
-		for j := range op.P {
-			p := op.P[j]
-			out[i].P[j] = m.Apply(p)
-		}
-	}
 	return out
 }

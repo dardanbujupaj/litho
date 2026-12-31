@@ -140,13 +140,13 @@ func (b *pageBuilder) plainRegion(rg *region, h float64, cells []*plainCell) {
 			content[i] = c.text
 			continue
 		}
-		paths[i] = typeset.Path{Ops: rectOps(c.clip.X, c.clip.Y, c.clip.Width, c.clip.Height), Fill: &plainFill}
+		paths[i] = typeset.Path{Ops: typeset.RectOps(c.clip), Fill: &plainFill}
 		texts[i][0] = c.text
 		groups[i] = typeset.Group{Transform: typeset.Identity, Clip: &paths[i], Opacity: 1, Content: texts[i][:]}
 		content[i] = &groups[i]
 	}
 	b.plain = append(b.plain, plainGroup{holes: holes, group: &typeset.Group{
-		Transform: typeset.Identity, Clip: &typeset.Path{Ops: rectOps(rg.x0, rg.y0, max(rg.w, 0.01), h), Fill: &plainFill},
+		Transform: typeset.Identity, Clip: &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: rg.x0, Y: rg.y0, Width: max(rg.w, 0.01), Height: h}), Fill: &plainFill},
 		Opacity: 1, Content: content,
 	}})
 }
@@ -189,7 +189,7 @@ func (b *pageBuilder) plainFragments() []typeset.Fragment {
 // shape, it stands under the plain text, whole.
 func (b *pageBuilder) plainPage(height float64, laid []typeset.Fragment) []typeset.Fragment {
 	page := &typeset.Group{
-		Transform: typeset.Identity, Clip: &typeset.Path{Ops: rectOps(0, 0, max(b.dataW, 1), height), Fill: &plainFill},
+		Transform: typeset.Identity, Clip: &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: max(b.dataW, 1), Height: height}), Fill: &plainFill},
 		Opacity: 1,
 	}
 	regions, ok := b.laidRegions(laid)

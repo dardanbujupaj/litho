@@ -98,7 +98,7 @@ func TestSilhouette_ClippedContent(t *testing.T) {
 	open := typeset.Rect{X: 10, Y: -1000, Width: 100, Height: 2000}
 	line := typeset.Rect{X: 20, Y: 30, Width: 40, Height: 1}
 	fill := func(r typeset.Rect) typeset.Fragment {
-		return &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{}}
+		return &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -112,7 +112,7 @@ func TestSilhouette_ClippedContent(t *testing.T) {
 		{"inside", open, fill(line), &line, true},
 		{"text", open, &typeset.Text{}, nil, false},
 	} {
-		got := silhouetteOf([]typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(tc.clip), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{tc.content}}}, typeset.Identity)
+		got := silhouetteOf([]typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(tc.clip), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{tc.content}}}, typeset.Identity)
 		switch {
 		case tc.want == nil:
 			if got != nil {
@@ -160,13 +160,13 @@ func TestSilhouetteLined_Clips(t *testing.T) {
 		content typeset.Fragment
 		want    *typeset.Rect
 	}{
-		{true, &typeset.Path{Ops: rectOps(line), Fill: &typeset.Fill{}}, &clip},
+		{true, &typeset.Path{Ops: typeset.RectOps(line), Fill: &typeset.Fill{}}, &clip},
 		{true, &typeset.Text{}, &clip},
-		{false, &typeset.Path{Ops: rectOps(line), Fill: &typeset.Fill{}}, &line},
+		{false, &typeset.Path{Ops: typeset.RectOps(line), Fill: &typeset.Fill{}}, &line},
 		{false, &typeset.Text{}, nil},
 	} {
 		got := silhouetteLined([]typeset.Fragment{&typeset.Group{
-			Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{tc.content},
+			Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{tc.content},
 		}}, typeset.Identity, 1, tc.clips)
 		if (got == nil) != (tc.want == nil) || got != nil && got.bounds != *tc.want {
 			t.Errorf("clips %v, %T: silhouette %+v, want %+v", tc.clips, tc.content, got, tc.want)

@@ -112,7 +112,7 @@ func (p *painter) maskOf(b *box) *typeset.SoftMask {
 			acc = append(acc, &typeset.Group{Opacity: 1, Blend: typeset.BlendExclusion, Content: v})
 		case css.CompositeSubtract:
 			acc = []typeset.Fragment{
-				&typeset.Path{Ops: rectOps(all), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}},
+				&typeset.Path{Ops: typeset.RectOps(all), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}},
 				&typeset.Group{Opacity: 1, Blend: typeset.BlendDifference, Transparency: &typeset.TransparencyGroup{Isolated: true}, Content: acc},
 				&typeset.Group{Opacity: 1, Blend: typeset.BlendMultiply, Content: v},
 			}
@@ -126,10 +126,10 @@ func (p *painter) maskOf(b *box) *typeset.SoftMask {
 // luminance, or white through the layer's alpha. Outside its clip box a
 // layer's value is 0 (CSS Masking 1, 6.4).
 func maskValue(l maskLayer) []typeset.Fragment {
-	black := &typeset.Path{Ops: rectOps(l.clip), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}
+	black := &typeset.Path{Ops: typeset.RectOps(l.clip), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}
 	value := l.frags
 	if !l.luminance {
-		white := &typeset.Path{Ops: rectOps(l.clip), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}}
+		white := &typeset.Path{Ops: typeset.RectOps(l.clip), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}}
 		value = []typeset.Fragment{&typeset.Group{Opacity: 1, Transparency: &typeset.TransparencyGroup{
 			Isolated: true, Mask: &typeset.SoftMask{Kind: typeset.MaskAlpha, Content: l.frags},
 		}, Content: []typeset.Fragment{white}}}
@@ -162,7 +162,7 @@ func (p *painter) maskLayer(b *box, l css.MaskLayer) maskLayer {
 			// A mask element is laid out by its own attributes; its
 			// mask-type decides match-source (CSS Masking 1, 6.3).
 			out.luminance = l.Mode == css.MaskLuminance || l.Mode == css.MaskMatchSource && !alpha
-			out.frags = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}, Content: frags}}
+			out.frags = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{}}, Content: frags}}
 			return out
 		}
 	}
@@ -192,7 +192,7 @@ func (p *painter) maskLayer(b *box, l css.MaskLayer) maskLayer {
 // maskClipped returns the layer out painting frags within its clip box.
 func maskClipped(out maskLayer, frags []typeset.Fragment, clip typeset.Rect) maskLayer {
 	if len(frags) > 0 {
-		frags = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}, Content: frags}}
+		frags = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{}}, Content: frags}}
 	}
 	out.frags = frags
 	return out

@@ -8,9 +8,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// kappa places the control points of a cubic Bézier quarter circle.
-const kappa = 0.5522847498
-
 // polygon returns the closed outline through pts.
 func polygon(pts ...typeset.Point) []typeset.PathOp {
 	if len(pts) == 0 {
@@ -22,20 +19,6 @@ func polygon(pts ...typeset.Point) []typeset.PathOp {
 		ops = append(ops, typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{p}})
 	}
 	return append(ops, typeset.PathOp{Kind: typeset.ClosePath})
-}
-
-// ellipse returns the outline of the ellipse of centre (cx, cy) and radii
-// rx, ry.
-func ellipse(cx, cy, rx, ry float64) []typeset.PathOp {
-	kx, ky := float64(rx*kappa), float64(ry*kappa)
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: cx + rx, Y: cy}}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: cx + rx, Y: cy + ky}, {X: cx + kx, Y: cy + ry}, {X: cx, Y: cy + ry}}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: cx - kx, Y: cy + ry}, {X: cx - rx, Y: cy + ky}, {X: cx - rx, Y: cy}}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: cx - rx, Y: cy - ky}, {X: cx - kx, Y: cy - ry}, {X: cx, Y: cy - ry}}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: cx + kx, Y: cy - ry}, {X: cx + rx, Y: cy - ky}, {X: cx + rx, Y: cy}}},
-		{Kind: typeset.ClosePath},
-	}
 }
 
 // segments returns the open path of the strokes between the pairs of
@@ -120,7 +103,7 @@ func markerPath(sym MarkerSymbol, x, y, s float64) []typeset.PathOp {
 	case MarkerSandglass:
 		return polygon(pt(-1, -1), pt(1, -1), pt(-1, 1), pt(1, 1))
 	case MarkerCircle:
-		return ellipse(x, y, h, h)
+		return typeset.EllipseOps(x, y, h, h)
 	case MarkerStar:
 		var pts []typeset.Point
 		for i := range 8 {

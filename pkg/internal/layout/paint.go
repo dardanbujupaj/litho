@@ -459,7 +459,7 @@ func (p *painter) clipPath(b *box) *typeset.Path {
 			// clip keeps within the border box, its corners square.
 			c, _ = intersect(c, r) // an empty intersection clips everything, which the empty rectangle does
 		}
-		return &typeset.Path{Ops: rectOps(c), Fill: &typeset.Fill{}}
+		return &typeset.Path{Ops: typeset.RectOps(c), Fill: &typeset.Fill{}}
 	}
 	cx, cy := b.st.ClipsX(), b.st.ClipsY()
 	if b.clipOpen && !cx && !cy {
@@ -477,7 +477,7 @@ func (p *painter) clipPath(b *box) *typeset.Path {
 		} else {
 			pr.X, pr.Width = pr.X-reach, pr.Width+float64(2*reach)
 		}
-		return &typeset.Path{Ops: rectOps(pr), Fill: &typeset.Fill{}}
+		return &typeset.Path{Ops: typeset.RectOps(pr), Fill: &typeset.Fill{}}
 	}
 	radii := radiiOf(b, r.Width, r.Height)
 	cm := b.st.OverflowClipMargin
@@ -978,7 +978,7 @@ func (p *painter) unit(b *box, own bool) {
 		if c.Width <= 0 || c.Height <= 0 {
 			return
 		}
-		clips = append(clips, &typeset.Path{Ops: rectOps(c), Fill: &typeset.Fill{}})
+		clips = append(clips, &typeset.Path{Ops: typeset.RectOps(c), Fill: &typeset.Fill{}})
 	}
 	if op < 1 || has || blend != typeset.BlendNormal || isolate || len(clips) > 0 || mask != nil {
 		fx := &groupFx{opacity: op, blend: blend, isolate: isolate, mask: mask}
@@ -1547,7 +1547,7 @@ func (p *painter) replaced(b *box) {
 	page := p.e.monoPage(box.Y, box.Height)
 	clip := pictureCurve(b, box)
 	if clip == nil && r != box && !b.pictureOverflows() {
-		clip = rectOps(box)
+		clip = typeset.RectOps(box)
 	}
 	draw := func() { p.emit(b, false, img, box.Y, box.Y+box.Height, page) }
 	if clip == nil {
@@ -1725,7 +1725,7 @@ func symbolPath(st *css.Style, r typeset.Rect) *typeset.Path {
 	case css.DisclosureOpen, css.DisclosureClosed:
 		return &typeset.Path{Ops: disclosureOps(st, r), Fill: &typeset.Fill{Color: col}}
 	case css.Square:
-		return &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: col}}
+		return &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: col}}
 	case css.Circle:
 		sw := min(css.Pt, r.Width/2)
 		return &typeset.Path{Ops: circleOps(r.X+float64(r.Width/2), r.Y+float64(r.Height/2), (r.Width-sw)/2), Stroke: &typeset.Stroke{Color: col, Width: sw}}
@@ -2659,12 +2659,12 @@ func (p *painter) decoLine(dl decoLine) {
 	// glyph.
 	rect := func(y, h float64) {
 		if keep == nil {
-			emit(&typeset.Path{Ops: rectOps(typeset.Rect{X: x0, Y: y, Width: w, Height: h}), Fill: &typeset.Fill{Color: col}})
+			emit(&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x0, Y: y, Width: w, Height: h}), Fill: &typeset.Fill{Color: col}})
 			return
 		}
 		var ops []typeset.PathOp
 		for _, k := range keep {
-			ops = append(ops, rectOps(typeset.Rect{X: k[0], Y: y, Width: k[1] - k[0], Height: h})...)
+			ops = append(ops, typeset.RectOps(typeset.Rect{X: k[0], Y: y, Width: k[1] - k[0], Height: h})...)
 		}
 		emit(&typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: col}})
 	}
@@ -2678,7 +2678,7 @@ func (p *painter) decoLine(dl decoLine) {
 		}
 		var clip []typeset.PathOp
 		for _, k := range keep {
-			clip = append(clip, rectOps(typeset.Rect{X: k[0], Y: b0 - thick, Width: k[1] - k[0], Height: b1 - b0 + 2*thick})...)
+			clip = append(clip, typeset.RectOps(typeset.Rect{X: k[0], Y: b0 - thick, Width: k[1] - k[0], Height: b1 - b0 + 2*thick})...)
 		}
 		emit(&typeset.Group{Clip: &typeset.Path{Ops: clip}, Content: []typeset.Fragment{path}})
 	}
@@ -2739,7 +2739,7 @@ func (p *painter) decoLine(dl decoLine) {
 			}
 			var clip []typeset.PathOp
 			for _, k := range keep {
-				clip = append(clip, rectOps(typeset.Rect{X: k[0], Y: b0, Width: k[1] - k[0], Height: b1 - b0})...)
+				clip = append(clip, typeset.RectOps(typeset.Rect{X: k[0], Y: b0, Width: k[1] - k[0], Height: b1 - b0})...)
 			}
 			emit(&typeset.Group{Clip: &typeset.Path{Ops: clip}, Content: []typeset.Fragment{path}})
 			return

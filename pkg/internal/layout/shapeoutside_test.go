@@ -324,7 +324,7 @@ func TestShapeOutside_VectorPicture(t *testing.T) {
 	shape := css.ShapeOutside{Set: true, Box: css.GeoContent, Image: css.MaskImage{URL: "v"}}
 	draw := func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 		q := typeset.Rect{X: r.X, Y: r.Y, Width: r.Width / 4, Height: r.Height / 2}
-		return []typeset.Fragment{&typeset.Path{Ops: rectOps(q), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(q), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}}
 	}
 	kids := []*Node{el(sty(float(css.FloatLeft), width(100), height(100), shapeOutside(shape)))}
 	for range 3 {

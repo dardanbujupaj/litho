@@ -16,7 +16,7 @@ func TestFill_TilesFinePatternsOverLargeBoxes(t *testing.T) {
 			if !manyPatternLines(box, lp) {
 				continue
 			}
-			got := Fill(RectOps(box), box, Paint{Kind: PaintPattern, Pattern: name, Color: typeset.Color{A: 1}})
+			got := Fill(typeset.RectOps(box), box, Paint{Kind: PaintPattern, Pattern: name, Color: typeset.Color{A: 1}})
 			p, ok := got[0].(*typeset.Path)
 			if len(got) != 1 || !ok || p.Fill.Tiling == nil {
 				t.Errorf("%s over %v: %#v, want one tiled path", name, box, got[0])
@@ -40,7 +40,7 @@ func TestFill_TilesFinePatternsOverLargeBoxes(t *testing.T) {
 // cells than a reader paints is tiled larger, not stretched over the box.
 func TestFill_NeverStretchesATiledPicture(t *testing.T) {
 	box := typeset.Rect{Width: 5000, Height: 5000}
-	got := Fill(RectOps(box), box, Paint{Kind: PaintPicture, Picture: &typeset.ImageSource{}, TileWidth: 1, TileHeight: 2})
+	got := Fill(typeset.RectOps(box), box, Paint{Kind: PaintPicture, Picture: &typeset.ImageSource{}, TileWidth: 1, TileHeight: 2})
 	p, ok := got[0].(*typeset.Group).Content[0].(*typeset.Path)
 	if !ok || p.Fill.Tiling == nil || p.Fill.Tiling.Width != 4 || p.Fill.Tiling.Height != 8 {
 		t.Errorf("%#v, want tiles of 4 by 8 points", got[0])

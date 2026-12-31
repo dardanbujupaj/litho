@@ -255,7 +255,7 @@ func (e *engine) cutColumns(g *ditem, b *box, s *colSet, oy float64) []*ditem {
 		if i == len(s.frags)-1 {
 			y1 = farEdge
 		}
-		band := &typeset.Path{Ops: rectOps(typeset.Rect{X: -farEdge, Y: y0, Width: 2 * farEdge, Height: y1 - y0}), Fill: &typeset.Fill{}}
+		band := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: -farEdge, Y: y0, Width: 2 * farEdge, Height: y1 - y0}), Fill: &typeset.Fill{}}
 		for j := 0; j < len(items); {
 			k := j + 1
 			for k < len(items) && items[k].clip == items[j].clip && items[k].up == items[j].up && items[k].down == items[j].down {
@@ -269,7 +269,7 @@ func (e *engine) cutColumns(g *ditem, b *box, s *colSet, oy float64) []*ditem {
 			if items[j].clip {
 				clip := band
 				if up, down := items[j].up, items[j].down; up > 0 || down > 0 {
-					clip = &typeset.Path{Ops: rectOps(typeset.Rect{X: -farEdge, Y: y0 - up, Width: 2 * farEdge, Height: y1 - y0 + up + down}), Fill: &typeset.Fill{}}
+					clip = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: -farEdge, Y: y0 - up, Width: 2 * farEdge, Height: y1 - y0 + up + down}), Fill: &typeset.Fill{}}
 				}
 				moved = &ditem{group: true, kids: []*ditem{moved}, fx: &groupFx{opacity: 1, clip: clip}}
 			}
@@ -348,7 +348,7 @@ func (e *engine) cutItem(it *ditem, b *box, s *colSet, oy float64, spans []clone
 					if i == last {
 						bottom = farEdge
 					}
-					band := &typeset.Path{Ops: rectOps(typeset.Rect{X: -farEdge, Y: top, Width: 2 * farEdge, Height: bottom - top}), Fill: &typeset.Fill{}}
+					band := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: -farEdge, Y: top, Width: 2 * farEdge, Height: bottom - top}), Fill: &typeset.Fill{}}
 					cp.kids = []*ditem{{group: true, kids: cp.kids, fx: &groupFx{opacity: 1, clip: band}}}
 					clip, up, down = false, 0, 0
 				}

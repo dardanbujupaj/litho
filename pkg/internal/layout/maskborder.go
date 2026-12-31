@@ -67,7 +67,7 @@ func (p *painter) maskBorderOf(b *box) (maskLayer, bool) {
 				continue
 			}
 			if clip != t || pc.crop == nil {
-				f = &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{f}}
+				f = &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{f}}
 			}
 			if p.e.charge(typeset.FragmentCost(f), "a mask border"); p.e.err != nil {
 				return out, true

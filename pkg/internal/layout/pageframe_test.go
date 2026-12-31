@@ -39,7 +39,7 @@ func TestPageFrame_Draws(t *testing.T) {
 		},
 		MarginContent: func(info PageInfo, _ int) []typeset.Fragment {
 			// A lime square over the frame's top right corner.
-			return []typeset.Fragment{&typeset.Path{Ops: rectOps(typeset.Rect{X: px(7), Y: 0, Width: px(3), Height: px(3)}), Fill: &typeset.Fill{Color: typeset.Color{G: 1, A: 1}}}}
+			return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: px(7), Y: 0, Width: px(3), Height: px(3)}), Fill: &typeset.Fill{Color: typeset.Color{G: 1, A: 1}}}}
 		},
 	}
 	// The page area content, black, overlaps the frame's inner edge.
@@ -165,7 +165,7 @@ func TestPageFrame_Shadow(t *testing.T) {
 // content and MarginFront over it.
 func TestMarginFront_OverContent(t *testing.T) {
 	square := func(x, y float64, c typeset.Color) []typeset.Fragment {
-		return []typeset.Fragment{&typeset.Path{Ops: rectOps(typeset.Rect{X: px(x), Y: px(y), Width: px(4), Height: px(4)}), Fill: &typeset.Fill{Color: c}}}
+		return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: px(x), Y: px(y), Width: px(4), Height: px(4)}), Fill: &typeset.Fill{Color: c}}}
 	}
 	opts := Options{
 		Page: PageBox{Width: px(10), Height: px(10), Margin: [4]float64{px(2), px(2), px(2), px(2)}},

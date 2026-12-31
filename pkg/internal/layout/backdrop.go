@@ -333,7 +333,7 @@ func (e *engine) backdropImage(bd *backdropFx, page int) (*typeset.Image, error)
 		content = append(content, inner...)
 		if i == root {
 			if ground {
-				lead := []typeset.Fragment{&typeset.Path{Ops: rectOps(padRect(near, 1)), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}}}
+				lead := []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(padRect(near, 1)), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}}}
 				if l.flow && e.backdropGround != nil && page >= 0 {
 					lead = append(lead, e.backdropGround(page)...)
 				}

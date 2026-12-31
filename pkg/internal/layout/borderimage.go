@@ -87,7 +87,7 @@ func (p *painter) borderImage(b *box, st *css.Style, r typeset.Rect, bd [4]float
 		if strip.right {
 			x1 = max(x1, area.X+area.Width)
 		}
-		g.setEffects().clip = &typeset.Path{Ops: rectOps(typeset.Rect{X: x0, Y: area.Y, Width: x1 - x0, Height: area.Height}), Fill: &typeset.Fill{}}
+		g.setEffects().clip = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x0, Y: area.Y, Width: x1 - x0, Height: area.Height}), Fill: &typeset.Fill{}}
 	}
 	c := p.holder(b, false)
 	c.kids = append(c.kids, g)
@@ -448,7 +448,7 @@ func (p *painter) nineTile(src nineSource, pc ninePiece, t typeset.Rect) *ditem 
 	}
 	return &ditem{
 		group: true,
-		fx:    &groupFx{opacity: 1, clip: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}},
+		fx:    &groupFx{opacity: 1, clip: &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{}}},
 		kids:  []*ditem{{frag: f, y0: clip.Y, y1: clip.Y + clip.Height, page: page}},
 	}
 }
@@ -479,7 +479,7 @@ func (e *engine) nineFrag(src nineSource, pc ninePiece, t typeset.Rect) (typeset
 	case src.pic != nil:
 		inner = e.pictureFrag(src.pic, natural, nil)
 	case src.fill != nil:
-		inner = &typeset.Path{Ops: rectOps(natural), Fill: src.fill}
+		inner = &typeset.Path{Ops: typeset.RectOps(natural), Fill: src.fill}
 	}
 	if inner == nil {
 		return nil, typeset.Rect{}, false

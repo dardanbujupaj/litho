@@ -630,7 +630,7 @@ func transformLeaf(f typeset.Fragment, m typeset.Matrix) (typeset.Fragment, bool
 			fl.Tiling = &t
 			p.Fill = &fl
 		}
-		p.Ops = transformOps(v.Ops, m)
+		p.Ops = typeset.MapOps(v.Ops, m)
 		return &p, true
 	case *typeset.Image:
 		if m.B != 0 || m.C != 0 || !numeric.Positive(m.A) || !numeric.Positive(m.D) {
@@ -727,7 +727,7 @@ func (r *renderer) viewport(v viewport, s sink) {
 	}
 	var clip *typeset.Path
 	if !v.st.overflowOK {
-		clip = &typeset.Path{Ops: rectOps(v.x, v.y, v.w, v.h), Fill: &typeset.Fill{}}
+		clip = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: v.x, Y: v.y, Width: v.w, Height: v.h}), Fill: &typeset.Fill{}}
 	}
 	inner, done := r.openClip(s, v.n, v.st, clip)
 	defer done()

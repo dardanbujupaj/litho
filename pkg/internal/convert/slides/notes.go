@@ -154,11 +154,11 @@ func (b *builder) notesPage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 	}
 	pg.Content = append(pg.Content, &typeset.Group{
 		Transform: place, Opacity: 1,
-		Clip:    &typeset.Path{Ops: rectOps(typeset.Rect{Width: sw, Height: sh}), Fill: &typeset.Fill{}},
+		Clip:    &typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: sw, Height: sh}), Fill: &typeset.Fill{}},
 		Content: content,
 	})
 	gray := typeset.Color{R: notesFrameGray, G: notesFrameGray, B: notesFrameGray, A: 1}
-	pg.Content = append(pg.Content, &typeset.Path{Ops: rectOps(frame), Stroke: &typeset.Stroke{Color: gray, Width: notesFrameWidth}})
+	pg.Content = append(pg.Content, &typeset.Path{Ops: typeset.RectOps(frame), Stroke: &typeset.Stroke{Color: gray, Width: notesFrameWidth}})
 	if master {
 		// The notes master's other shapes, the slide number among them,
 		// resolve their fields for this slide. They repeat on every notes
@@ -194,8 +194,8 @@ func (b *builder) notesPage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 			in[css.Left], in[css.Right], in[css.Top], in[css.Bottom] = masterInsetX, masterInsetX, masterInsetY, masterInsetY
 		}
 		// The notes frame's own fill and line paint under its text.
-		pg.Content = append(pg.Content, b.fill(&s.NotesFill, box, rectOps(box), shape.FillNorm)...)
-		pg.Content = append(pg.Content, b.stroke(&s.NotesLine, rectOps(box))...)
+		pg.Content = append(pg.Content, b.fill(&s.NotesFill, box, typeset.RectOps(box), shape.FillNorm)...)
+		pg.Content = append(pg.Content, b.stroke(&s.NotesLine, typeset.RectOps(box))...)
 		txt := b.shapeText(&TextBody{Paragraphs: s.Notes, Insets: in, Wrap: true}, nil, box)
 		pg.Content = append(pg.Content, txt.frags...)
 		pg.Links = append(pg.Links, txt.links...)

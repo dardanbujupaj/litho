@@ -140,7 +140,7 @@ func (b *pageBuilder) drawings(regs []*region) ([]typeset.Fragment, []*typeset.S
 			}
 			out = append(out, &typeset.Group{
 				Transform: typeset.Identity,
-				Clip:      &typeset.Path{Ops: rectOps(rg.x0, rg.y0, rg.w, rg.h), Fill: &typeset.Fill{}},
+				Clip:      &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: rg.x0, Y: rg.y0, Width: rg.w, Height: rg.h}), Fill: &typeset.Fill{}},
 				Opacity:   1,
 				Content:   content,
 			})

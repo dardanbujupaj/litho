@@ -353,7 +353,7 @@ func (p *painter) track(b *box, r typeset.Rect, rad float64, fill, edge, value t
 	shape := roundedRect(r, cornerRadii(min(rad, r.Width/2, r.Height/2)))
 	p.widgetPath(b, &typeset.Path{Ops: shape, Fill: &typeset.Fill{Color: fill}})
 	if w = min(w, r.Width); w > 0 {
-		clip := &typeset.Path{Ops: rectOps(typeset.Rect{X: r.X, Y: r.Y, Width: w, Height: r.Height}), Fill: &typeset.Fill{}}
+		clip := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X, Y: r.Y, Width: w, Height: r.Height}), Fill: &typeset.Fill{}}
 		g := &ditem{group: true, fx: &groupFx{opacity: 1, clip: clip}}
 		page := -1
 		if p.mono >= 0 {
@@ -394,17 +394,17 @@ func (p *painter) bar(b *box, r typeset.Rect, c *Control, t widgetTheme, drawn b
 	if !drawn {
 		if c.Kind == ControlMeter {
 			bar := typeset.Rect{X: r.X, Y: r.Y + float64(r.Height/4), Width: r.Width, Height: float64(r.Height / 2)}
-			p.widgetPath(b, &typeset.Path{Ops: rectOps(bar), Fill: meterGradient(bar, meterBar)})
+			p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(bar), Fill: meterGradient(bar, meterBar)})
 			if v := clamp01(c.Value); v > 0 {
 				val := bar
 				val.Width = float64(v * bar.Width)
-				p.widgetPath(b, &typeset.Path{Ops: rectOps(val), Fill: meterGradient(val, meterValues[min(int(c.Level), 2)])})
+				p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(val), Fill: meterGradient(val, meterValues[min(int(c.Level), 2)])})
 			}
 			return
 		}
-		p.widgetPath(b, &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: hexColor(0x808080)}})
+		p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: hexColor(0x808080)}})
 		if v := clamp01(c.Value); v > 0 {
-			p.widgetPath(b, &typeset.Path{Ops: rectOps(typeset.Rect{X: r.X, Y: r.Y, Width: float64(v * r.Width), Height: r.Height}), Fill: &typeset.Fill{Color: hexColor(0x008000)}})
+			p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X, Y: r.Y, Width: float64(v * r.Width), Height: r.Height}), Fill: &typeset.Fill{Color: hexColor(0x008000)}})
 		}
 		return
 	}
@@ -415,7 +415,7 @@ func (p *painter) bar(b *box, r typeset.Rect, c *Control, t widgetTheme, drawn b
 		p.widgetPath(b, &typeset.Path{Ops: shape, Fill: &typeset.Fill{Color: t.track}})
 		if v := clamp01(c.Value); v > 0 && track.Width > 2*wpx && h > 2*wpx {
 			fill := t.meter[min(int(c.Level), 2)]
-			p.widgetPath(b, &typeset.Path{Ops: rectOps(typeset.Rect{X: track.X + wpx, Y: track.Y + wpx, Width: float64(v * (track.Width - 2*wpx)), Height: h - 2*wpx}), Fill: &typeset.Fill{Color: fill}})
+			p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: track.X + wpx, Y: track.Y + wpx, Width: float64(v * (track.Width - 2*wpx)), Height: h - 2*wpx}), Fill: &typeset.Fill{Color: fill}})
 		}
 		in := insetBy(track, half)
 		p.widgetPath(b, &typeset.Path{Ops: roundedRect(in, cornerRadii(min(float64(h/2)-half, in.Width/2, in.Height/2))), Stroke: &typeset.Stroke{Color: t.meterEdge, Width: wpx}})
@@ -446,8 +446,8 @@ func (p *painter) swatch(b *box, r typeset.Rect, c *Control) {
 	}
 	col := c.Swatch
 	col.A = 1
-	p.widgetPath(b, &typeset.Path{Ops: rectOps(sw), Fill: &typeset.Fill{Color: col}})
-	p.widgetPath(b, &typeset.Path{Ops: rectOps(insetBy(sw, half)), Stroke: &typeset.Stroke{Color: hexColor(0x777777), Width: wpx}})
+	p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(sw), Fill: &typeset.Fill{Color: col}})
+	p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(insetBy(sw, half)), Stroke: &typeset.Stroke{Color: hexColor(0x777777), Width: wpx}})
 }
 
 // dropArrow paints a drop-down box's arrow on its border box r: a

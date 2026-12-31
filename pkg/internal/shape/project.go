@@ -321,7 +321,7 @@ func (pr *projection) path(v *typeset.Path, m typeset.Matrix) []typeset.Fragment
 		if numeric.PositiveFinite(st.Width) {
 			// The stroke's outline in the box's coordinates, projected,
 			// thickens and thins with the plane as the camera sees it.
-			line := pr.outline(transformOps(v.Ops, m), stroke.Style{
+			line := pr.outline(typeset.MapOps(v.Ops, m), stroke.Style{
 				Width: st.Width * matrixScale(m), Cap: stroke.Cap(st.Cap), Join: stroke.Join(st.Join), MiterLimit: st.Miter,
 				Dash: scaleDash(st.Dash, matrixScale(m)), DashPhase: st.DashPhase * matrixScale(m),
 			})
@@ -372,7 +372,7 @@ func (pr *projection) text(v *typeset.Text, m typeset.Matrix) []typeset.Fragment
 		out = append(out, p)
 	}
 	if pen := v.Outline; pen != nil && pen.Color.A > 0 && len(outline) > 0 {
-		line := pr.outline(transformOps(outline, m), stroke.Style{Width: pen.Width * matrixScale(m), Cap: stroke.ButtCap, Join: stroke.Join(pen.Join), MiterLimit: pen.Miter})
+		line := pr.outline(typeset.MapOps(outline, m), stroke.Style{Width: pen.Width * matrixScale(m), Cap: stroke.ButtCap, Join: stroke.Join(pen.Join), MiterLimit: pen.Miter})
 		if ops := pr.ops2(line, typeset.Identity); len(ops) > 0 {
 			out = append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: pen.Color, Rule: typeset.NonZero}})
 		}
@@ -495,18 +495,6 @@ func invertMatrix(m typeset.Matrix) (typeset.Matrix, bool) {
 // the square root of the area it scales by.
 func matrixScale(m typeset.Matrix) float64 {
 	return math.Sqrt(math.Abs(float64(m.A*m.D) - float64(m.B*m.C)))
-}
-
-// transformOps returns ops mapped by m.
-func transformOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
-	out := make([]typeset.PathOp, len(ops))
-	for i, op := range ops {
-		for k := range op.P {
-			op.P[k] = m.Apply(op.P[k])
-		}
-		out[i] = op
-	}
-	return out
 }
 
 // scaleDash returns the dash array d scaled by k, nil for none.

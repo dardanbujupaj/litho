@@ -7,7 +7,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/odf"
-	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -98,7 +97,7 @@ func cropped(pic *layout.Picture, clip string) *layout.Picture {
 	out.Vector = func(ctx context.Context, rect typeset.Rect) []typeset.Fragment {
 		sx, sy := rect.Width/w, rect.Height/h
 		full := typeset.Rect{X: rect.X - float64(in[css.Left]*sx), Y: rect.Y - float64(in[css.Top]*sy), Width: pic.Width * sx, Height: pic.Height * sy}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: shape.RectOps(rect)}, Content: pictureContent(ctx, pic, full)}}
+		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(rect)}, Content: pictureContent(ctx, pic, full)}}
 	}
 	return &out
 }

@@ -199,7 +199,7 @@ func TestConvert_ShapeTextOnThePagesItShows(t *testing.T) {
 		return []typeset.Fragment{
 			&typeset.Group{
 				Transform: typeset.Identity, Opacity: 1,
-				Clip:    &typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, 100), Fill: &typeset.Fill{}},
+				Clip:    &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X, Y: r.Y, Width: r.Width, Height: 100}), Fill: &typeset.Fill{}},
 				Content: []typeset.Fragment{run("Head", r.X+10, r.Y+50)},
 			},
 			run("Foot", r.X+10, r.Y+r.Height-20),
@@ -245,9 +245,9 @@ func TestConvert_ShapePathsOnThePagesTheyReach(t *testing.T) {
 	red, blue := typeset.Color{R: 1, A: 1}, typeset.Color{B: 1, A: 1}
 	pic := &layout.Picture{Width: 1, Height: 1, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 		return []typeset.Fragment{
-			&typeset.Path{Ops: rectOps(r.X+10, r.Y+10, 20, 20), Fill: &typeset.Fill{Color: red}},
-			&typeset.Path{Ops: rectOps(r.X+10, r.Y+r.Height-30, 20, 20), Fill: &typeset.Fill{Color: blue}},
-			&typeset.Path{Ops: rectOps(r.X, r.Y, r.Width, r.Height), Stroke: &typeset.Stroke{Color: typeset.Black, Width: 1}},
+			&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X + 10, Y: r.Y + 10, Width: 20, Height: 20}), Fill: &typeset.Fill{Color: red}},
+			&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X + 10, Y: r.Y + r.Height - 30, Width: 20, Height: 20}), Fill: &typeset.Fill{Color: blue}},
+			&typeset.Path{Ops: typeset.RectOps(r), Stroke: &typeset.Stroke{Color: typeset.Black, Width: 1}},
 		}
 	}}
 	sh := &Sheet{Name: "S", Drawings: []Drawing{{
@@ -294,7 +294,9 @@ func walkPaths(frags []typeset.Fragment, f func(*typeset.Path)) {
 // whose bounds are not numbers, stays.
 func TestPageCull(t *testing.T) {
 	shown := typeset.Rect{X: 0, Y: 0, Width: 100, Height: 100}
-	sq := func(x, y float64) []typeset.PathOp { return rectOps(x, y, 10, 10) }
+	sq := func(x, y float64) []typeset.PathOp {
+		return typeset.RectOps(typeset.Rect{X: x, Y: y, Width: 10, Height: 10})
+	}
 	fill := &typeset.Fill{Color: typeset.Black}
 	pen := func(w float64, c typeset.LineCap, j typeset.LineJoin, miter float64) *typeset.Stroke {
 		return &typeset.Stroke{Color: typeset.Black, Width: w, Cap: c, Join: j, Miter: miter}
@@ -323,7 +325,7 @@ func TestPageCull(t *testing.T) {
 		{"text outside, kept without text", &typeset.Text{Size: 10, Origin: typeset.Point{X: 500, Y: 500}, Glyphs: []typeset.Glyph{{GID: 1}}}, true},
 		{"group moving a square in", &typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, E: -460}, Content: []typeset.Fragment{&typeset.Path{Ops: sq(500, 40), Fill: fill}}}, true},
 		{"group scaling a square out", &typeset.Group{Transform: typeset.Matrix{A: 20, D: 20}, Content: []typeset.Fragment{&typeset.Path{Ops: sq(6, 0), Fill: fill}}}, false},
-		{"group whose clip misses the region", &typeset.Group{Clip: &typeset.Path{Ops: sq(300, 0)}, Content: []typeset.Fragment{&typeset.Path{Ops: rectOps(0, 0, 400, 100), Fill: fill}}}, false},
+		{"group whose clip misses the region", &typeset.Group{Clip: &typeset.Path{Ops: sq(300, 0)}, Content: []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: 400, Height: 100}), Fill: fill}}}, false},
 		{"group of nothing kept", &typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, E: 900}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -336,7 +338,7 @@ func TestPageCull(t *testing.T) {
 	}
 	t.Run("group kept in part", func(t *testing.T) {
 		in, out := &typeset.Path{Ops: sq(40, 40), Fill: fill}, &typeset.Path{Ops: sq(400, 40), Fill: fill}
-		g := &typeset.Group{Opacity: 0.5, Blend: typeset.BlendMultiply, Clip: &typeset.Path{Ops: rectOps(0, 0, 1000, 1000)}, Content: []typeset.Fragment{in, out}}
+		g := &typeset.Group{Opacity: 0.5, Blend: typeset.BlendMultiply, Clip: &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: 1000, Height: 1000})}, Content: []typeset.Fragment{in, out}}
 		got, culled := pageCull{pad: drawnPad(1)}.part([]typeset.Fragment{g}, typeset.Identity, shown)
 		if !culled || len(got) != 1 {
 			t.Fatalf("got %d fragments, culled %v", len(got), culled)
@@ -397,7 +399,7 @@ func TestPlan_DrawingReach(t *testing.T) {
 			var drawn []typeset.Rect
 			pic := &layout.Picture{Width: 40, Height: 20, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 				drawn = append(drawn, r)
-				return []typeset.Fragment{&typeset.Path{Ops: rectOps(r.X, r.Y+r.Height, r.Width, tc.reach), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}}
+				return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X, Y: r.Y + r.Height, Width: r.Width, Height: tc.reach}), Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}}
 			}}
 			sh := &Sheet{Name: "S", Page: a4(), Rows: []Row{{Index: 0, Cells: []Cell{numCell(0, 1, nil)}}}}
 			sh.Page.RowBreaks = []int{16}

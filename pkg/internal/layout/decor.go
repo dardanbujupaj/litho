@@ -12,21 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// kappa places the control points of a cubic Bézier that approximates a
-// quarter ellipse.
-const kappa = 0.5522847498
-
-// rectOps returns the path of rectangle r.
-func rectOps(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: r.X, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y + r.Height}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X, Y: r.Y + r.Height}}},
-		{Kind: typeset.ClosePath},
-	}
-}
-
 // radiiOf returns the used border radii of b's border box of size w by h,
 // horizontal then vertical per corner, scaled down so adjacent radii fit
 // their side (CSS Backgrounds 3, 5.5).
@@ -84,7 +69,7 @@ func insetRect(r typeset.Rect, radii [4][2]float64, d [4]float64) (typeset.Rect,
 // each a cubic Bézier.
 func roundedRect(r typeset.Rect, radii [4][2]float64) []typeset.PathOp {
 	if radii == [4][2]float64{} {
-		return rectOps(r)
+		return typeset.RectOps(r)
 	}
 	x0, y0, x1, y1 := r.X, r.Y, r.X+r.Width, r.Y+r.Height
 	tl, tr, br, bl := radii[css.TopLeft], radii[css.TopRight], radii[css.BottomRight], radii[css.BottomLeft]
@@ -98,19 +83,19 @@ func roundedRect(r typeset.Rect, radii [4][2]float64) []typeset.PathOp {
 	}
 	line(x1-tr[0], y0)
 	if tr[0] > 0 {
-		curve(pt(x1-tr[0]+float64(kappa*tr[0]), y0), pt(x1, y0+tr[1]-float64(kappa*tr[1])), pt(x1, y0+tr[1]))
+		curve(pt(x1-tr[0]+float64(typeset.Kappa*tr[0]), y0), pt(x1, y0+tr[1]-float64(typeset.Kappa*tr[1])), pt(x1, y0+tr[1]))
 	}
 	line(x1, y1-br[1])
 	if br[0] > 0 {
-		curve(pt(x1, y1-br[1]+float64(kappa*br[1])), pt(x1-br[0]+float64(kappa*br[0]), y1), pt(x1-br[0], y1))
+		curve(pt(x1, y1-br[1]+float64(typeset.Kappa*br[1])), pt(x1-br[0]+float64(typeset.Kappa*br[0]), y1), pt(x1-br[0], y1))
 	}
 	line(x0+bl[0], y1)
 	if bl[0] > 0 {
-		curve(pt(x0+bl[0]-float64(kappa*bl[0]), y1), pt(x0, y1-bl[1]+float64(kappa*bl[1])), pt(x0, y1-bl[1]))
+		curve(pt(x0+bl[0]-float64(typeset.Kappa*bl[0]), y1), pt(x0, y1-bl[1]+float64(typeset.Kappa*bl[1])), pt(x0, y1-bl[1]))
 	}
 	line(x0, y0+tl[1])
 	if tl[0] > 0 {
-		curve(pt(x0, y0+tl[1]-float64(kappa*tl[1])), pt(x0+tl[0]-float64(kappa*tl[0]), y0), pt(x0+tl[0], y0))
+		curve(pt(x0, y0+tl[1]-float64(typeset.Kappa*tl[1])), pt(x0+tl[0]-float64(typeset.Kappa*tl[0]), y0), pt(x0+tl[0], y0))
 	}
 	return append(ops, typeset.PathOp{Kind: typeset.ClosePath})
 }
@@ -513,7 +498,7 @@ func (e *engine) tiles(l *css.BackgroundLayer, pic *Picture, area, clip typeset.
 	if over && pic.Gradient != nil {
 		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient repeated more than %d times was painted with its average colour", maxBackgroundTiles), y)
 		c := gradientAverage(pic.Gradient, rects[0].Width, rects[0].Height)
-		return []tile{{Rect: clip, frag: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{Color: c}}}}
+		return []tile{{Rect: clip, frag: &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{Color: c}}}}
 	}
 	if over {
 		pa := e.patternTiles(l, pic, area, clip, y)
@@ -1286,7 +1271,7 @@ func blinkDashedSide(g *ditem, s css.Side, bs css.BorderStyle, c typeset.Color, 
 		if !horizontal {
 			rc = typeset.Rect{X: c0, Y: a, Width: w, Height: z - a}
 		}
-		g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: rectOps(rc), Fill: &typeset.Fill{Color: c}}})
+		g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: typeset.RectOps(rc), Fill: &typeset.Fill{Color: c}}})
 	}
 	stroke := blinkDashStroke(bs, c, w, l, false)
 	switch {

@@ -140,7 +140,7 @@ func (r *renderer) textOutline(n *html.Node, st *style) []typeset.PathOp {
 		}
 		if p.path != nil {
 			for _, g := range r.pathGlyphs(p) {
-				out = append(out, transformOps(r.scaledOutline(g.run, p.scale), g.m)...)
+				out = append(out, typeset.MapOps(r.scaledOutline(g.run, p.scale), g.m)...)
 			}
 			continue
 		}
@@ -574,7 +574,7 @@ func (r *renderer) drawPiece(p *piece, box bbox, s sink) {
 func (r *renderer) scaledOutline(t *typeset.Text, k float64) []typeset.PathOp {
 	ops := r.runOutline(t)
 	if k != 1 {
-		return transformOps(ops, scale(k, k))
+		return typeset.MapOps(ops, scale(k, k))
 	}
 	return ops
 }

@@ -574,7 +574,7 @@ func (e *engine) gradientRect(g *css.Gradient, r typeset.Rect) typeset.Fragment 
 		sh.Transform = m
 		fill = &typeset.Fill{Shading: &sh}
 	}
-	return &typeset.Path{Ops: rectOps(r), Fill: fill}
+	return &typeset.Path{Ops: typeset.RectOps(r), Fill: fill}
 }
 
 // gradientTiles returns the paths painting the gradient of the
@@ -608,7 +608,7 @@ func (e *engine) gradientTiles(l *css.BackgroundLayer, area, clip typeset.Rect, 
 		if c.A <= 0 {
 			return nil
 		}
-		return []*typeset.Path{{Ops: rectOps(clip), Fill: &typeset.Fill{Color: c}}}
+		return []*typeset.Path{{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{Color: c}}}
 	}
 	fill, ok := e.gradientFill(l.Gradient, tiles[0].Width, tiles[0].Height, y)
 	if !ok {
@@ -627,7 +627,7 @@ func (e *engine) gradientTiles(l *css.BackgroundLayer, area, clip typeset.Rect, 
 		} else {
 			f = &typeset.Fill{Color: fill.Color}
 		}
-		out = append(out, &typeset.Path{Ops: rectOps(t), Fill: f})
+		out = append(out, &typeset.Path{Ops: typeset.RectOps(t), Fill: f})
 	}
 	return out
 }

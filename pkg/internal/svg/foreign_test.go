@@ -20,7 +20,7 @@ type foreignStub struct {
 }
 
 func (f *foreignStub) layOut(_ context.Context, _ *html.Node, w, h float64) ([]typeset.Fragment, []typeset.Link) {
-	return []typeset.Fragment{&typeset.Path{Ops: rectOps(0, 0, 2*w, 2*h), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}}, f.links
+	return []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: 2 * w, Height: 2 * h}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}}, f.links
 }
 
 // parseForeign parses src with the stub laying out its foreign objects.
@@ -109,7 +109,7 @@ func TestDraw_ForeignObjectCountsItsContent(t *testing.T) {
 	many := func(_ context.Context, _ *html.Node, w, h float64) ([]typeset.Fragment, []typeset.Link) {
 		out := make([]typeset.Fragment, 1000)
 		for i := range out {
-			out[i] = &typeset.Path{Ops: rectOps(0, 0, w, h), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}
+			out[i] = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: w, Height: h}), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}
 		}
 		return out, nil
 	}

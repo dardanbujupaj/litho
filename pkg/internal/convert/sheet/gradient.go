@@ -72,7 +72,7 @@ func gradientPaths(x, y, w, h float64, g *Gradient) []typeset.Fragment {
 		if !numeric.Finite(hi-lo) || hi-lo <= epsilon {
 			return nil
 		}
-		return []typeset.Fragment{shaded(rectOps(x, y, w, h), [2]float64{lo * dx, lo * dy}, [2]float64{hi * dx, hi * dy})}
+		return []typeset.Fragment{shaded(typeset.RectOps(typeset.Rect{X: x, Y: y, Width: w, Height: h}), [2]float64{lo * dx, lo * dy}, [2]float64{hi * dx, hi * dy})}
 	}
 	l, r, t, b := g.Left, g.Right, g.Top, g.Bottom
 	// The top and bottom trapezoids, painted last, reach gradientSeam

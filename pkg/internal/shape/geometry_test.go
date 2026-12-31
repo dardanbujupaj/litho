@@ -183,7 +183,7 @@ func TestPaths_CustomGuidesAndArc(t *testing.T) {
 	}
 	// The first quarter's control points follow the circle's tangents.
 	c1 := ops[1].P[0]
-	if !near(c1, typeset.Point{X: 0, Y: 50 - 50*kappa}) {
+	if !near(c1, typeset.Point{X: 0, Y: 50 - 50*typeset.Kappa}) {
 		t.Errorf("first control point %v", c1)
 	}
 }

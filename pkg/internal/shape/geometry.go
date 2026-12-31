@@ -253,7 +253,7 @@ func definition(g *Geometry) *Custom {
 func Paths(g *Geometry, r typeset.Rect) []Path {
 	def := definition(g)
 	if def == nil {
-		return []Path{{Ops: RectOps(r), Fill: true, Stroke: true}}
+		return []Path{{Ops: typeset.RectOps(r), Fill: true, Stroke: true}}
 	}
 	ev := newEvaluator(def, g, r)
 	out := make([]Path, 0, len(def.Paths))
@@ -332,16 +332,4 @@ func TextRect(g *Geometry, r typeset.Rect) typeset.Rect {
 		y0, y1 = y1, y0
 	}
 	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
-}
-
-// RectOps returns the path of the rectangle r.
-func RectOps(r typeset.Rect) []typeset.PathOp {
-	pt := func(x, y float64) [3]typeset.Point { return [3]typeset.Point{{X: x, Y: y}} }
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: pt(r.X, r.Y)},
-		{Kind: typeset.LineTo, P: pt(r.X+r.Width, r.Y)},
-		{Kind: typeset.LineTo, P: pt(r.X+r.Width, r.Y+r.Height)},
-		{Kind: typeset.LineTo, P: pt(r.X, r.Y+r.Height)},
-		{Kind: typeset.ClosePath},
-	}
 }

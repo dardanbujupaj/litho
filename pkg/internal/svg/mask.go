@@ -92,7 +92,7 @@ func (r *renderer) mask(id string, box func() bbox) (m *typeset.SoftMask, found 
 	if len(content) == 0 {
 		return empty, true
 	}
-	clip := &typeset.Path{Ops: rectOps(x, y, rw, rh), Fill: &typeset.Fill{}}
+	clip := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: x, Y: y, Width: rw, Height: rh}), Fill: &typeset.Fill{}}
 	r.hold(1, groupHeld(clip))
 	return &typeset.SoftMask{Kind: kind, Content: []typeset.Fragment{&typeset.Group{Clip: clip, Opacity: 1, Content: content}}}, true
 }

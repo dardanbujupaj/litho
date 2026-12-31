@@ -29,7 +29,7 @@ func (r *renderer) foreign(n *html.Node, st *style, s sink) {
 	}
 	var clip *typeset.Path
 	if !st.overflowOK {
-		clip = &typeset.Path{Ops: rectOps(0, 0, float64(w*ptPerPx), float64(h*ptPerPx)), Fill: &typeset.Fill{}}
+		clip = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: float64(w * ptPerPx), Height: float64(h * ptPerPx)}), Fill: &typeset.Fill{}}
 	}
 	frags, links := r.d.opts.Foreign(r.ctx, n, w*ptPerPx, h*ptPerPx)
 	r.foreignLinks(inner, links, x, y, w, h, clip != nil)

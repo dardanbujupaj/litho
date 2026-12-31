@@ -209,9 +209,9 @@ func linePaths(b Border, x1, y1, x2, y2 float64, extend bool, excel float64) []t
 			} else {
 				ax, bx = ax-float64(lw/2), ax+float64(lw/2)
 			}
-			return &typeset.Path{Ops: rectOps(ax, ay, bx-ax, by-ay), Fill: &typeset.Fill{Color: s.Color}}
+			return &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: ax, Y: ay, Width: bx - ax, Height: by - ay}), Fill: &typeset.Fill{Color: s.Color}}
 		}
-		return &typeset.Path{Ops: lineOps(x1+ox, y1+oy, x2+ox, y2+oy), Stroke: s}
+		return &typeset.Path{Ops: typeset.LineOps(x1+ox, y1+oy, x2+ox, y2+oy), Stroke: s}
 	}
 	if b.Line == LineDouble {
 		gap := b.Gap

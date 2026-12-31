@@ -466,7 +466,7 @@ func (d *Document) Draw(ctx context.Context, r typeset.Rect) []typeset.Fragment 
 		return nil
 	}
 	content := rd.content
-	clip := transformOps(rectOps(0, 0, w, h), inv)
+	clip := typeset.MapOps(typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: w, Height: h}), inv)
 	if bg := d.rootStyle.background; bg.A > 0 {
 		content = append([]typeset.Fragment{&typeset.Path{Ops: clip, Fill: &typeset.Fill{Color: bg}}}, content...)
 	}
@@ -628,15 +628,4 @@ func href(n *html.Node) string {
 		}
 	}
 	return ""
-}
-
-// rectOps returns the path of the rectangle at (x, y) of size w by h.
-func rectOps(x, y, w, h float64) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x, Y: y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x + w, Y: y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x + w, Y: y + h}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x, Y: y + h}}},
-		{Kind: typeset.ClosePath},
-	}
 }

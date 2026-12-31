@@ -67,7 +67,7 @@ func (b *builder) shape(s *Shape, m typeset.Matrix, parent *typeset.StructElem) 
 		}
 		// The picture's own fill paints under it and its line over it, the
 		// light of its bevel between the two.
-		ops := rectOps(box)
+		ops := typeset.RectOps(box)
 		frags = append(b.fill(&s.Fill, box, ops, shape.FillNorm), frags...)
 		if bands := b.pictureBevel(s, box); len(bands) > 0 {
 			out = b.onFront(s.Scene, b.contentEffects(s, frags, m), box, s.Rotation, s.FlipH, s.FlipV, sm, flatMatrix(s, box))

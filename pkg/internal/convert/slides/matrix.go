@@ -46,26 +46,6 @@ func skewedAboutCentre(r typeset.Rect, deg, skew float64, flipH, flipV bool) typ
 // flattens the shape to a line and has no finite matrix.
 const maxSkew = 89
 
-// rectOps returns the path of the rectangle r.
-func rectOps(r typeset.Rect) []typeset.PathOp {
-	pt := func(x, y float64) [3]typeset.Point { return [3]typeset.Point{{X: x, Y: y}} }
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: pt(r.X, r.Y)},
-		{Kind: typeset.LineTo, P: pt(r.X+r.Width, r.Y)},
-		{Kind: typeset.LineTo, P: pt(r.X+r.Width, r.Y+r.Height)},
-		{Kind: typeset.LineTo, P: pt(r.X, r.Y+r.Height)},
-		{Kind: typeset.ClosePath},
-	}
-}
-
-// lineOps returns the path of the segment from (x1, y1) to (x2, y2).
-func lineOps(x1, y1, x2, y2 float64) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x1, Y: y1}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x2, Y: y2}}},
-	}
-}
-
 // group wraps frags in a group under m, or returns them as they are under
 // the identity.
 func group(m typeset.Matrix, frags []typeset.Fragment) []typeset.Fragment {

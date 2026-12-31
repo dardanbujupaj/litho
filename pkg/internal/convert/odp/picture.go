@@ -17,7 +17,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/metafile"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
-	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -276,7 +275,7 @@ func (r *reader) cropped(pic *layout.Picture, clip string) *layout.Picture {
 		} else {
 			content = []typeset.Fragment{&typeset.Image{Rect: full, Source: src.Source}}
 		}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: shape.RectOps(rect)}, Content: content}}
+		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(rect)}, Content: content}}
 	}}
 }
 

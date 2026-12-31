@@ -146,15 +146,3 @@ func quadRoots(a, b, c float64) []float64 {
 	s := math.Sqrt(d)
 	return []float64{(-b + s) / (2 * a), (-b - s) / (2 * a)}
 }
-
-// transformOps maps every point of ops through m into a new slice.
-func transformOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
-	out := make([]typeset.PathOp, len(ops))
-	for i, op := range ops {
-		out[i].Kind = op.Kind
-		for j := range op.P {
-			out[i].P[j] = m.Apply(op.P[j])
-		}
-	}
-	return out
-}

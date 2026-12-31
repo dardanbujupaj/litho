@@ -1038,7 +1038,7 @@ func oneRow(entries []legendEntry, symPlus, xOff, avail float64) bool {
 func (rd *renderer) key(e legendEntry, r typeset.Rect) {
 	if e.circleKey {
 		d := math.Min(r.Width, r.Height) / 2
-		rd.paint(ellipse(r.X+float64(r.Width/2), r.Y+float64(r.Height/2), d, d), e.fill, nil)
+		rd.paint(typeset.EllipseOps(r.X+float64(r.Width/2), r.Y+float64(r.Height/2), d, d), e.fill, nil)
 		return
 	}
 	if e.markerKey {

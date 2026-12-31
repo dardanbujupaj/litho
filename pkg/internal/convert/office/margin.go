@@ -456,7 +456,7 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 		)
 	}
 	boxRect := typeset.Rect{X: x, Y: n.top, Width: marginBoxWidth, Height: boxH}
-	out = append(out, &typeset.Path{Ops: rectOps(boxRect), Fill: &typeset.Fill{Color: light}})
+	out = append(out, &typeset.Path{Ops: typeset.RectOps(boxRect), Fill: &typeset.Fill{Color: light}})
 	var txt []typeset.Fragment
 	metaRoom := marginMetaRoom
 	if n.c.Resolved {
@@ -496,7 +496,7 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 		}
 	}
 	if len(txt) > 0 {
-		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(textRoom)}, Content: txt})
+		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(textRoom)}, Content: txt})
 	}
 	if cut {
 		m.warn(warn.ContentUnsupported, warn.Omitted, "the text of a comment past the lines its box holds is not shown")
@@ -520,7 +520,7 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 			m.warn(warn.ContentUnsupported, warn.Omitted, "the author of a comment past the width of its box is not shown")
 		}
 		clip := typeset.Rect{X: x + marginMetaInset, Y: n.top + boxH - base - 5.4, Width: marginMetaWidth, Height: 6.7}
-		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip)}, Content: place(ls[0], x+marginMetaInset, n.top+boxH-base)})
+		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(clip)}, Content: place(ls[0], x+marginMetaInset, n.top+boxH-base)})
 		return nil
 	}
 	rise := 0.0
@@ -569,7 +569,7 @@ func (m *MarginNotes) dark(name string) typeset.Color {
 func shading(lines []typeset.Rect, color typeset.Color) []typeset.Fragment {
 	out := make([]typeset.Fragment, 0, len(lines))
 	for _, r := range lines {
-		out = append(out, &typeset.Group{Opacity: marginShade, Content: []typeset.Fragment{&typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: color}}}})
+		out = append(out, &typeset.Group{Opacity: marginShade, Content: []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: color}}}})
 	}
 	return out
 }
@@ -608,11 +608,6 @@ func place(l text.Line, x, y float64) []typeset.Fragment {
 		out = append(out, &t)
 	}
 	return out
-}
-
-// rectOps returns the outline of r.
-func rectOps(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{moveTo(r.X, r.Y), lineTo(r.X+r.Width, r.Y), lineTo(r.X+r.Width, r.Y+r.Height), lineTo(r.X, r.Y+r.Height), {Kind: typeset.ClosePath}}
 }
 
 func moveTo(x, y float64) typeset.PathOp {

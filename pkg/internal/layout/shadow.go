@@ -118,7 +118,7 @@ func (p *painter) outerShadow(b *box, r typeset.Rect, radii [4][2]float64, x, y,
 	bounds := union(r, typeset.Rect{X: shape.X - reach, Y: shape.Y - reach, Width: shape.Width + 2*reach, Height: shape.Height + 2*reach})
 	bounds = typeset.Rect{X: bounds.X - 1, Y: bounds.Y - 1, Width: bounds.Width + 2, Height: bounds.Height + 2}
 	// The shadow never shows under the box (CSS Backgrounds 3, 7.1).
-	clip := &typeset.Path{Ops: append(rectOps(bounds), roundedRect(r, radii)...), Fill: &typeset.Fill{Rule: typeset.EvenOdd}}
+	clip := &typeset.Path{Ops: append(typeset.RectOps(bounds), roundedRect(r, radii)...), Fill: &typeset.Fill{Rule: typeset.EvenOdd}}
 	if frag == nil && sharp {
 		if clip.Ops = besideHole(bounds, r, shape); clip.Ops == nil {
 			return

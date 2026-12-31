@@ -959,7 +959,7 @@ func (e *engine) assembleNotes(pg *typeset.Page, k int, pb PageBox, used map[*ty
 	if fp.split != nil || fp.cont != nil {
 		w := e.areaW(k)
 		y0, y1 := max(lo, -ah), min(hi, 2*ah)
-		g.Clip = &typeset.Path{Ops: rectOps(typeset.Rect{X: -w, Y: y0, Width: float64(3 * w), Height: max(y1-y0, 0)})}
+		g.Clip = &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: -w, Y: y0, Width: float64(3 * w), Height: max(y1-y0, 0)})}
 	}
 	pg.Content = append(pg.Content, g)
 	if r := pb.FootnoteRule; fp.split != nil && r != nil && r.Notice != nil && len(r.Notice.Content) > 0 {

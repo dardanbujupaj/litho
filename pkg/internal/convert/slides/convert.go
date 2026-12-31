@@ -729,7 +729,7 @@ func (b *builder) slideContent(s *Slide, n int, w, h float64) ([]typeset.Fragmen
 	sect := &typeset.StructElem{Role: "Sect"}
 	var out []typeset.Fragment
 	area := typeset.Rect{Width: w, Height: h}
-	out = append(out, b.fill(&s.Background, area, rectOps(area), shape.FillNorm)...)
+	out = append(out, b.fill(&s.Background, area, typeset.RectOps(area), shape.FillNorm)...)
 	for _, sp := range s.Shapes {
 		if err := b.ctx.Err(); err != nil {
 			break

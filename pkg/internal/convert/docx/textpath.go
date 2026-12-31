@@ -132,7 +132,7 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 					}
 				}
 				if x := (width - l.Width) / 2; x != 0 || y != 0 {
-					line = mapOps(line, typeset.Translate(x, y))
+					line = typeset.MapOps(line, typeset.Translate(x, y))
 				}
 				ops = append(ops, line...)
 				if i < len(lines)-1 {
@@ -150,11 +150,11 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 				m = typeset.Matrix{A: r.Width / (x1 - x0), D: r.Height / (y1 - y0)}
 				m.E, m.F = r.X-float64(x0*m.A), r.Y-float64(y0*m.D)
 			}
-			ops = mapOps(ops, m)
+			ops = typeset.MapOps(ops, m)
 		}
 		var out []typeset.Fragment
 		if shadow != nil {
-			sh := mapOps(ops, typeset.Translate(shadowDX, shadowDY))
+			sh := typeset.MapOps(ops, typeset.Translate(shadowDX, shadowDY))
 			out = append(out, shape.Fill(sh, r, shape.Paint{Kind: shape.PaintSolid, Color: *shadow})...)
 		}
 		return append(out, ss.PaintOps(ops, r)...)
@@ -235,10 +235,10 @@ func (d *document) warpTextPath(ctx context.Context, lines []text.Line, width fl
 		for _, f := range fs {
 			switch v := f.(type) {
 			case *typeset.Path:
-				ops = append(ops, mapOps(v.Ops, m)...)
+				ops = append(ops, typeset.MapOps(v.Ops, m)...)
 			case *typeset.Text:
 				if !v.Invisible {
-					ops = append(ops, mapOps(outlines.Run(nil, v), m)...)
+					ops = append(ops, typeset.MapOps(outlines.Run(nil, v), m)...)
 				}
 			case *typeset.Group:
 				gt := v.Transform.OrIdentity()

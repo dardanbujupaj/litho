@@ -704,7 +704,7 @@ func (b *builder) renderPage(p *pagePlan, first bool, total int, built *builtPag
 	}
 	pg.Content = append(pg.Content, &typeset.Group{
 		Transform: typeset.Matrix{A: z, D: z, E: ox, F: oy},
-		Clip:      &typeset.Path{Ops: rectOps(-grow, -grow, clipW, clipH), Fill: &typeset.Fill{}},
+		Clip:      &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: -grow, Y: -grow, Width: clipW, Height: clipH}), Fill: &typeset.Fill{}},
 		Opacity:   1,
 		Content:   frags,
 	})

@@ -392,7 +392,7 @@ func (b *builder) textBevel(s *Shape, txt *textResult, box typeset.Rect) (bands 
 					continue
 				}
 				for g := range f.Glyphs {
-					ops := mapOps(b.outlines.Glyph(nil, f, g), m)
+					ops := typeset.MapOps(b.outlines.Glyph(nil, f, g), m)
 					if len(ops) == 0 {
 						continue
 					}

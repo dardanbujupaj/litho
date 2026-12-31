@@ -141,7 +141,7 @@ func (rd *renderer) ofPie(g *Group, plot, square typeset.Rect) bool {
 		lo, hi := float64((90-a1)*math.Pi/180), float64((90-a0)*math.Pi/180)
 		ops := sector(cx, cy, 0, r, hi, lo)
 		if a1-a0 >= 360-1e-9 {
-			ops = ellipse(cx, cy, r, r)
+			ops = typeset.EllipseOps(cx, cy, r, r)
 		}
 		rd.pieSector(ops, fill, border)
 	}

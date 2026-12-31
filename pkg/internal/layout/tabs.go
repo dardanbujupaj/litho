@@ -539,7 +539,7 @@ func (p *painter) barRules(l *lineBox, page int) {
 	}
 	for _, x := range l.bars {
 		r := typeset.Rect{X: l.x + x + off - barRuleWidth/2 + p.dx, Y: l.y + p.dy, Width: barRuleWidth, Height: h}
-		p.emit(owner, true, &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{Color: l.barColor}}, l.y, l.y+h, page)
+		p.emit(owner, true, &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: l.barColor}}, l.y, l.y+h, page)
 	}
 }
 

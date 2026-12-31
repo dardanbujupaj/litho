@@ -10,7 +10,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/formula"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -710,7 +709,7 @@ func (ff *FittedFormula) Draw(r typeset.Rect) []typeset.Fragment {
 		top = r.Y + min(max(baseline-float64(ff.ascent*sy), 0), r.Height-float64(h*sy))
 	}
 	return []typeset.Fragment{&typeset.Group{
-		Clip: &typeset.Path{Ops: shape.RectOps(r)},
+		Clip: &typeset.Path{Ops: typeset.RectOps(r)},
 		Content: []typeset.Fragment{&typeset.Group{
 			Transform: typeset.Matrix{A: sx, D: sy, E: x, F: top},
 			Content:   ff.box.Draw(0, ff.ascent),

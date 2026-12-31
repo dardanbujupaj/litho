@@ -140,7 +140,7 @@ func (b *builder) hatchPicture(u string) *layout.Picture {
 	return &layout.Picture{
 		Width: 1, Height: 1, NoNaturalWidth: true, NoNaturalHeight: true, NoRatio: true,
 		Vector: func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
-			return office.Hatch(limits.BudgetFrom(ctx), style, h.Distance*writerHatchScale, h.Rotation, col, rectOps(r), r)
+			return office.Hatch(limits.BudgetFrom(ctx), style, h.Distance*writerHatchScale, h.Rotation, col, typeset.RectOps(r), r)
 		},
 	}
 }

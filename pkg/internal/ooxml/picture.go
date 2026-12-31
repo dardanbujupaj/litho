@@ -304,18 +304,7 @@ func Cropped(pic *layout.Picture, crop [4]float64) *layout.Picture {
 		} else if inner.Source != nil {
 			content = []typeset.Fragment{&typeset.Image{Rect: full, Source: inner.Source}}
 		}
-		return []typeset.Fragment{&typeset.Group{Clip: RectPath(r), Content: content}}
+		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(r)}, Content: content}}
 	}
 	return out
-}
-
-// RectPath returns the closed path of the rectangle r.
-func RectPath(r typeset.Rect) *typeset.Path {
-	return &typeset.Path{Ops: []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: r.X, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y + r.Height}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X, Y: r.Y + r.Height}}},
-		{Kind: typeset.ClosePath},
-	}}
 }

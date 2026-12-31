@@ -126,21 +126,6 @@ func poly(xy ...float64) []typeset.PathOp {
 	return append(ops, typeset.PathOp{Kind: typeset.ClosePath})
 }
 
-// ellipse returns the path of the ellipse of centre (cx, cy) and radii rx
-// and ry, as four cubic Béziers.
-func ellipse(cx, cy, rx, ry float64) []typeset.PathOp {
-	const k = 0.5522847498
-	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{pt(cx+rx, cy)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx+rx, cy+float64(k*ry)), pt(cx+float64(k*rx), cy+ry), pt(cx, cy+ry)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx-float64(k*rx), cy+ry), pt(cx-rx, cy+float64(k*ry)), pt(cx-rx, cy)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx-rx, cy-float64(k*ry)), pt(cx-float64(k*rx), cy-ry), pt(cx, cy-ry)}},
-		{Kind: typeset.CurveTo, P: [3]typeset.Point{pt(cx+float64(k*rx), cy-ry), pt(cx+rx, cy-float64(k*ry)), pt(cx+rx, cy)}},
-		{Kind: typeset.ClosePath},
-	}
-}
-
 // shapeOf returns ops filled with fill and outlined with line, 0.6 of a
 // pixel wide, which draws as light as the theme's antialiased outlines;
 // a transparent colour leaves its part out.
@@ -158,14 +143,6 @@ func shapeOf(ops []typeset.PathOp, fill, line typeset.Color) typeset.Fragment {
 // strokeOf returns the open path ops stroked in c, w pixels wide.
 func strokeOf(ops []typeset.PathOp, c typeset.Color, w float64) typeset.Fragment {
 	return &typeset.Path{Ops: ops, Stroke: &typeset.Stroke{Color: c, Width: w, Cap: typeset.RoundCap, Join: typeset.RoundJoin}}
-}
-
-// line returns the path from (x0, y0) to (x1, y1).
-func line(x0, y0, x1, y1 float64) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x0, Y: y0}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x1, Y: y1}}},
-	}
 }
 
 // arrow returns an arrow pointing right turned clockwise by deg degrees
@@ -199,12 +176,16 @@ func flag(c iconColors) icon {
 
 // disc returns a disc filling the box.
 func disc(c iconColors) icon {
-	return func() []typeset.Fragment { return []typeset.Fragment{shapeOf(ellipse(8, 8, 7.5, 7.5), c.fill, c.line)} }
+	return func() []typeset.Fragment {
+		return []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), c.fill, c.line)}
+	}
 }
 
 // smallDisc returns a disc of half the box.
 func smallDisc(c iconColors) icon {
-	return func() []typeset.Fragment { return []typeset.Fragment{shapeOf(ellipse(8, 8, 5, 5), c.fill, c.line)} }
+	return func() []typeset.Fragment {
+		return []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 5, 5), c.fill, c.line)}
+	}
 }
 
 // lamp returns a coloured disc in a dark square, a traffic light.
@@ -212,7 +193,7 @@ func lamp(c typeset.Color) icon {
 	return func() []typeset.Fragment {
 		return []typeset.Fragment{
 			shapeOf(poly(0, 0, 16, 0, 16, 16, 0, 16), iconBlack.fill, typeset.Color{}),
-			shapeOf(ellipse(8, 8, 6.5, 6.5), c, typeset.Color{}),
+			shapeOf(typeset.EllipseOps(8, 8, 6.5, 6.5), c, typeset.Color{}),
 		}
 	}
 }
@@ -252,14 +233,14 @@ func dash(c iconColors) icon {
 // mark '!' or a check mark 'v'.
 func symbol(c iconColors, glyph byte) icon {
 	return func() []typeset.Fragment {
-		out := []typeset.Fragment{shapeOf(ellipse(8, 8, 7.5, 7.5), c.fill, c.line)}
+		out := []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), c.fill, c.line)}
 		switch glyph {
 		case 'x':
-			out = append(out, strokeOf(line(5, 5, 11, 11), iconWhite, 2), strokeOf(line(11, 5, 5, 11), iconWhite, 2))
+			out = append(out, strokeOf(typeset.LineOps(5, 5, 11, 11), iconWhite, 2), strokeOf(typeset.LineOps(11, 5, 5, 11), iconWhite, 2))
 		case '!':
-			out = append(out, strokeOf(line(8, 3.5, 8, 9), iconWhite, 2), strokeOf(line(8, 12, 8, 12.5), iconWhite, 2))
+			out = append(out, strokeOf(typeset.LineOps(8, 3.5, 8, 9), iconWhite, 2), strokeOf(typeset.LineOps(8, 12, 8, 12.5), iconWhite, 2))
 		default:
-			out = append(out, strokeOf(append(line(4.5, 8.5, 7, 11), typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: 11.5, Y: 5}}}), iconWhite, 2))
+			out = append(out, strokeOf(append(typeset.LineOps(4.5, 8.5, 7, 11), typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: 11.5, Y: 5}}}), iconWhite, 2))
 		}
 		return out
 	}
@@ -275,9 +256,9 @@ func face(c iconColors, mood float64) icon {
 			{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: 6, Y: 10.5 + 2*mood}, {X: 10, Y: 10.5 + 2*mood}, {X: 11.5, Y: 10.5}}},
 		}
 		return []typeset.Fragment{
-			shapeOf(ellipse(8, 8, 7.5, 7.5), c.fill, c.line),
-			shapeOf(ellipse(5.5, 5.5, 1, 1), feature, typeset.Color{}),
-			shapeOf(ellipse(10.5, 5.5, 1, 1), feature, typeset.Color{}),
+			shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), c.fill, c.line),
+			shapeOf(typeset.EllipseOps(5.5, 5.5, 1, 1), feature, typeset.Color{}),
+			shapeOf(typeset.EllipseOps(10.5, 5.5, 1, 1), feature, typeset.Color{}),
 			strokeOf(mouth, feature, 1),
 		}
 	}
@@ -333,13 +314,13 @@ func bars(lit int) icon {
 // twelve o'clock.
 func quarters(n int) icon {
 	return func() []typeset.Fragment {
-		out := []typeset.Fragment{shapeOf(ellipse(8, 8, 7.5, 7.5), iconWhite, iconBlack.line)}
+		out := []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), iconWhite, iconBlack.line)}
 		switch {
 		case n >= 4:
-			out = append(out, shapeOf(ellipse(8, 8, 7.5, 7.5), iconGray.fill, iconBlack.line))
+			out = append(out, shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), iconGray.fill, iconBlack.line))
 		case n > 0:
 			clip := map[int][]float64{1: {8, 0, 16, 0, 16, 8, 8, 8}, 2: {8, 0, 16, 0, 16, 16, 8, 16}, 3: {8, 0, 16, 0, 16, 16, 0, 16, 0, 8, 8, 8}}[n]
-			pie := []typeset.Fragment{shapeOf(ellipse(8, 8, 7.5, 7.5), iconGray.fill, typeset.Color{})}
+			pie := []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.5, 7.5), iconGray.fill, typeset.Color{})}
 			out = append(out, &typeset.Group{Clip: &typeset.Path{Ops: poly(clip...), Fill: &typeset.Fill{}}, Opacity: 1, Content: pie})
 		}
 		return out
@@ -447,7 +428,7 @@ func roundLamp(c iconColors) icon {
 	return func() []typeset.Fragment {
 		return []typeset.Fragment{
 			shapeOf(poly(0.7, 0.7, 15.3, 0.7, 15.3, 15.3, 0.7, 15.3), excelDark.fill, excelDark.line),
-			shapeOf(ellipse(8, 8, 4.6, 4.6), c.fill, typeset.Color{}),
+			shapeOf(typeset.EllipseOps(8, 8, 4.6, 4.6), c.fill, typeset.Color{}),
 		}
 	}
 }
@@ -471,7 +452,7 @@ func mark(c iconColors, glyph byte) icon {
 		case '!':
 			return []typeset.Fragment{
 				shapeOf(poly(6.3, 0.7, 9.7, 0.7, 9, 10.7, 7, 10.7), c.fill, c.line),
-				shapeOf(ellipse(8, 13.5, 1.8, 1.8), c.fill, c.line),
+				shapeOf(typeset.EllipseOps(8, 13.5, 1.8, 1.8), c.fill, c.line),
 			}
 		}
 		return []typeset.Fragment{shapeOf(poly(0.7, 8.3, 3, 6, 6, 9, 13, 2, 15.3, 4.3, 6, 13.7), c.fill, c.line)}
@@ -548,13 +529,13 @@ func stairs(lit int) icon {
 // from twelve o'clock, as Excel prints it.
 func webQuarters(n int) icon {
 	return func() []typeset.Fragment {
-		out := []typeset.Fragment{shapeOf(ellipse(8, 8, 7.3, 7.3), rgb(0xff, 0xff, 0xff), excelDark.fill)}
+		out := []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.3, 7.3), rgb(0xff, 0xff, 0xff), excelDark.fill)}
 		switch {
 		case n >= 4:
-			out = append(out, shapeOf(ellipse(8, 8, 7.3, 7.3), excelDark.fill, excelDark.fill))
+			out = append(out, shapeOf(typeset.EllipseOps(8, 8, 7.3, 7.3), excelDark.fill, excelDark.fill))
 		case n > 0:
 			clip := map[int][]float64{1: {8, 0, 16, 0, 16, 8, 8, 8}, 2: {8, 0, 16, 0, 16, 16, 8, 16}, 3: {8, 0, 16, 0, 16, 16, 0, 16, 0, 8, 8, 8}}[n]
-			pie := []typeset.Fragment{shapeOf(ellipse(8, 8, 7.3, 7.3), excelDark.fill, typeset.Color{})}
+			pie := []typeset.Fragment{shapeOf(typeset.EllipseOps(8, 8, 7.3, 7.3), excelDark.fill, typeset.Color{})}
 			out = append(out, &typeset.Group{Clip: &typeset.Path{Ops: poly(clip...), Fill: &typeset.Fill{}}, Opacity: 1, Content: pie})
 		}
 		return out

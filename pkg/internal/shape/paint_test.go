@@ -96,7 +96,7 @@ func TestStroke_Arrowheads(t *testing.T) {
 func TestFill_Gradient(t *testing.T) {
 	box := typeset.Rect{X: 0, Y: 0, Width: 200, Height: 100}
 	stops := []typeset.ColorStop{{Offset: 0.8, Color: typeset.Color{B: 1, A: 1}}, {Offset: 0.2, Color: typeset.Color{R: 1, A: 1}}}
-	f := Fill(RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops, Angle: 90})
+	f := Fill(typeset.RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops, Angle: 90})
 	sh := f[0].(*typeset.Path).Fill.Shading
 	if sh.Kind != typeset.Axial || math.Abs(sh.From.X-100) > 1e-9 || math.Abs(sh.From.Y) > 1e-9 || math.Abs(sh.To.Y-100) > 1e-9 {
 		t.Errorf("axial %v to %v", sh.From, sh.To)
@@ -105,16 +105,16 @@ func TestFill_Gradient(t *testing.T) {
 		t.Errorf("stops %v", sh.Stops)
 	}
 	// At 0 degrees the axis spans the width.
-	sh = Fill(RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops})[0].(*typeset.Path).Fill.Shading
+	sh = Fill(typeset.RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops})[0].(*typeset.Path).Fill.Shading
 	if sh.From != (typeset.Point{X: 0, Y: 50}) || sh.To != (typeset.Point{X: 200, Y: 50}) {
 		t.Errorf("0 degrees: %v to %v", sh.From, sh.To)
 	}
-	sh = Fill(RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops, Radial: true})[0].(*typeset.Path).Fill.Shading
+	sh = Fill(typeset.RectOps(box), box, Paint{Kind: PaintGradient, Stops: stops, Radial: true})[0].(*typeset.Path).Fill.Shading
 	if sh.Kind != typeset.Radial || sh.Transform.E != 100 || sh.Transform.F != 50 {
 		t.Errorf("radial %+v", sh)
 	}
 	// A box without area: the first stop, flat.
-	flat := Fill(RectOps(box), typeset.Rect{Width: 10}, Paint{Kind: PaintGradient, Stops: stops})
+	flat := Fill(typeset.RectOps(box), typeset.Rect{Width: 10}, Paint{Kind: PaintGradient, Stops: stops})
 	if p := flat[0].(*typeset.Path); p.Fill.Shading != nil || p.Fill.Color.R != 1 {
 		t.Errorf("flat %+v", p.Fill)
 	}
@@ -122,7 +122,7 @@ func TestFill_Gradient(t *testing.T) {
 
 func TestFill_Kinds(t *testing.T) {
 	box := typeset.Rect{Width: 60, Height: 30}
-	ops := RectOps(box)
+	ops := typeset.RectOps(box)
 	if f := Fill(ops, box, Paint{Kind: PaintSolid, Color: typeset.Color{G: 1, A: 1}}); len(f) != 1 || f[0].(*typeset.Path).Fill.Rule != FillRule {
 		t.Errorf("solid %v", f)
 	}
@@ -177,7 +177,7 @@ func TestShade(t *testing.T) {
 }
 
 func TestSplitOpen(t *testing.T) {
-	ops := slices.Concat(RectOps(typeset.Rect{Width: 1, Height: 1}), line())
+	ops := slices.Concat(typeset.RectOps(typeset.Rect{Width: 1, Height: 1}), line())
 	got := splitOpen(Path{Ops: ops, Fill: true, Stroke: true})
 	if len(got) != 2 || len(got[0].Ops) != 5 || got[0].Stroke || got[1].Fill || len(got[1].Ops) != 7 {
 		t.Errorf("%+v", got)
@@ -198,7 +198,7 @@ func TestFill_FarFromOrigin(t *testing.T) {
 	}
 	for name, p := range paints {
 		done := make(chan []typeset.Fragment, 1)
-		go func() { done <- Fill(RectOps(box), box, p) }()
+		go func() { done <- Fill(typeset.RectOps(box), box, p) }()
 		select {
 		case f := <-done:
 			if len(f) == 0 {

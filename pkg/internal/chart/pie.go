@@ -266,9 +266,9 @@ func (rd *renderer) pies(plot typeset.Rect) {
 			lo, hi := math.Min(a0, a1), math.Max(a0, a1)
 			ops := sector(pcx, pcy, r0, r1, hi, lo)
 			if math.Abs(sweep) >= 2*math.Pi-1e-9 {
-				ops = ellipse(pcx, pcy, r1, r1)
+				ops = typeset.EllipseOps(pcx, pcy, r1, r1)
 				if r0 > 0 {
-					ops = append(ops, ellipse(pcx, pcy, r0, r0)...)
+					ops = append(ops, typeset.EllipseOps(pcx, pcy, r0, r0)...)
 				}
 			}
 			fill := rd.fillOf(g, s, j)

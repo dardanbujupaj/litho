@@ -183,7 +183,7 @@ func TestGradient_ColorStops(t *testing.T) {
 	}
 	sh := &typeset.Shading{To: typeset.Point{X: 1}, Stops: stops}
 	doc := &typeset.Document{Pages: []*typeset.Page{{Width: 10, Height: 10, Content: []typeset.Fragment{
-		&typeset.Path{Ops: rectOps(typeset.Rect{Width: 10, Height: 10}), Fill: &typeset.Fill{Shading: sh}},
+		&typeset.Path{Ops: typeset.RectOps(typeset.Rect{Width: 10, Height: 10}), Fill: &typeset.Fill{Shading: sh}},
 	}}}}
 	if err := doc.Validate(t.Context()); err != nil {
 		t.Errorf("Validate: %v", err)

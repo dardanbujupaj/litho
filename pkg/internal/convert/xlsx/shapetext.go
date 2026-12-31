@@ -824,7 +824,7 @@ func (u *underlineReader) underlines(l *text.Line, x, y float64) []typeset.Fragm
 			if under >= 0 && to > from {
 				gap, thick := shapeUnderline(u.p.runs[under].Style, t.Size)
 				out = append(out, &typeset.Path{
-					Ops:  rectOps(typeset.Rect{X: x + from, Y: y + gap, Width: to - from, Height: thick}),
+					Ops:  typeset.RectOps(typeset.Rect{X: x + from, Y: y + gap, Width: to - from, Height: thick}),
 					Fill: &typeset.Fill{Color: t.Color},
 				})
 			}

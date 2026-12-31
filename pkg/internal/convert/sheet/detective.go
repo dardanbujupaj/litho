@@ -531,8 +531,8 @@ func (b *pageBuilder) traceFrags(regs []*region) []typeset.Fragment {
 				}
 				tx, ty = fx+traceIconTo, fy+traceIconTo
 				content = append(content,
-					&typeset.Path{Ops: lineOps(fx, fy, tx, ty), Stroke: &typeset.Stroke{Color: color, Width: width}},
-					&typeset.Path{Ops: ellipse(fx, fy, traceDot, traceDot), Fill: fill},
+					&typeset.Path{Ops: typeset.LineOps(fx, fy, tx, ty), Stroke: &typeset.Stroke{Color: color, Width: width}},
+					&typeset.Path{Ops: typeset.EllipseOps(fx, fy, traceDot, traceDot), Fill: fill},
 					&typeset.Path{Ops: diamondOps(tx, ty, traceIconHalf), Fill: fill})
 				continue
 			case rangeArrow:
@@ -545,7 +545,7 @@ func (b *pageBuilder) traceFrags(regs []*region) []typeset.Fragment {
 				if !shows(min(x1, x2, fx, tx), min(y1, fy, ty), max(x1, x2, fx, tx), max(y2, fy, ty)) {
 					continue
 				}
-				content = append(content, &typeset.Path{Ops: rectOps(min(x1, x2), y1, max(x1, x2)-min(x1, x2), y2-y1), Stroke: &typeset.Stroke{Color: color, Width: traceBoxLine}})
+				content = append(content, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: min(x1, x2), Y: y1, Width: max(x1, x2) - min(x1, x2), Height: y2 - y1}), Stroke: &typeset.Stroke{Color: color, Width: traceBoxLine}})
 			case cellArrow:
 				if !ok || !ok2 || !shows(fx, fy, tx, ty) {
 					continue
@@ -558,7 +558,7 @@ func (b *pageBuilder) traceFrags(regs []*region) []typeset.Fragment {
 		}
 		out = append(out, &typeset.Group{
 			Transform: typeset.Identity,
-			Clip:      &typeset.Path{Ops: rectOps(rg.x0, rg.y0, rg.w, rg.h), Fill: &typeset.Fill{}},
+			Clip:      &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: rg.x0, Y: rg.y0, Width: rg.w, Height: rg.h}), Fill: &typeset.Fill{}},
 			Opacity:   1,
 			Content:   content,
 		})
@@ -577,9 +577,9 @@ func arrowFrags(fx, fy, tx, ty, width float64, color typeset.Color, dot bool) []
 	ux, uy := dx/d, dy/d
 	bx, by := tx-float64(ux*traceHead), ty-float64(uy*traceHead)
 	fill := &typeset.Fill{Color: color}
-	out := []typeset.Fragment{&typeset.Path{Ops: lineOps(fx, fy, bx, by), Stroke: &typeset.Stroke{Color: color, Width: width}}}
+	out := []typeset.Fragment{&typeset.Path{Ops: typeset.LineOps(fx, fy, bx, by), Stroke: &typeset.Stroke{Color: color, Width: width}}}
 	if dot {
-		out = append(out, &typeset.Path{Ops: ellipse(fx, fy, traceDot, traceDot), Fill: fill})
+		out = append(out, &typeset.Path{Ops: typeset.EllipseOps(fx, fy, traceDot, traceDot), Fill: fill})
 	}
 	px, py := float64(-uy*traceHeadHalf), float64(ux*traceHeadHalf)
 	out = append(out, &typeset.Path{Ops: []typeset.PathOp{

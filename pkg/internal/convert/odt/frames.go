@@ -1888,7 +1888,7 @@ func cropped(pic *layout.Picture, clip string) *layout.Picture {
 		} else {
 			content = []typeset.Fragment{&typeset.Image{Rect: full, Source: src.Source}}
 		}
-		clip := &typeset.Path{Ops: rectOps(r)}
+		clip := &typeset.Path{Ops: typeset.RectOps(r)}
 		return []typeset.Fragment{&typeset.Group{Clip: clip, Content: content}}
 	}
 	return out
@@ -1993,17 +1993,6 @@ func bareOutline(st *css.Style, g frameGeom) {
 	}
 	st.Border = [4]css.Border{}
 	st.Outline, st.OutlineOffset = bd, -bd.Width/2
-}
-
-// rectOps returns the path of the rectangle r.
-func rectOps(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: r.X, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y + r.Height}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X, Y: r.Y + r.Height}}},
-		{Kind: typeset.ClosePath},
-	}
 }
 
 // textBox builds a draw:text-box (10.4.3): a block of its paragraphs in

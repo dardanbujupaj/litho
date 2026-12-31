@@ -321,7 +321,7 @@ const MaxTileCells = 1 << 20
 // 8.7.3.1) of one cell, at the place and size of cell, that content draws from
 // (0, 0).
 func Tiled(area, cell typeset.Rect, content []typeset.Fragment) *typeset.Path {
-	return &typeset.Path{Ops: RectOps(area), Fill: &typeset.Fill{Tiling: &typeset.Tiling{
+	return &typeset.Path{Ops: typeset.RectOps(area), Fill: &typeset.Fill{Tiling: &typeset.Tiling{
 		Content: content, Width: cell.Width, Height: cell.Height, XStep: cell.Width, YStep: cell.Height,
 		Transform: typeset.Translate(cell.X, cell.Y),
 	}}}

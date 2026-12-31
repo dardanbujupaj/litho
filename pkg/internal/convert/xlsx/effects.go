@@ -157,7 +157,7 @@ func (l *leaf) effectSource(mem *limits.Budget, box typeset.Rect) *officefx.Sour
 		if l.pic.Source != nil {
 			content = []typeset.Fragment{&typeset.Image{Rect: box, Source: l.pic.Source}}
 		}
-		paths = []effect.Path{{Ops: ooxml.RectPath(box).Ops}}
+		paths = []effect.Path{{Ops: typeset.RectOps(box)}}
 	} else {
 		for _, f := range opaque(l.style.Paint(mem, l.geom, box)) {
 			p, ok := f.(*typeset.Path)

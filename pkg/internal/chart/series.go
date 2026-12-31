@@ -1073,7 +1073,7 @@ func (rd *renderer) scatter(g *Group, x, y *dim) []func() {
 					r = rmax * v / maxSize
 				}
 				radii[k] = r
-				rd.paint(ellipse(p.X, p.Y, r, r), fill, rd.borderOf(g, s, idx[k]))
+				rd.paint(typeset.EllipseOps(p.X, p.Y, r, r), fill, rd.borderOf(g, s, idx[k]))
 			}
 		} else {
 			if st := rd.borderOf(g, s, -1).compose(); st != nil {

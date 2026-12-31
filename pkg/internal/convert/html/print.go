@@ -232,7 +232,7 @@ func (pl placement) page(lp *typeset.Page) *typeset.Page {
 	src := typeset.Rect{Width: lp.Width, Height: lp.Height}
 	out.Content = []typeset.Fragment{&typeset.Group{
 		Transform: typeset.Matrix{A: pl.s, D: pl.s, E: pl.ox, F: pl.oy},
-		Clip:      &typeset.Path{Ops: rectPath(src), Fill: &typeset.Fill{}},
+		Clip:      &typeset.Path{Ops: typeset.RectOps(src), Fill: &typeset.Fill{}},
 		Opacity:   1,
 		Content:   lp.Content,
 	}}
@@ -252,17 +252,6 @@ func (pl placement) rect(r typeset.Rect) typeset.Rect {
 // point returns the position x, y placed.
 func (pl placement) point(x, y float64) (float64, float64) {
 	return float64(x*pl.s) + pl.ox, float64(y*pl.s) + pl.oy
-}
-
-// rectPath returns the path of the rectangle r.
-func rectPath(r typeset.Rect) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: r.X, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X + r.Width, Y: r.Y + r.Height}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X, Y: r.Y + r.Height}}},
-		{Kind: typeset.ClosePath},
-	}
 }
 
 // clipBelow leaves of the document's content on pg only what lies below top,
@@ -286,7 +275,7 @@ func clipBelow(pg *typeset.Page, top float64, margin marginArt) {
 		} else {
 			out = append(out, &typeset.Group{
 				Transform: typeset.Identity,
-				Clip:      &typeset.Path{Ops: rectPath(room), Fill: &typeset.Fill{}},
+				Clip:      &typeset.Path{Ops: typeset.RectOps(room), Fill: &typeset.Fill{}},
 				Opacity:   1,
 				Content:   pg.Content[i:j:j],
 			})

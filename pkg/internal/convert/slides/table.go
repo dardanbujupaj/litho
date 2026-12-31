@@ -112,7 +112,7 @@ func (b *builder) table(s *Shape, parent *typeset.StructElem) []typeset.Fragment
 	var fills, texts, borders []typeset.Fragment
 	if t.Background != nil {
 		whole := typeset.Rect{X: xs[0], Y: ys[0], Width: xs[len(xs)-1] - xs[0], Height: ys[len(ys)-1] - ys[0]}
-		fills = b.fill(t.Background, whole, rectOps(whole), shape.FillNorm)
+		fills = b.fill(t.Background, whole, typeset.RectOps(whole), shape.FillNorm)
 	}
 	for r, row := range rows {
 		tr := &typeset.StructElem{Role: "TR"}
@@ -154,7 +154,7 @@ func (b *builder) table(s *Shape, parent *typeset.StructElem) []typeset.Fragment
 			}
 			tr.Kids = append(tr.Kids, td)
 			rc := typeset.Rect{X: xs[c], Y: ys[r], Width: xs[c1] - xs[c], Height: ys[r1] - ys[r]}
-			fills = append(fills, b.fill(&cell.Fill, rc, rectOps(rc), shape.FillNorm)...)
+			fills = append(fills, b.fill(&cell.Fill, rc, typeset.RectOps(rc), shape.FillNorm)...)
 			if cell.Text != nil && len(cell.Text.Paragraphs) > 0 {
 				body := cell.Text
 				if body.Vertical == css.SidewaysRL && !t.VerticalFitsRow {
@@ -178,8 +178,8 @@ func (b *builder) table(s *Shape, parent *typeset.StructElem) []typeset.Fragment
 			}
 			x0, y0, x1, y1 := rc.X, rc.Y, rc.X+rc.Width, rc.Y+rc.Height
 			for side, ops := range [4][]typeset.PathOp{
-				css.Top: lineOps(x0, y0, x1, y0), css.Right: lineOps(x1, y0, x1, y1),
-				css.Bottom: lineOps(x0, y1, x1, y1), css.Left: lineOps(x0, y0, x0, y1),
+				css.Top: typeset.LineOps(x0, y0, x1, y0), css.Right: typeset.LineOps(x1, y0, x1, y1),
+				css.Bottom: typeset.LineOps(x0, y1, x1, y1), css.Left: typeset.LineOps(x0, y0, x0, y1),
 			} {
 				if t.SharedEdgesFromBefore && sharedEdgeBefore(rows, spanned, len(cols), r, c, css.Side(side)) {
 					continue
@@ -187,8 +187,8 @@ func (b *builder) table(s *Shape, parent *typeset.StructElem) []typeset.Fragment
 				borders = append(borders, b.stroke(&cell.Borders[side], ops)...)
 			}
 			// PowerPoint strokes the diagonals after the sides.
-			borders = append(borders, b.stroke(&cell.Diagonals[0], lineOps(x0, y0, x1, y1))...)
-			borders = append(borders, b.stroke(&cell.Diagonals[1], lineOps(x0, y1, x1, y0))...)
+			borders = append(borders, b.stroke(&cell.Diagonals[0], typeset.LineOps(x0, y0, x1, y1))...)
+			borders = append(borders, b.stroke(&cell.Diagonals[1], typeset.LineOps(x0, y1, x1, y0))...)
 		}
 		for c := len(row.Cells); c < len(cols); c++ {
 			if spanned[r*len(cols)+c] == 0 {

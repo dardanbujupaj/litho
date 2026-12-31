@@ -400,7 +400,7 @@ func (p *painter) partBackground(b, c *box, clip typeset.Rect) {
 			return true
 		}
 		flush()
-		clipPath := &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}
+		clipPath := &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{}}
 		if text {
 			if !textDone {
 				tc, textDone = p.textClip(c, clip), true
@@ -413,7 +413,7 @@ func (p *painter) partBackground(b, c *box, clip typeset.Rect) {
 		return true
 	}
 	if col, ok := colorOf(st.BackgroundColor); ok {
-		path := &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{Color: col}}
+		path := &typeset.Path{Ops: typeset.RectOps(clip), Fill: &typeset.Fill{Color: col}}
 		switch {
 		case st.BackgroundColorClip() == css.TextEdge:
 			if open(true, typeset.BlendNormal) {
@@ -837,7 +837,7 @@ func (p *painter) segment(t *box, b cborder, r typeset.Rect, horizontal bool) {
 	}
 	fill := func(rr typeset.Rect, c typeset.Color) {
 		if rr.Width > 0 && rr.Height > 0 {
-			p.emit(t, false, &typeset.Path{Ops: rectOps(rr), Fill: &typeset.Fill{Color: c}}, rr.Y, rr.Y+rr.Height, -1)
+			p.emit(t, false, &typeset.Path{Ops: typeset.RectOps(rr), Fill: &typeset.Fill{Color: c}}, rr.Y, rr.Y+rr.Height, -1)
 		}
 	}
 	// split returns the first and second part of r across the border's

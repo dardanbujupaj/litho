@@ -334,7 +334,7 @@ func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
 	if ms.overflowOK {
 		r.children(me, ms, inner.with(vbT))
 	} else {
-		clip := &typeset.Path{Ops: rectOps(0, 0, mw, mh), Fill: &typeset.Fill{}}
+		clip := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: 0, Width: mw, Height: mh}), Fill: &typeset.Fill{}}
 		group, done := r.openGroup(inner, 1, clip, effects{})
 		if group.c == inner.c {
 			// No group was opened: the content lands where the marker does.

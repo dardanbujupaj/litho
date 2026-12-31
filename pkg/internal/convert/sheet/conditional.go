@@ -1128,11 +1128,11 @@ func (b *pageBuilder) drawDataBar(u *unit) {
 				Transform: typeset.Identity,
 			}}
 		}
-		b.fills = append(b.fills, &typeset.Path{Ops: rectOps(left, y, right-left, h), Fill: fill})
+		b.fills = append(b.fills, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: left, Y: y, Width: right - left, Height: h}), Fill: fill})
 	}
 	if zero > 0 && zero < 1 {
 		stroke := dataBarAxis
-		b.fills = append(b.fills, &typeset.Path{Ops: lineOps(at, y, at, y+h), Stroke: &stroke})
+		b.fills = append(b.fills, &typeset.Path{Ops: typeset.LineOps(at, y, at, y+h), Stroke: &stroke})
 	}
 }
 
@@ -1205,7 +1205,7 @@ func (b *pageBuilder) drawExcelBar(u *unit, zero, length float64, col css.Color,
 				Transform: typeset.Identity,
 			}}
 		}
-		b.fills = append(b.fills, &typeset.Path{Ops: rectOps(left, y, right-left, h), Fill: fill})
+		b.fills = append(b.fills, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: left, Y: y, Width: right - left, Height: h}), Fill: fill})
 		border := rule.BarBorder
 		if length < 0 {
 			border = rule.BarNegativeBorder
@@ -1213,7 +1213,7 @@ func (b *pageBuilder) drawExcelBar(u *unit, zero, length float64, col css.Color,
 		if border.A > 0 && right-left > excelBarLine && h > excelBarLine {
 			stroke := typeset.Stroke{Color: colorOf(border), Width: excelBarLine}
 			half := excelBarLine / 2
-			b.fills = append(b.fills, &typeset.Path{Ops: rectOps(left+half, y+half, right-left-excelBarLine, h-excelBarLine), Stroke: &stroke})
+			b.fills = append(b.fills, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: left + half, Y: y + half, Width: right - left - excelBarLine, Height: h - excelBarLine}), Stroke: &stroke})
 		}
 	}
 	if axis {
@@ -1222,7 +1222,7 @@ func (b *pageBuilder) drawExcelBar(u *unit, zero, length float64, col css.Color,
 			c = css.Color{A: 1}
 		}
 		stroke := typeset.Stroke{Color: colorOf(c), Width: excelBarLine, Dash: []float64{excelBarDash, excelBarGap}}
-		b.fills = append(b.fills, &typeset.Path{Ops: lineOps(at, u.y, at, u.y+u.h), Stroke: &stroke})
+		b.fills = append(b.fills, &typeset.Path{Ops: typeset.LineOps(at, u.y, at, u.y+u.h), Stroke: &stroke})
 	}
 }
 

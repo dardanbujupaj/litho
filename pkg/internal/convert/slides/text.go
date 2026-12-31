@@ -466,7 +466,7 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 		r := shape.TextRect(g, box)
 		res.frags = []typeset.Fragment{&typeset.Group{
 			Transform: typeset.Identity, Opacity: 1,
-			Clip:    &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{}},
+			Clip:    &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}},
 			Content: group(m, frags),
 		}}
 	} else {
@@ -533,7 +533,7 @@ func (b *builder) paintWarped(body *TextBody, box typeset.Rect, frags []typeset.
 				continue
 			}
 			if body.WarpFill != nil {
-				fill := b.fill(body.WarpFill, box, rectOps(box), shape.FillNorm)
+				fill := b.fill(body.WarpFill, box, typeset.RectOps(box), shape.FillNorm)
 				out = append(out, &typeset.Group{Transform: typeset.Identity, Opacity: 1, Clip: &typeset.Path{Ops: v.Ops, Fill: &typeset.Fill{Rule: v.Fill.Rule}}, Content: fill})
 			} else {
 				out = append(out, v)
@@ -1046,7 +1046,7 @@ func (l *laidBody) drop() {
 //     prints whole above its line's top.
 func unclipped(frags []typeset.Fragment, w, h float64) []typeset.Fragment {
 	out := make([]typeset.Fragment, len(frags))
-	open := &typeset.Path{Ops: rectOps(typeset.Rect{X: 0, Y: -office.MaxPageSide, Width: w, Height: 2*office.MaxPageSide + h}), Fill: &typeset.Fill{}}
+	open := &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: 0, Y: -office.MaxPageSide, Width: w, Height: 2*office.MaxPageSide + h}), Fill: &typeset.Fill{}}
 	for i, f := range frags {
 		if g, ok := f.(*typeset.Group); ok && g.Clip != nil {
 			c := *g
