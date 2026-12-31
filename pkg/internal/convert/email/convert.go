@@ -373,7 +373,7 @@ func (c *converter) append(doc *typeset.Document, parent *typeset.StructElem) []
 	c.note(doc, parent)
 	c.pieces++
 	c.doc.Pages = append(c.doc.Pages, doc.Pages...)
-	return moved(doc.Outline, before)
+	return typeset.ShiftOutlines(doc.Outline, before)
 }
 
 // note adds what doc holds beside its pages, which go at the end of the
@@ -400,15 +400,6 @@ func (c *converter) note(doc *typeset.Document, parent *typeset.StructElem) {
 		parent.Kids = append(parent.Kids, doc.Structure.Kids...)
 		c.spoken = append(c.spoken, spoken{doc.Structure.Kids, doc.Metadata.Lang})
 	}
-}
-
-// moved returns the outline list with each destination by pages later.
-func moved(list []typeset.Outline, by int) []typeset.Outline {
-	for i := range list {
-		list[i].Dest.Page += by
-		list[i].Kids = moved(list[i].Kids, by)
-	}
-	return list
 }
 
 // baseURL returns u when a document may have it as its own URL, else "".

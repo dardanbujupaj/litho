@@ -786,6 +786,16 @@ type Outline struct {
 	Closed bool
 }
 
+// ShiftOutlines moves the destinations of list and of its children pages
+// further, in place, and returns it.
+func ShiftOutlines(list []Outline, pages int) []Outline {
+	for i := range list {
+		list[i].Dest.Page += pages
+		list[i].Kids = ShiftOutlines(list[i].Kids, pages)
+	}
+	return list
+}
+
 // StructElem is one node of the structure tree. Fragments point at the
 // element they belong to; the element's content on each page is written as
 // marked-content sequences, listed by the fragments' Order and in paint

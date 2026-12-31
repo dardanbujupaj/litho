@@ -417,7 +417,7 @@ func (c *converter) keep(ctx context.Context, i int, doc *typeset.Document, anch
 		anchors[id] = d
 	}
 	c.parts[i].anchors = anchors
-	c.outline = append(c.outline, shifted(doc.Outline, c.pages)...)
+	c.outline = append(c.outline, typeset.ShiftOutlines(doc.Outline, c.pages)...)
 	for _, pg := range doc.Pages {
 		c.page(pg)
 		if c.o.Sink == nil {
@@ -457,15 +457,6 @@ func (c *converter) tag(ctx context.Context, doc *typeset.Document) error {
 	st.Role = "Part"
 	c.root.Kids = append(c.root.Kids, st)
 	return nil
-}
-
-// shifted moves the destinations of entries pages further.
-func shifted(entries []typeset.Outline, pages int) []typeset.Outline {
-	for i := range entries {
-		entries[i].Dest.Page += pages
-		entries[i].Kids = shifted(entries[i].Kids, pages)
-	}
-	return entries
 }
 
 // page readies the links of the page pg for the sink: a destination of the
