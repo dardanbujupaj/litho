@@ -194,6 +194,20 @@ func (r *reader) spanFont(base sheet.Font, cur *sheet.Font, name string) *sheet.
 // first of CSS's bold weights (CSS Fonts Module Level 3, 3.2 font-weight).
 const boldWeight = 600
 
+// bold reports a font weight read as bold: "bold", or a number of at least
+// [boldWeight].
+func bold(v string) bool {
+	switch v {
+	case "bold":
+		return true
+	case "normal":
+		// Not parsed: the parse would allocate its error.
+		return false
+	}
+	n, err := intconv.Atoi(v)
+	return err == nil && n >= boldWeight
+}
+
 // foldFont lays the text property layers over f (ODF 1.3, Part 3, 20.x):
 // the Western, Asian and complex font names through the font-face
 // declarations (16.23), in that order, the size in points (see
@@ -227,8 +241,7 @@ func (r *reader) foldFont(f sheet.Font, layers []odf.Props) sheet.Font {
 			}
 		}
 		if v, ok := l.Lookup("fo:font-weight"); ok {
-			n, err := intconv.Atoi(v)
-			f.Bold = v == "bold" || err == nil && n >= boldWeight
+			f.Bold = bold(v)
 		}
 		if v, ok := l.Lookup("fo:font-style"); ok {
 			f.Italic = v == "italic" || v == "oblique"
@@ -323,8 +336,7 @@ func foldScriptFont(f sheet.ScriptFont, l odf.Props, suffix string) sheet.Script
 		foldSize(&f.Size, v)
 	}
 	if v, ok := l.Lookup("style:font-weight" + suffix); ok {
-		n, err := intconv.Atoi(v)
-		f.Bold = v == "bold" || err == nil && n >= boldWeight
+		f.Bold = bold(v)
 	}
 	if v, ok := l.Lookup("style:font-style" + suffix); ok {
 		f.Italic = v == "italic" || v == "oblique"

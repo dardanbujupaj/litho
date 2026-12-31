@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -200,10 +201,16 @@ func value(el *odf.Element, shown string) sheet.Value {
 	case "boolean":
 		// A number stands for true unless it is zero, as Calc reads the
 		// boolean-value of older files.
-		b := strings.TrimSpace(el.A(odf.NSOffice, "boolean-value"))
 		v := 0.0
-		if n, err := strconv.ParseFloat(b, 64); b == "true" || err == nil && n != 0 {
+		switch b := strings.TrimSpace(el.A(odf.NSOffice, "boolean-value")); b {
+		case "true":
 			v = 1
+		case "false":
+			// Neither word is parsed: the parse would allocate its error.
+		default:
+			if n, err := strconv.ParseFloat(b, 64); err == nil && n != 0 {
+				v = 1
+			}
 		}
 		return sheet.Value{Kind: sheet.Bool, Number: v, Text: shown}
 	case "string":
@@ -222,12 +229,24 @@ func value(el *odf.Element, shown string) sheet.Value {
 // count (ODF 1.3, Part 3, 9.4.2, table:null-date's default).
 var nullDate = time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC)
 
+// The layouts of an XML Schema date and dateTime.
+var (
+	dateLayouts     = []string{"2006-01-02"}
+	dateTimeLayouts = []string{"2006-01-02T15:04:05.999999999", "2006-01-02T15:04:05", "2006-01-02T15:04"}
+)
+
 // dateSerial parses an office:date-value (ODF 1.3, Part 3, 19.385, the
 // XML Schema date or dateTime) to days since [nullDate].
 func dateSerial(s string) (float64, bool) {
-	s = strings.TrimSpace(s)
-	for _, layout := range []string{"2006-01-02T15:04:05.999999999", "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02"} {
-		t, err := time.Parse(layout, strings.TrimSuffix(s, "Z"))
+	s = strings.TrimSuffix(strings.TrimSpace(s), "Z")
+	// Each layout a value cannot match costs an error: only those of its
+	// form, with or without a time, are tried.
+	layouts := dateLayouts
+	if strings.IndexByte(s, 'T') >= 0 {
+		layouts = dateTimeLayouts
+	}
+	for _, layout := range layouts {
+		t, err := time.Parse(layout, s)
 		if err != nil {
 			continue
 		}
@@ -305,7 +324,8 @@ type cellText struct {
 	paragraphs bool
 }
 
-// textBuilder collects a cell's text and runs. A run's text is the stretch
+// textBuilder collects a cell's text and runs, none for a text in the
+// cell's own font alone. A run's text is the stretch
 // of b from its start to the next run's, cut once the cell is read, so a
 // cell of many spans alike copies its text once, not once a span.
 type textBuilder struct {
@@ -386,8 +406,13 @@ func (tb *textBuilder) add(s string, f *sheet.Font) {
 	}
 	start := tb.b.Len()
 	tb.b.WriteString(s)
-	if n := len(tb.runs); n > 0 && sameFont(tb.runs[n-1].Font, f) || f != nil && !tb.r.chargeRun() {
+	n := len(tb.runs)
+	// Text in the cell's own font alone needs no run.
+	if n == 0 && f == nil || n > 0 && sameFont(tb.runs[n-1].Font, f) || f != nil && !tb.r.chargeRun() {
 		return
+	}
+	if n == 0 && start > 0 {
+		tb.runs, tb.starts = append(tb.runs, sheet.Run{}), append(tb.starts, 0)
 	}
 	tb.runs = append(tb.runs, sheet.Run{Font: f})
 	tb.starts = append(tb.starts, start)
@@ -540,6 +565,14 @@ func (tb *textBuilder) inline(el *odf.Element, f *sheet.Font, depth int) {
 // Part 3, 6.1.2): runs of spaces, tabs and line ends are one space, none
 // at a paragraph's start.
 func (tb *textBuilder) chars(s string, f *sheet.Font) {
+	// Most text holds no white space to collapse and needs no copy first.
+	if (!tb.space || !strings.HasPrefix(s, " ")) && !strings.ContainsAny(s, "\t\n\r") && !strings.Contains(s, "  ") && utf8.ValidString(s) {
+		if s != "" {
+			tb.space = s[len(s)-1] == ' '
+			tb.add(s, f)
+		}
+		return
+	}
 	var b strings.Builder
 	for _, ch := range s {
 		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {

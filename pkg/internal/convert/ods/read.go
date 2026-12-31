@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -736,7 +737,12 @@ func (r *reader) table(el *odf.Element) *sheet.Sheet {
 // repeat returns the repetition count of the attribute local of el
 // (ODF 1.3, Part 3, 19.677 and 19.678): at least 1, at most limit.
 func repeat(el *odf.Element, local string, limit int) int {
-	n, err := intconv.Atoi(el.A(odf.NSTable, local))
+	v := el.A(odf.NSTable, local)
+	if v == "" {
+		// Most cells state none, and a parse would allocate its error.
+		return 1
+	}
+	n, err := intconv.Atoi(v)
 	if err != nil || n < 1 {
 		return 1
 	}
@@ -996,10 +1002,7 @@ func (r *reader) row(ts *tableState, el *odf.Element, hidden, header bool) {
 		}
 		row := tmpl
 		row.Index = idx
-		row.Cells = cells
-		if i > 0 {
-			row.Cells = append([]sheet.Cell(nil), cells...)
-		}
+		row.Cells = slices.Clone(cells)
 		ts.sh.Rows = append(ts.sh.Rows, row)
 		r.addMerges(ts, idx, merges)
 	}
@@ -1308,9 +1311,9 @@ type frameAt struct {
 // rowCells reads the cells of a row element (ODF 1.3, Part 3, 9.1.4 and
 // 9.1.5): those with a value, a visible style or a frame, the merges they
 // start (row offsets in LastRow, relative to the row), and the frames
-// anchored in them.
+// anchored in them. The cells are valid until the next call.
 func (r *reader) rowCells(ts *tableState, el *odf.Element) ([]sheet.Cell, []sheet.Range, []frameAt) {
-	var cells []sheet.Cell
+	cells := ts.cells[:0]
 	var merges []sheet.Range
 	var frames []frameAt
 	col := 0
@@ -1380,5 +1383,6 @@ func (r *reader) rowCells(ts *tableState, el *odf.Element) ([]sheet.Cell, []shee
 		}
 		col += n
 	}
+	ts.cells = cells
 	return cells, merges, frames
 }
