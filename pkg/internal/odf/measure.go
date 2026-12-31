@@ -407,7 +407,7 @@ func (m *Measure) Draw(dx, dy float64) []typeset.Fragment {
 	if dx == 0 && dy == 0 {
 		return m.frags
 	}
-	return []typeset.Fragment{&typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, E: dx, F: dy}, Opacity: 1, Content: m.frags}}
+	return []typeset.Fragment{&typeset.Group{Transform: typeset.Translate(dx, dy), Opacity: 1, Content: m.frags}}
 }
 
 // measureBounds returns the box of pts grown by pad.

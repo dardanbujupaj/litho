@@ -90,9 +90,9 @@ func runs(pg *typeset.Page) []run {
 				for gi := range v.Glyphs {
 					b.WriteString(v.GlyphText(gi))
 				}
-				x, y := apply(m, v.Origin.X, v.Origin.Y)
+				x, y := m.ApplyXY(v.Origin.X, v.Origin.Y)
 				if len(v.Glyphs) > 0 {
-					x, y = apply(m, v.Origin.X+v.Glyphs[0].X, v.Origin.Y+v.GlyphY(0))
+					x, y = m.ApplyXY(v.Origin.X+v.Glyphs[0].X, v.Origin.Y+v.GlyphY(0))
 				}
 				out = append(out, run{text: b.String(), x: x, y: y, size: v.Size * m.D, parent: v.Parent})
 			case *typeset.Group:
@@ -100,7 +100,7 @@ func runs(pg *typeset.Page) []run {
 				if t == (typeset.Matrix{}) {
 					t = typeset.Identity
 				}
-				walk(v.Content, then(t, m))
+				walk(v.Content, t.Then(m))
 			}
 		}
 	}

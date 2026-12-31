@@ -313,7 +313,7 @@ func (r *renderer) shape(n *html.Node, st *style, s sink) {
 //     wide, the path written in CSS pixels; dashes of 5 user units are 5
 //     CSS pixels long.
 func (r *renderer) inHostSpace(ops []typeset.PathOp, fill, outline *typeset.Fill, s sink) ([]typeset.PathOp, *typeset.Fill, *typeset.Fill, sink, bool) {
-	m := mul(r.host, s.ctm)
+	m := s.ctm.Then(r.host)
 	inv, ok := invert(m)
 	if !ok {
 		return nil, nil, nil, s, false
@@ -326,12 +326,12 @@ func (r *renderer) inHostSpace(ops []typeset.PathOp, fill, outline *typeset.Fill
 		c := *f
 		if c.Tiling != nil {
 			t := *c.Tiling
-			t.Transform = mul(m, t.Transform)
+			t.Transform = t.Transform.Then(m)
 			c.Tiling = &t
 			return &c
 		}
 		sh := *c.Shading
-		sh.Transform = mul(m, sh.Transform)
+		sh.Transform = sh.Transform.Then(m)
 		c.Shading = &sh
 		return &c
 	}

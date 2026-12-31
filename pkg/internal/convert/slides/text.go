@@ -410,7 +410,7 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 	var m typeset.Matrix
 	switch body.Vertical {
 	case css.HorizontalTB:
-		m = translate(inner.X+dx, inner.Y+dy)
+		m = typeset.Translate(inner.X+dx, inner.Y+dy)
 	case css.SidewaysLR:
 		// Turned a quarter turn counter-clockwise: the lines read bottom
 		// to top and stack left to right (21.1.10.83 vert270).
@@ -430,16 +430,16 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 		// and stack right to left (vert, eaVert).
 		m = typeset.Matrix{A: 0, B: 1, C: -1, D: 0, E: inner.X + inner.Width - dy, F: inner.Y + dx}
 	default:
-		m = translate(inner.X+dx, inner.Y+dy)
+		m = typeset.Translate(inner.X+dx, inner.Y+dy)
 	}
 	if body.Rotation != 0 {
-		m = then(m, skewedAboutCentre(shape.TextRect(g, box), body.Rotation, 0, false, false))
+		m = m.Then(skewedAboutCentre(shape.TextRect(g, box), body.Rotation, 0, false, false))
 	}
 	for _, l := range lay.links {
 		if !b.resolveJump(&l) {
 			continue
 		}
-		l.Rect = transformRect(m, l.Rect)
+		l.Rect = m.Bounds(l.Rect)
 		res.links = append(res.links, l)
 	}
 	frags := lay.frags
@@ -687,7 +687,7 @@ func (b *builder) widestLine(frags []typeset.Fragment) float64 {
 				if gm == (typeset.Matrix{}) {
 					gm = typeset.Identity
 				}
-				walk(v.Content, then(gm, m))
+				walk(v.Content, gm.Then(m))
 			}
 		}
 	}
@@ -722,7 +722,7 @@ func (b *builder) stretchText(body *TextBody, inner typeset.Rect, res *textResul
 		if !b.resolveJump(&l) {
 			continue
 		}
-		l.Rect = transformRect(m, l.Rect)
+		l.Rect = m.Bounds(l.Rect)
 		res.links = append(res.links, l)
 	}
 	res.structure = lay.structure
@@ -736,7 +736,7 @@ func keepLines(frags []typeset.Fragment, m typeset.Matrix, top, bottom float64) 
 	for _, f := range frags {
 		switch v := f.(type) {
 		case *typeset.Text:
-			_, y := apply(m, v.Origin.X, v.Origin.Y)
+			_, y := m.ApplyXY(v.Origin.X, v.Origin.Y)
 			if y < top-0.01 || y > bottom+0.01 {
 				continue
 			}
@@ -746,7 +746,7 @@ func keepLines(frags []typeset.Fragment, m typeset.Matrix, top, bottom float64) 
 				t = typeset.Identity
 			}
 			g := *v
-			g.Content = keepLines(v.Content, then(t, m), top, bottom)
+			g.Content = keepLines(v.Content, t.Then(m), top, bottom)
 			out = append(out, &g)
 			continue
 		}

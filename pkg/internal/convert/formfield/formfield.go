@@ -403,7 +403,7 @@ func locate(ctx context.Context, pages []*typeset.Page, forms []*formElem, owner
 						if g == (typeset.Matrix{}) {
 							g = typeset.Identity
 						}
-						walk(v.Content, then(g, t), depth+1)
+						walk(v.Content, g.Then(t), depth+1)
 					}
 					continue
 				}
@@ -419,23 +419,11 @@ func locate(ctx context.Context, pages []*typeset.Page, forms []*formElem, owner
 				}
 				if f.page < 0 {
 					f.page = i
-					f.at = typeset.Point{X: float64(t.A*at.X) + float64(t.C*at.Y) + t.E, Y: float64(t.B*at.X) + float64(t.D*at.Y) + t.F}
+					f.at = t.Apply(at)
 				}
 			}
 		}
 		walk(pg.Content, typeset.Identity, 0)
 	}
 	return ctx.Err()
-}
-
-// then returns the transform that applies a, then b.
-func then(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.B*b.C),
-		B: float64(a.A*b.B) + float64(a.B*b.D),
-		C: float64(a.C*b.A) + float64(a.D*b.C),
-		D: float64(a.C*b.B) + float64(a.D*b.D),
-		E: float64(a.E*b.A) + float64(a.F*b.C) + b.E,
-		F: float64(a.E*b.B) + float64(a.F*b.D) + b.F,
-	}
 }

@@ -418,7 +418,7 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 		if r.bad || !p.charge(pixelPoints) {
 			return
 		}
-		a := apply(p.matrix(), q)
+		a := p.matrix().Apply(q)
 		p.paint(&typeset.Path{Ops: rectOps(box{a.X, a.Y, a.X + 1, a.Y + 1}), Fill: &typeset.Fill{Color: p.color(c)}})
 	case metaIntersectClipRect, metaExcludeClipRect:
 		b := wmfRect(r, 0)
@@ -426,7 +426,7 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 			return
 		}
 		m := p.matrix()
-		a, c := apply(m, pt{X: b.x0, Y: b.y0}), apply(m, pt{X: b.x1, Y: b.y1})
+		a, c := m.Apply(pt{X: b.x0, Y: b.y0}), m.Apply(pt{X: b.x1, Y: b.y1})
 		p.intersectClip([]box{{a.X, a.Y, c.X, c.Y}}, fn == metaExcludeClipRect)
 	case metaSelectClipRegion:
 		o := p.object(uint32(r.u16(0)))
@@ -489,7 +489,7 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 			p.approximated("a region of several bands is drawn as the box around it")
 		}
 		m := p.matrix()
-		a, c := apply(m, pt{X: b.x0, Y: b.y0}), apply(m, pt{X: b.x1, Y: b.y1})
+		a, c := m.Apply(pt{X: b.x0, Y: b.y0}), m.Apply(pt{X: b.x1, Y: b.y1})
 		p.add(object{region: []box{{a.X, a.Y, c.X, c.Y}}})
 	case metaTextOut:
 		p.wmfTextOut(r)

@@ -150,7 +150,7 @@ func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, boo
 		}
 		cm = scale(bw, bh)
 	}
-	tm := mul(r.serverTransform(ps.el, ps.attrs["patternTransform"]), translate(x, y))
+	tm := typeset.Translate(x, y).Then(r.serverTransform(ps.el, ps.attrs["patternTransform"]))
 	if !invertible(tm) {
 		return nil, true
 	}

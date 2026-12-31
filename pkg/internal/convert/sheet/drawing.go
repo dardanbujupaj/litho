@@ -368,7 +368,7 @@ func (c pageCull) cut(frags []typeset.Fragment, m typeset.Matrix, shown, area ty
 				kept = nil
 			}
 		case *typeset.Group:
-			gm := matMul(groupMatrix(v.Transform), m)
+			gm := groupMatrix(v.Transform).Then(m)
 			gs, ga := shown, area
 			if v.Clip != nil {
 				var ok bool
@@ -550,8 +550,7 @@ func opsBounds(ops []typeset.PathOp, m typeset.Matrix) (typeset.Rect, bool) {
 		case typeset.ClosePath:
 		}
 		for _, p := range op.P[:k] {
-			x := float64(m.A*p.X) + float64(m.C*p.Y) + m.E
-			y := float64(m.B*p.X) + float64(m.D*p.Y) + m.F
+			x, y := m.ApplyXY(p.X, p.Y)
 			if !numeric.Finite(x) || !numeric.Finite(y) {
 				return typeset.Rect{}, false
 			}
@@ -575,8 +574,7 @@ func boundsThrough(pts []typeset.Point, m typeset.Matrix) (typeset.Rect, bool) {
 	x0, y0 := math.Inf(1), math.Inf(1)
 	x1, y1 := math.Inf(-1), math.Inf(-1)
 	for _, p := range pts {
-		x := float64(m.A*p.X) + float64(m.C*p.Y) + m.E
-		y := float64(m.B*p.X) + float64(m.D*p.Y) + m.F
+		x, y := m.ApplyXY(p.X, p.Y)
 		if math.IsNaN(x) || math.IsNaN(y) || math.IsInf(x, 0) || math.IsInf(y, 0) {
 			return typeset.Rect{}, false
 		}
@@ -593,15 +591,6 @@ func groupMatrix(m typeset.Matrix) typeset.Matrix {
 		return typeset.Identity
 	}
 	return m
-}
-
-// matMul returns the transform that applies a, then b.
-func matMul(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.B*b.C), B: float64(a.A*b.B) + float64(a.B*b.D),
-		C: float64(a.C*b.A) + float64(a.D*b.C), D: float64(a.C*b.B) + float64(a.D*b.D),
-		E: float64(a.E*b.A) + float64(a.F*b.C) + b.E, F: float64(a.E*b.B) + float64(a.F*b.D) + b.F,
-	}
 }
 
 // before reports a drawing side ending at end, size long, before a

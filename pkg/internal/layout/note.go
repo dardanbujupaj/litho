@@ -178,7 +178,7 @@ func (e *engine) assembleNoteArea(pg *typeset.Page, k int, pb PageBox, used map[
 		markTree(fr, used)
 	}
 	pg.Content = append(pg.Content, &typeset.Group{
-		Transform: typeset.Matrix{A: 1, D: 1, E: pb.Margin[css.Left] + pa.x, F: pb.Margin[css.Top] + pa.y},
+		Transform: typeset.Translate(pb.Margin[css.Left]+pa.x, pb.Margin[css.Top]+pa.y),
 		Opacity:   1,
 		Content:   frags,
 	})

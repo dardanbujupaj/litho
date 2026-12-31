@@ -20,7 +20,7 @@ func changeBars(t *testing.T, res *Result, n int) string {
 		for _, f := range fs {
 			switch v := f.(type) {
 			case *typeset.Group:
-				walk(v.Content, mul(m, v.Transform))
+				walk(v.Content, v.Transform.Then(m))
 			case *typeset.Path:
 				if v.Stroke == nil || v.Stroke.Width != changeBarWidth {
 					continue

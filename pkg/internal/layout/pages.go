@@ -206,8 +206,8 @@ func (e *engine) overflowRight(rb *box) float64 {
 		}
 		edge, top, bottom := math.Inf(-1), math.Inf(1), math.Inf(-1)
 		for _, q := range turned {
-			edge = max(edge, float64(m.A*q.X)+float64(m.C*q.Y)+m.E)
-			y := float64(m.B*q.X) + float64(m.D*q.Y) + m.F
+			x, y := m.ApplyXY(q.X, q.Y)
+			edge = max(edge, x)
 			top, bottom = min(top, y), max(bottom, y)
 		}
 		if e.geom.varies() {
@@ -256,18 +256,18 @@ func (e *engine) overflowRight(rb *box) float64 {
 		if b.abs {
 			flat, rigid = nil, false
 			ax, ay := ancestorOffset(b)
-			m = typeset.Matrix{A: 1, D: 1, E: ax, F: ay}
+			m = typeset.Translate(ax, ay)
 			if t, turned := frameTurn(b); turned {
 				// A box of an orthogonal flow counts where the flow's turn
 				// puts it on the page.
-				m = mul(m, t)
+				m = t.Then(m)
 			}
 		}
 		ox, oy := offset(b)
-		m = mul(m, typeset.Matrix{A: 1, D: 1, E: ox, F: oy})
+		m = typeset.Translate(ox, oy).Then(m)
 		w, h := b.borderW(), b.borderH()
 		if t, ok, _ := transformOf(b, typeset.Rect{X: b.x, Y: b.y, Width: w, Height: h}); ok {
-			m = mul(m, t)
+			m = t.Then(m)
 		}
 		rigid = rigid || fixedWidth(b)
 		if b.kind == kindBlock || b.kind == kindReplaced {

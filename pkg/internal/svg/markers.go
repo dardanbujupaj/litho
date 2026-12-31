@@ -313,13 +313,13 @@ func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
 		}
 		vbT = m
 	}
-	ref := apply(vbT, typeset.Point{X: markerRef(attrOf(me, "refX"), vb.ok, vb.x, vb.w, mw, lc, axisX), Y: markerRef(attrOf(me, "refY"), vb.ok, vb.y, vb.h, mh, lc, axisY)})
+	ref := vbT.Apply(typeset.Point{X: markerRef(attrOf(me, "refX"), vb.ok, vb.x, vb.w, mw, lc, axisX), Y: markerRef(attrOf(me, "refY"), vb.ok, vb.y, vb.h, mh, lc, axisY)})
 	angle, ok := markerOrient(attrOf(me, "orient"), v.angle, start)
 	if !ok {
 		angle = 0
 	}
 	cos, sin := detmath.Cos(angle), detmath.Sin(angle)
-	place := mul(mul(translate(v.p.X, v.p.Y), typeset.Matrix{A: cos, B: sin, C: -sin, D: cos}), mul(scale(k, k), translate(-ref.X, -ref.Y)))
+	place := typeset.Translate(-ref.X, -ref.Y).Then(scale(k, k)).Then(typeset.Matrix{A: cos, B: sin, C: -sin, D: cos}.Then(typeset.Translate(v.p.X, v.p.Y)))
 	inner := s.with(place)
 	if r.marking == nil {
 		r.marking = map[*html.Node]bool{}

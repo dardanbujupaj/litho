@@ -222,7 +222,7 @@ func (p *player) devicePoints(m typeset.Matrix, pts []pt) []pt {
 	}
 	out := make([]pt, len(pts))
 	for i, q := range pts {
-		out[i] = apply(m, q)
+		out[i] = m.Apply(q)
 	}
 	return out
 }
@@ -727,7 +727,7 @@ func (p *player) polyPolygon(polys [][]pt, closed bool) {
 // one path.
 func (p *player) lineTo(q pt) {
 	m := p.matrix()
-	a, b := apply(m, p.dc.cur), apply(m, q)
+	a, b := m.Apply(p.dc.cur), m.Apply(q)
 	p.dc.cur = q
 	if !p.charge(1) {
 		return
@@ -850,7 +850,7 @@ func (p *player) mapOps(ops []typeset.PathOp) []typeset.PathOp {
 	for i, op := range ops {
 		out[i].Kind = op.Kind
 		for k := range 3 {
-			out[i].P[k] = apply(m, op.P[k])
+			out[i].P[k] = m.Apply(op.P[k])
 		}
 	}
 	return out
@@ -1010,24 +1010,24 @@ func (p *player) polyDraw(pts []pt, types []byte) {
 		t := types[i]
 		switch t &^ closeFigure {
 		case moveTo:
-			ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{apply(m, pts[i])}})
+			ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{m.Apply(pts[i])}})
 			started = true
 		case lineTo:
 			if !started {
-				ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{apply(m, p.dc.cur)}})
+				ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{m.Apply(p.dc.cur)}})
 				started = true
 			}
-			ops = append(ops, typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{apply(m, pts[i])}})
+			ops = append(ops, typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{m.Apply(pts[i])}})
 		case bezierTo:
 			if i+2 >= len(pts) {
 				i = len(pts)
 				continue
 			}
 			if !started {
-				ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{apply(m, p.dc.cur)}})
+				ops = append(ops, typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{m.Apply(p.dc.cur)}})
 				started = true
 			}
-			ops = append(ops, typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{apply(m, pts[i]), apply(m, pts[i+1]), apply(m, pts[i+2])}})
+			ops = append(ops, typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{m.Apply(pts[i]), m.Apply(pts[i+1]), m.Apply(pts[i+2])}})
 			i += 2
 			t = types[i]
 		}

@@ -174,7 +174,7 @@ func (r *reader) place(ts *tableState, el *odf.Element, at *sheet.Anchor, art sh
 		sx, sy := rect.Width/b.Width, rect.Height/b.Height
 		m := lb.lin
 		m.E, m.F = lb.x, lb.y
-		return mul(typeset.Matrix{A: sx, D: sy, E: rect.X - float64(b.X*sx), F: rect.Y - float64(b.Y*sy)}, m)
+		return m.Then(typeset.Matrix{A: sx, D: sy, E: rect.X - float64(b.X*sx), F: rect.Y - float64(b.Y*sy)})
 	}
 	if draw == nil {
 		pic = nil
@@ -196,7 +196,7 @@ func (r *reader) place(ts *tableState, el *odf.Element, at *sheet.Anchor, art sh
 		d.Width, d.Height = lb.w, lb.h
 		d.Painted = &typeset.Rect{X: b.X - lb.x, Y: b.Y - lb.y, Width: b.Width, Height: b.Height}
 		resized := func(rect typeset.Rect) typeset.Matrix {
-			return mul(translation(rect.X, rect.Y), mul(lb.lin, typeset.Matrix{A: rect.Width / lb.w, D: rect.Height / lb.h}))
+			return typeset.Matrix{A: rect.Width / lb.w, D: rect.Height / lb.h}.Then(lb.lin).Then(typeset.Translate(rect.X, rect.Y))
 		}
 		local = resized
 		if pic != nil {
@@ -239,7 +239,7 @@ func drawingField(cf *ctrlField, lb *logicBox, local func(typeset.Rect) typeset.
 			}
 			return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: frags}}
 		}
-		x, y := apply(m, r.X, r.Y)
+		x, y := m.ApplyXY(r.X, r.Y)
 		return typeset.Rect{X: x, Y: y, Width: r.Width * m.A, Height: r.Height * m.D}, wrap(on), wrap(off), true
 	}
 	return df
@@ -583,26 +583,26 @@ func (r *reader) geometryArt(el *odf.Element, paint *shape.Paint, hatch hatchArt
 			paint = nil
 		}
 	}
-	m := translation(x, y)
+	m := typeset.Translate(x, y)
 	if tr := el.A(odf.NSDraw, "transform"); tr != "" {
 		t, ok := parseTransform(tr)
 		if !ok {
 			r.warn("transform", warn.ContentUnsupported, warn.Approximated, "a draw:transform that does not parse is not applied")
 		} else {
-			m = mul(t, m)
+			m = m.Then(t)
 		}
 	}
-	m = mul(translation(dx, dy), m)
+	m = m.Then(typeset.Translate(dx, dy))
 	if g != nil && g.MirrorH != g.MirrorV && (math.Abs(m.B) > turnEpsilon || math.Abs(m.C) > turnEpsilon) {
 		// LibreOffice mirrors a turned custom shape about the page's axis
 		// through its centre, after the turn: the geometry's own mirror,
 		// undone, then mirrored on the page.
-		cx, cy := apply(m, w/2, h/2)
+		cx, cy := m.ApplyXY(w/2, h/2)
 		local, page := typeset.Matrix{A: -1, D: 1, E: w}, typeset.Matrix{A: -1, D: 1, E: 2 * cx}
 		if g.MirrorV {
 			local, page = typeset.Matrix{A: 1, D: -1, F: h}, typeset.Matrix{A: 1, D: -1, F: 2 * cy}
 		}
-		m = mul(page, mul(m, local))
+		m = local.Then(m).Then(page)
 	}
 	pts := outlinePoints(g, m, w, h)
 	pad := 0.0
@@ -670,7 +670,7 @@ func outlinePoints(g *shape.Geometry, m typeset.Matrix, w, h float64) [][2]float
 				case typeset.ClosePath:
 				}
 				for _, p := range op.P[:n] {
-					px, py := apply(m, p.X, p.Y)
+					px, py := m.ApplyXY(p.X, p.Y)
 					pts = append(pts, [2]float64{px, py})
 				}
 			}
@@ -678,7 +678,7 @@ func outlinePoints(g *shape.Geometry, m typeset.Matrix, w, h float64) [][2]float
 	}
 	if len(pts) == 0 {
 		for _, c := range [][2]float64{{0, 0}, {w, 0}, {0, h}, {w, h}} {
-			px, py := apply(m, c[0], c[1])
+			px, py := m.ApplyXY(c[0], c[1])
 			pts = append(pts, [2]float64{px, py})
 		}
 	}
@@ -750,13 +750,13 @@ func (r *reader) transformedPicture(ts *tableState, el *odf.Element, at *sheet.A
 	}
 	x, _ := odf.Length(el.A(odf.NSSVG, "x"))
 	y, _ := odf.Length(el.A(odf.NSSVG, "y"))
-	m = mul(m, translation(x, y))
+	m = typeset.Translate(x, y).Then(m)
 	if at != nil {
-		m = mul(translation(ts.colLeft(at.Column), ts.rowY), m)
+		m = m.Then(typeset.Translate(ts.colLeft(at.Column), ts.rowY))
 	}
 	pts := make([][2]float64, 0, 4)
 	for _, c := range [][2]float64{{0, 0}, {w, 0}, {0, h}, {w, h}} {
-		px, py := apply(m, c[0], c[1])
+		px, py := m.ApplyXY(c[0], c[1])
 		pts = append(pts, [2]float64{px, py})
 	}
 	local := func(ctx context.Context, box typeset.Rect) []typeset.Fragment {

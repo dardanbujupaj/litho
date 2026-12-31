@@ -22,7 +22,7 @@ func paths(frags []typeset.Fragment, m typeset.Matrix, out *[]placedPath) {
 			if t == (typeset.Matrix{}) {
 				t = typeset.Identity
 			}
-			paths(v.Content, then(t, m), out)
+			paths(v.Content, t.Then(m), out)
 		}
 	}
 }
@@ -44,7 +44,7 @@ func (pp placedPath) bounds() typeset.Rect {
 			continue
 		}
 		for _, q := range op.P[:n] {
-			x, y := apply(pp.m, q.X, q.Y)
+			x, y := pp.m.ApplyXY(q.X, q.Y)
 			x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
 		}
 	}

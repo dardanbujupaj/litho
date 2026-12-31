@@ -109,7 +109,7 @@ func (r *renderer) textBBox(pieces []*piece, m typeset.Matrix) bbox {
 			continue
 		}
 		for _, g := range r.pathGlyphs(p) {
-			b.addRect(mul(m, g.m), -g.half, -p.ascent, 2*g.half, p.ascent+p.descent)
+			b.addRect(g.m.Then(m), -g.half, -p.ascent, 2*g.half, p.ascent+p.descent)
 		}
 	}
 	return b

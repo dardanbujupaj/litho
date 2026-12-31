@@ -92,7 +92,7 @@ func finiteOps(ops []typeset.PathOp, tr typeset.Matrix) bool {
 const maxPixelCoordinate = 1 << 22
 
 func apply(m typeset.Matrix, p typeset.Point) (float64, float64) {
-	return float64(m.A*p.X) + float64(m.C*p.Y) + m.E, float64(m.B*p.X) + float64(m.D*p.Y) + m.F
+	return m.ApplyXY(p.X, p.Y)
 }
 
 // fill adds the subpaths of ops to z, each closed.

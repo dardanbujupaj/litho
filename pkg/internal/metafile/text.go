@@ -402,7 +402,7 @@ func (p *player) drawText(ref pt, t textRun, opts uint32, rect *box) {
 	if len(content) == 0 {
 		return
 	}
-	at := apply(m, ref)
+	at := m.Apply(ref)
 	g := typeset.Matrix{
 		A: float64(kx * dir.X), B: float64(kx * dir.Y),
 		C: -float64(k * dir.Y), D: float64(k * dir.X),
@@ -412,14 +412,14 @@ func (p *player) drawText(ref pt, t textRun, opts uint32, rect *box) {
 		return
 	}
 	for _, c := range [4]pt{{X: x0, Y: y0 - asc}, {X: x0 + width, Y: y0 - asc}, {X: x0 + width, Y: y0 + desc}, {X: x0, Y: y0 + desc}} {
-		p.extend(apply(g, c))
+		p.extend(g.Apply(c))
 	}
 	saved := d.clip
 	if opts&etoClipped != 0 && rect != nil && (m.B != 0 || m.C != 0) {
 		p.approximated("turned text is drawn past its clipping rectangle")
 	}
 	if opts&etoClipped != 0 && rect != nil && m.B == 0 && m.C == 0 {
-		a, b := apply(m, pt{X: rect.x0, Y: rect.y0}), apply(m, pt{X: rect.x1, Y: rect.y1})
+		a, b := m.Apply(pt{X: rect.x0, Y: rect.y0}), m.Apply(pt{X: rect.x1, Y: rect.y1})
 		p.intersectClip([]box{{a.X, a.Y, b.X, b.Y}}, false)
 	}
 	if g.A == 1 && g.B == 0 && g.C == 0 && g.D == 1 {

@@ -36,7 +36,7 @@ func (r *renderer) foreign(n *html.Node, st *style, s sink) {
 	if len(frags) == 0 {
 		return
 	}
-	m := mul(mul(inner.pending, translate(x, y)), scale(1/ptPerPx, 1/ptPerPx))
+	m := scale(1/ptPerPx, 1/ptPerPx).Then(typeset.Translate(x, y).Then(inner.pending))
 	r.emitGroup(inner, &typeset.Group{Transform: m, Clip: clip, Opacity: inner.alpha, Content: frags})
 }
 

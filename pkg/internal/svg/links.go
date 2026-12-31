@@ -51,12 +51,12 @@ func (r *renderer) mark(s sink, b bbox, extra *region) {
 	corners := [4]typeset.Point{{X: b.x0, Y: b.y0}, {X: b.x1, Y: b.y0}, {X: b.x0, Y: b.y1}, {X: b.x1, Y: b.y1}}
 	for _, g := range r.opened {
 		for _, c := range corners {
-			g.box.add(apply(s.ctm, c))
+			g.box.add(s.ctm.Apply(c))
 		}
 	}
 	if extra != nil {
 		for _, c := range corners {
-			extra.box.add(apply(s.ctm, c))
+			extra.box.add(s.ctm.Apply(c))
 		}
 	}
 }
@@ -147,7 +147,7 @@ func placeLinks(regions []*region, m typeset.Matrix, vp typeset.Rect) []typeset.
 		}
 		var b bbox
 		for _, c := range [4]typeset.Point{{X: g.box.x0, Y: g.box.y0}, {X: g.box.x1, Y: g.box.y0}, {X: g.box.x0, Y: g.box.y1}, {X: g.box.x1, Y: g.box.y1}} {
-			b.add(apply(m, c))
+			b.add(m.Apply(c))
 		}
 		x0, y0 := max(b.x0, vp.X), max(b.y0, vp.Y)
 		x1, y1 := min(b.x1, vp.X+vp.Width), min(b.y1, vp.Y+vp.Height)

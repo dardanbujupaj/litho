@@ -341,7 +341,7 @@ func (p *painter) chainContent(b *box) {
 		return
 	}
 	x, y := b.contentX()+p.dx, b.contentY()+p.dy
-	g := &typeset.Group{Opacity: 1, Transform: typeset.Matrix{A: 1, D: 1, E: x, F: y}, Content: b.chain.frags}
+	g := &typeset.Group{Opacity: 1, Transform: typeset.Translate(x, y), Content: b.chain.frags}
 	page := p.e.monoPage(y, b.h)
 	tagged := b.chain.flow.tagged && !p.artifact && p.capture == nil && !inLeader(b)
 	if tagged {

@@ -77,7 +77,7 @@ func (o *Outlines) Fragments(ops []typeset.PathOp, frags []typeset.Fragment, lim
 				if t == (typeset.Matrix{}) {
 					t = typeset.Identity
 				}
-				if !walk(f.Content, multiply(t, m)) {
+				if !walk(f.Content, t.Then(m)) {
 					return false
 				}
 			case *typeset.Text:
@@ -89,7 +89,7 @@ func (o *Outlines) Fragments(ops []typeset.PathOp, frags []typeset.Fragment, lim
 				for i := start; i < len(ops); i++ {
 					for k := range ops[i].P {
 						p := ops[i].P[k]
-						ops[i].P[k] = typeset.Point{X: float64(m.A*p.X) + float64(m.C*p.Y) + m.E, Y: float64(m.B*p.X) + float64(m.D*p.Y) + m.F}
+						ops[i].P[k] = m.Apply(p)
 					}
 				}
 			}
@@ -98,18 +98,6 @@ func (o *Outlines) Fragments(ops []typeset.PathOp, frags []typeset.Fragment, lim
 	}
 	ok := walk(frags, typeset.Identity)
 	return ops, ok
-}
-
-// multiply returns the map that applies a, then b.
-func multiply(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(b.A*a.A) + float64(b.C*a.B),
-		B: float64(b.B*a.A) + float64(b.D*a.B),
-		C: float64(b.A*a.C) + float64(b.C*a.D),
-		D: float64(b.B*a.C) + float64(b.D*a.D),
-		E: float64(b.A*a.E) + float64(b.C*a.F) + b.E,
-		F: float64(b.B*a.E) + float64(b.D*a.F) + b.F,
-	}
 }
 
 // Advance returns the advance of glyph i of the run t in points, scaled

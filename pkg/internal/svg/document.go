@@ -471,7 +471,7 @@ func (d *Document) Draw(ctx context.Context, r typeset.Rect) []typeset.Fragment 
 		content = append([]typeset.Fragment{&typeset.Path{Ops: clip, Fill: &typeset.Fill{Color: bg}}}, content...)
 	}
 	return []typeset.Fragment{&typeset.Group{
-		Transform: mul(mul(translate(r.X, r.Y), scale(ptPerPx, ptPerPx)), m),
+		Transform: m.Then(scale(ptPerPx, ptPerPx).Then(typeset.Translate(r.X, r.Y))),
 		Clip:      &typeset.Path{Ops: clip, Fill: &typeset.Fill{}},
 		Opacity:   1,
 		Content:   content,
@@ -500,7 +500,7 @@ func (d *Document) Links(ctx context.Context, r typeset.Rect) []typeset.Link {
 	if !ok || len(rd.links) == 0 || !numeric.Positive(w) || !numeric.Positive(h) {
 		return nil
 	}
-	return placeLinks(rd.links, mul(mul(translate(r.X, r.Y), scale(ptPerPx, ptPerPx)), m), r)
+	return placeLinks(rd.links, m.Then(scale(ptPerPx, ptPerPx).Then(typeset.Translate(r.X, r.Y))), r)
 }
 
 // placed returns the rendering of the drawing for the viewport r, the
@@ -528,7 +528,7 @@ func (d *Document) placed(ctx context.Context, r typeset.Rect) (rendering, types
 		if !ok {
 			return rendering{}, identity, 0, 0, false
 		}
-		m = mul(m, vbm)
+		m = vbm.Then(m)
 	}
 	return rd, m, w, h, true
 }

@@ -335,8 +335,8 @@ func wordReflection(ctx context.Context, src *Source, rf *css.OfficeReflection, 
 	sin, cos := sincosDeg(rf.Dir)
 	dist := float64(radius(rf.Dist)*src.Size) / wordReflectionDist
 	dx, dy := float64(dist*cos), float64(dist*sin)-shift
-	m := mul(translate(dx, dy), skewScale(b, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY))
-	fade := mapRect(b, m)
+	m := skewScale(b, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY).Then(typeset.Translate(dx, dy))
+	fade := m.Bounds(b)
 	area := fade
 	if src.Content != nil {
 		// The glow and the shadow reach past the glyphs: the copy shows
@@ -347,7 +347,7 @@ func wordReflection(ctx context.Context, src *Source, rf *css.OfficeReflection, 
 				whole = union(whole, img.Rect)
 			}
 		}
-		area = mapRect(whole, m)
+		area = m.Bounds(whole)
 		if top := fade.Y; area.Y < top {
 			area.Height -= top - area.Y
 			area.Y = top
@@ -379,7 +379,7 @@ func contentShadow(ctx context.Context, content []typeset.Fragment, bounds types
 			area = union(area, img.Rect)
 		}
 	}
-	res, grid, notes := planArea(mapRect(area, m), sigma, 3*sigma, pixels)
+	res, grid, notes := planArea(m.Bounds(area), sigma, 3*sigma, pixels)
 	if res.W == 0 {
 		return nil, notes, nil
 	}

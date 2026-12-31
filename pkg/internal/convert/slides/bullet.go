@@ -524,8 +524,8 @@ func (b *builder) officeOutline(t *typeset.Text, scale float64, shape symbolfont
 	}
 	if sil := silhouetteOf([]typeset.Fragment{drawn}, typeset.Identity); sil != nil {
 		w, h := (shape.Right-shape.Left)*t.Size, (shape.Top-shape.Bottom)*t.Size
-		m := then(translate(-sil.bounds.X, -sil.bounds.Y), typeset.Matrix{A: w / sil.bounds.Width, D: h / sil.bounds.Height})
-		drawn.Ops = mapOps(ops, then(m, translate(t.Origin.X+float64(shape.Left*t.Size), t.Origin.Y-float64(shape.Top*t.Size))))
+		m := typeset.Translate(-sil.bounds.X, -sil.bounds.Y).Then(typeset.Matrix{A: w / sil.bounds.Width, D: h / sil.bounds.Height})
+		drawn.Ops = mapOps(ops, m.Then(typeset.Translate(t.Origin.X+float64(shape.Left*t.Size), t.Origin.Y-float64(shape.Top*t.Size))))
 	}
 	return drawn
 }

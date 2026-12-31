@@ -51,7 +51,7 @@ func parseTransform(s string) (typeset.Matrix, bool) {
 		if !ok {
 			return identity, false
 		}
-		m = mul(m, t)
+		m = t.Then(m)
 		sc.skipSep()
 	}
 	return m, true
@@ -69,9 +69,9 @@ func transformFunc(name string, a []float64) (typeset.Matrix, bool) {
 	case "translate":
 		switch len(a) {
 		case 1:
-			return translate(a[0], 0), true
+			return typeset.Translate(a[0], 0), true
 		case 2:
-			return translate(a[0], a[1]), true
+			return typeset.Translate(a[0], a[1]), true
 		}
 	case "scale":
 		switch len(a) {
@@ -87,7 +87,7 @@ func transformFunc(name string, a []float64) (typeset.Matrix, bool) {
 		c, s := detmath.Cos(rad(a[0])), detmath.Sin(rad(a[0]))
 		r := typeset.Matrix{A: c, B: s, C: -s, D: c}
 		if len(a) == 3 {
-			r = mul(translate(a[1], a[2]), mul(r, translate(-a[1], -a[2])))
+			r = typeset.Translate(-a[1], -a[2]).Then(r).Then(typeset.Translate(a[1], a[2]))
 		}
 		return r, true
 	case "skewX":
@@ -258,10 +258,10 @@ func (t *transforms) matrix(units css.Units, x, y, w, h, center float64) (m type
 			fns = append(fns, f)
 		}
 	}
-	m = translate(ox, oy)
+	m = typeset.Translate(ox, oy)
 	if flat {
 		for _, f := range fns {
-			m = mul(m, matrix.Function(f, r))
+			m = matrix.Function(f, r).Then(m)
 		}
 	} else {
 		full := matrix.Of2D(m)
@@ -274,14 +274,14 @@ func (t *transforms) matrix(units css.Units, x, y, w, h, center float64) (m type
 		if m, ok = matrix.Project(full, r); !ok {
 			return typeset.Matrix{}, tilted
 		}
-		m = mul(m, translate(ox, oy))
+		m = typeset.Translate(ox, oy).Then(m)
 	}
 	// Package css computes in points: only the translation has a unit.
 	m.E, m.F = m.E/ptPerPx, m.F/ptPerPx
 	if t.stated {
-		m = mul(m, t.attr)
+		m = t.attr.Then(m)
 	}
-	return mul(m, translate(-ox/ptPerPx, -oy/ptPerPx)), tilted
+	return typeset.Translate(-ox/ptPerPx, -oy/ptPerPx).Then(m), tilted
 }
 
 // place returns the matrix of the transforms of st, which has some, on the

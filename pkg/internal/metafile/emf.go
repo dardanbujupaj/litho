@@ -450,7 +450,7 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 			return
 		}
 		m := p.matrix()
-		a := apply(m, q)
+		a := m.Apply(q)
 		p.paint(&typeset.Path{Ops: rectOps(box{a.X, a.Y, a.X + 1, a.Y + 1}), Fill: &typeset.Fill{Color: p.color(c)}})
 	case emrSetMapMode:
 		if v := r.u32(8); v >= mmText && v <= mmAnisotropic {
@@ -489,7 +489,7 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 			return
 		}
 		m := p.matrix()
-		a, c := apply(m, pt{X: b.x0, Y: b.y0}), apply(m, pt{X: b.x1, Y: b.y1})
+		a, c := m.Apply(pt{X: b.x0, Y: b.y0}), m.Apply(pt{X: b.x1, Y: b.y1})
 		p.intersectClip([]box{{a.X, a.Y, c.X, c.Y}}, typ == emrExcludeClipRect)
 	case emrExtSelectClipRgn:
 		n, mode := r.u32(8), r.u32(12)
@@ -972,7 +972,7 @@ func (p *player) blit(a blitArgs) {
 		return
 	}
 	for _, q := range [4]pt{{}, {X: 1}, {Y: 1}, {X: 1, Y: 1}} {
-		p.extend(apply(g, q))
+		p.extend(g.Apply(q))
 	}
 	var frag typeset.Fragment
 	if g.B == 0 && g.C == 0 && g.A > 0 && g.D > 0 {
@@ -1211,9 +1211,9 @@ func (p *player) gradientFill(r *rec) {
 		if ops == nil {
 			return
 		}
-		from, to := apply(m, va.at), apply(m, pt{X: vb.at.X, Y: va.at.Y})
+		from, to := m.Apply(va.at), m.Apply(pt{X: vb.at.X, Y: va.at.Y})
 		if mode == 1 {
-			to = apply(m, pt{X: va.at.X, Y: vb.at.Y})
+			to = m.Apply(pt{X: va.at.X, Y: vb.at.Y})
 		}
 		if from == to {
 			p.paint(&typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: va.c}})

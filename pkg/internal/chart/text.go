@@ -636,8 +636,7 @@ func reaches(box typeset.Rect, m typeset.Matrix, shown typeset.Rect) bool {
 	if m != (typeset.Matrix{}) {
 		x0, y0, x1, y1 = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 		for _, p := range [4][2]float64{{box.X, box.Y}, {box.X + box.Width, box.Y}, {box.X, box.Y + box.Height}, {box.X + box.Width, box.Y + box.Height}} {
-			x := float64(m.A*p[0]) + float64(m.C*p[1]) + m.E
-			y := float64(m.B*p[0]) + float64(m.D*p[1]) + m.F
+			x, y := m.ApplyXY(p[0], p[1])
 			x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
 		}
 	}

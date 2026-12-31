@@ -283,7 +283,7 @@ func glow(ctx context.Context, src *Source, g *css.OfficeGlow, rules *Rules, pix
 // position, positions taken along the extent of the mapped bounds.
 func reflection(ctx context.Context, src *Source, r *css.OfficeReflection, pixels *effect.Page) (typeset.Fragment, Notes, error) {
 	m := reflectionMatrix(r, src.Bounds)
-	b := mapRect(src.Bounds, m)
+	b := m.Bounds(src.Bounds)
 	return reflect(ctx, src, r, m, b, b, pixels)
 }
 
@@ -349,7 +349,7 @@ func reflect(ctx context.Context, src *Source, r *css.OfficeReflection, m typese
 // when there is no area to draw. The notes say when a cap lowered the
 // resolution.
 func cover(ctx context.Context, paths []effect.Path, area typeset.Rect, m typeset.Matrix, sigma, pad float64, pixels *effect.Page) (*effect.Surface, Notes, error) {
-	return coverArea(ctx, paths, mapRect(area, m), m, sigma, pad, pixels)
+	return coverArea(ctx, paths, m.Bounds(area), m, sigma, pad, pixels)
 }
 
 // coverArea is [cover] over area, in page points already.
@@ -364,7 +364,7 @@ func coverArea(ctx context.Context, paths []effect.Path, area typeset.Rect, m ty
 	}
 	k := grid.Scale
 	// Page points to pixels: m, then less the grid's origin, times k.
-	tr := mul(typeset.Matrix{A: k, D: k, E: float64(-grid.X * k), F: float64(-grid.Y * k)}, m)
+	tr := m.Then(typeset.Matrix{A: k, D: k, E: float64(-grid.X * k), F: float64(-grid.Y * k)})
 	if err := effect.Fill(ctx, s, paths, tr); err != nil {
 		s.Release()
 		return nil, Notes{}, err
@@ -439,11 +439,6 @@ func offset(dist, dir float64) (float64, float64) {
 	return float64(d * c), float64(d * s)
 }
 
-// translate returns the move by (dx, dy).
-func translate(dx, dy float64) typeset.Matrix {
-	return typeset.Matrix{A: 1, D: 1, E: dx, F: dy}
-}
-
 // factor returns a scale factor within [-maxScale, maxScale], 1 for a
 // value that is not finite.
 func factor(v float64) float64 {
@@ -460,34 +455,6 @@ func tanDeg(deg float64) float64 {
 	}
 	s, c := sincosDeg(min(max(deg, -maxSkew), maxSkew))
 	return s / c
-}
-
-// mul returns the map that applies b, then a.
-func mul(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.C*b.B),
-		B: float64(a.B*b.A) + float64(a.D*b.B),
-		C: float64(a.A*b.C) + float64(a.C*b.D),
-		D: float64(a.B*b.C) + float64(a.D*b.D),
-		E: float64(a.A*b.E) + float64(a.C*b.F) + a.E,
-		F: float64(a.B*b.E) + float64(a.D*b.F) + a.F,
-	}
-}
-
-// apply maps p by m.
-func apply(m typeset.Matrix, x, y float64) (float64, float64) {
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
-}
-
-// mapRect returns the bounds of r mapped by m.
-func mapRect(r typeset.Rect, m typeset.Matrix) typeset.Rect {
-	x0, y0 := math.Inf(1), math.Inf(1)
-	x1, y1 := math.Inf(-1), math.Inf(-1)
-	for _, p := range [4][2]float64{{r.X, r.Y}, {r.X + r.Width, r.Y}, {r.X, r.Y + r.Height}, {r.X + r.Width, r.Y + r.Height}} {
-		x, y := apply(m, p[0], p[1])
-		x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
-	}
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }
 
 // pathBounds returns the bounds of the points of paths, strokes grown by

@@ -233,7 +233,7 @@ func (r *renderer) shading(p paint, st *style, box bbox) (*typeset.Shading, *pai
 			// units: the gradient is not drawn (SVG 1.1, 7.11).
 			return nil, nil, true
 		}
-		m = mul(typeset.Matrix{A: w, D: h, E: box.x0, F: box.y0}, m)
+		m = m.Then(typeset.Matrix{A: w, D: h, E: box.x0, F: box.y0})
 		lc = st.lc(1, 1)
 	}
 	if !invertible(m) {
@@ -412,7 +412,7 @@ func (r *renderer) clipPath(id string, box func() bbox, seen []*html.Node) ([]cl
 		if !b.hasArea() {
 			return nil, true
 		}
-		m = mul(typeset.Matrix{A: b.x1 - b.x0, D: b.y1 - b.y0, E: b.x0, F: b.y0}, m)
+		m = m.Then(typeset.Matrix{A: b.x1 - b.x0, D: b.y1 - b.y0, E: b.x0, F: b.y0})
 	}
 	var members []clipMember
 	for c := cp.FirstChild; c != nil; c = c.NextSibling {
@@ -523,7 +523,7 @@ func (r *renderer) clipChild(c *html.Node, m typeset.Matrix) (clipMember, bool) 
 		us := r.styleOf(el)
 		ux := r.length(el, "x", us, axisX, 0)
 		uy := r.length(el, "y", us, axisY, 0)
-		local = mul(r.transformOf(el, us), translate(ux, uy))
+		local = typeset.Translate(ux, uy).Then(r.transformOf(el, us))
 		es = r.computeStyle(t, us)
 		el = t
 	}
@@ -536,7 +536,7 @@ func (r *renderer) clipChild(c *html.Node, m typeset.Matrix) (clipMember, bool) 
 	if !es.displayed {
 		return clipMember{}, false
 	}
-	local = mul(local, r.transformOf(el, es))
+	local = r.transformOf(el, es).Then(local)
 	var g []typeset.PathOp
 	rule := es.clipRule
 	if el.Data == "text" {
@@ -548,7 +548,7 @@ func (r *renderer) clipChild(c *html.Node, m typeset.Matrix) (clipMember, bool) 
 	if len(g) == 0 {
 		return clipMember{}, false
 	}
-	cm := mul(m, local)
+	cm := local.Then(m)
 	r.clipOutside(es)
 	return clipMember{ops: transformOps(g, cm), rule: rule, clip: es.clipPath, m: cm, box: opsBBox(g)}, true
 }
@@ -610,7 +610,7 @@ func (r *renderer) useBBox(n *html.Node, st *style, m typeset.Matrix) bbox {
 	}
 	r.boxing[t] = true
 	defer delete(r.boxing, t)
-	m = mul(m, translate(r.length(n, "x", st, axisX, 0), r.length(n, "y", st, axisY, 0)))
+	m = typeset.Translate(r.length(n, "x", st, axisX, 0), r.length(n, "y", st, axisY, 0)).Then(m)
 	if t.Data != "symbol" && t.Data != "svg" {
 		return r.childBBox(t, st, m)
 	}
@@ -628,7 +628,7 @@ func (r *renderer) viewportBBox(v viewport, m typeset.Matrix) bbox {
 		return bbox{}
 	}
 	defer leave()
-	return r.childrenBBox(v.n, v.st, mul(mul(m, translate(v.x, v.y)), vm))
+	return r.childrenBBox(v.n, v.st, vm.Then(typeset.Translate(v.x, v.y).Then(m)))
 }
 
 // childrenBBox returns the bounding box of the children of n, styled st.
@@ -655,7 +655,7 @@ func (r *renderer) childBBox(c *html.Node, parent *style, m typeset.Matrix) bbox
 	if !cs.displayed {
 		return bbox{}
 	}
-	return r.bboxOf(c, cs, mul(m, r.transformOf(c, cs)))
+	return r.bboxOf(c, cs, r.transformOf(c, cs).Then(m))
 }
 
 // pointsOf returns how many points an operator of kind k uses.

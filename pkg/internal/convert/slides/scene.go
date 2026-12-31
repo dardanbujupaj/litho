@@ -380,7 +380,7 @@ func (b *builder) textBevel(s *Shape, txt *textResult, box typeset.Rect) (bands 
 				if t == (typeset.Matrix{}) {
 					t = typeset.Identity
 				}
-				walk(f.Content, then(t, m))
+				walk(f.Content, t.Then(m))
 			case *typeset.Text:
 				// A run painted with a gradient is invisible text followed by
 				// the shading that fills its outlines ([css.OfficeTextPaint]).

@@ -48,7 +48,7 @@ func (p *painter) embedded(b *box, box typeset.Rect) {
 		content = adoptAll(content, parent, 0)
 	}
 	clip := &typeset.Path{Ops: rectOps(typeset.Rect{Width: view.Width, Height: view.Height}), Fill: &typeset.Fill{}}
-	var f typeset.Fragment = &typeset.Group{Opacity: 1, Transform: typeset.Matrix{A: 1, D: 1, E: view.X, F: view.Y}, Clip: clip, Content: content}
+	var f typeset.Fragment = &typeset.Group{Opacity: 1, Transform: typeset.Translate(view.X, view.Y), Clip: clip, Content: content}
 	if turn != nil {
 		f = &typeset.Group{Opacity: 1, Transform: *turn, Content: []typeset.Fragment{f}}
 	}

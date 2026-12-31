@@ -239,7 +239,7 @@ func (p *pageWriter) paintPaper(start int) {
 // [pageWriter.paper], under the transform in force.
 func (p *pageWriter) onPaper(ctx context.Context, g *Group) error {
 	b := newBounds()
-	if _, err := p.bounds(ctx, &b, g.Content, Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y}); err != nil {
+	if _, err := p.bounds(ctx, &b, g.Content, Translate(p.off.X, p.off.Y)); err != nil {
 		return err
 	}
 	if !(b.x1 >= b.x0 && b.y1 >= b.y0) {

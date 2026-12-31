@@ -33,7 +33,7 @@ func TestParse_FrameSizesThePicture(t *testing.T) {
 	if !ok || g.Clip == nil {
 		t.Fatalf("Draw = %#v, want one clipped group", frags)
 	}
-	if got := apply(g.Transform, pt{X: 200, Y: 100}); !near(got.X, 410) || !near(got.Y, 70) {
+	if got := g.Transform.Apply(pt{X: 200, Y: 100}); !near(got.X, 410) || !near(got.Y, 70) {
 		t.Errorf("the frame's far corner lands at %v, want (410, 70)", got)
 	}
 }

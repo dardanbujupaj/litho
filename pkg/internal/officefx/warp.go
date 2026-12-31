@@ -208,10 +208,10 @@ func (wp *warper) collect(ctx context.Context, frags []typeset.Fragment, m types
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			y := mapPoint(m, v.Origin)
+			y := m.Apply(v.Origin)
 			wp.runs = append(wp.runs, &warpRun{t: v, m: m, baseline: y.Y})
 		case *typeset.Group:
-			if err := wp.collect(ctx, v.Content, mul(m, groupTransform(v))); err != nil {
+			if err := wp.collect(ctx, v.Content, groupTransform(v).Then(m)); err != nil {
 				return err
 			}
 		}
@@ -263,13 +263,13 @@ func (wp *warper) prepare(ctx context.Context) error {
 			ops = wp.outlines.Glyph(ops[:0], r.t, gi)
 			if len(ops) == 0 {
 				// A blank glyph has no ink, but its advance spans the line.
-				x := mapPoint(r.m, typeset.Point{X: r.t.Origin.X + float64(r.t.Glyphs[gi].X*runHScale(r.t)), Y: r.t.Origin.Y})
+				x := r.m.Apply(typeset.Point{X: r.t.Origin.X + float64(r.t.Glyphs[gi].X*runHScale(r.t)), Y: r.t.Origin.Y})
 				lt.blank = append(lt.blank, x.X, x.X+float64(wp.outlines.Advance(r.t, gi)*r.m.A))
 				continue
 			}
 			for _, op := range ops {
 				for _, p := range op.P[:opPoints(op.Kind)] {
-					lt.addInk(mapPoint(r.m, p))
+					lt.addInk(r.m.Apply(p))
 				}
 			}
 		}
@@ -352,7 +352,7 @@ func (wp *warper) placeOnPath(i int) {
 		glyphs += len(r.t.Glyphs)
 		pl.glyphs = slices.Grow(pl.glyphs, len(r.t.Glyphs))
 		for gi := range r.t.Glyphs {
-			x := mapPoint(r.m, typeset.Point{X: r.t.Origin.X + float64(r.t.Glyphs[gi].X*runHScale(r.t)), Y: r.t.Origin.Y})
+			x := r.m.Apply(typeset.Point{X: r.t.Origin.X + float64(r.t.Glyphs[gi].X*runHScale(r.t)), Y: r.t.Origin.Y})
 			adv := float64(wp.outlines.Advance(r.t, gi) * r.m.A)
 			pl.glyphs = append(pl.glyphs, pathGlyph{r: r, x: x.X, adv: adv})
 			pl.x0, pl.x1 = min(pl.x0, x.X), max(pl.x1, x.X+adv)
@@ -444,7 +444,7 @@ func (wp *warper) produce(ctx context.Context, frags []typeset.Fragment, m types
 		case *typeset.Image:
 			wp.effects = true
 		case *typeset.Group:
-			content, err := wp.produce(ctx, v.Content, mul(m, groupTransform(v)))
+			content, err := wp.produce(ctx, v.Content, groupTransform(v).Then(m))
 			if err != nil {
 				return nil, err
 			}
@@ -495,14 +495,14 @@ func (wp *warper) text(r *warpRun) []typeset.Fragment {
 func (wp *warper) textOnPath(r *warpRun, lt *laneText) []typeset.Fragment {
 	out := make([]typeset.Fragment, 0, len(r.t.Glyphs))
 	for gi := range r.t.Glyphs {
-		x := mapPoint(r.m, typeset.Point{X: r.t.Origin.X + float64(r.t.Glyphs[gi].X*runHScale(r.t)), Y: r.t.Origin.Y})
+		x := r.m.Apply(typeset.Point{X: r.t.Origin.X + float64(r.t.Glyphs[gi].X*runHScale(r.t)), Y: r.t.Origin.Y})
 		c := lt.cell(x.X+float64(wp.outlines.Advance(r.t, gi)*r.m.A/2), r.baseline)
 		if c == nil {
 			continue
 		}
 		one := *r.t
 		one.SliceGlyphs(gi, gi+1)
-		out = append(out, &typeset.Group{Transform: mul(c.m, r.m), Opacity: 1, Content: []typeset.Fragment{&one}})
+		out = append(out, &typeset.Group{Transform: r.m.Then(c.m), Opacity: 1, Content: []typeset.Fragment{&one}})
 	}
 	return out
 }
@@ -594,11 +594,11 @@ func (wp *warper) mapOnPath(ops []typeset.PathOp, m typeset.Matrix, lt *laneText
 				wp.capped = true
 				return nil
 			}
-			full := mul(c.m, m)
+			full := m.Then(c.m)
 			for _, op := range sub {
 				o := op
 				for j := range opPoints(op.Kind) {
-					o.P[j] = mapPoint(full, op.P[j])
+					o.P[j] = full.Apply(op.P[j])
 				}
 				out = append(out, o)
 			}
@@ -658,7 +658,7 @@ func (wp *warper) mapEnvelope(out, ops []typeset.PathOp, m typeset.Matrix, lt *l
 	for _, op := range ops {
 		var p [3]typeset.Point
 		for j := range opPoints(op.Kind) {
-			p[j] = mapPoint(m, op.P[j])
+			p[j] = m.Apply(op.P[j])
 		}
 		switch op.Kind {
 		case typeset.MoveTo:
@@ -729,7 +729,7 @@ func opsCentre(ops []typeset.PathOp, m typeset.Matrix) (float64, float64) {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
 		for _, p := range op.P[:opPoints(op.Kind)] {
-			q := mapPoint(m, p)
+			q := m.Apply(p)
 			x0, y0, x1, y1 = min(x0, q.X), min(y0, q.Y), max(x1, q.X), max(y1, q.Y)
 		}
 	}
@@ -746,11 +746,6 @@ func groupTransform(g *typeset.Group) typeset.Matrix {
 		return typeset.Identity
 	}
 	return g.Transform
-}
-
-// mapPoint returns p mapped through m, each product rounded on its own.
-func mapPoint(m typeset.Matrix, p typeset.Point) typeset.Point {
-	return typeset.Point{X: float64(m.A*p.X) + float64(m.C*p.Y) + m.E, Y: float64(m.B*p.X) + float64(m.D*p.Y) + m.F}
 }
 
 // runHScale returns the horizontal scale t draws at, 1 for none.

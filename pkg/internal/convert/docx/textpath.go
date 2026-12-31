@@ -132,7 +132,7 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 					}
 				}
 				if x := (width - l.Width) / 2; x != 0 || y != 0 {
-					line = mapOps(line, typeset.Matrix{A: 1, D: 1, E: x, F: y})
+					line = mapOps(line, typeset.Translate(x, y))
 				}
 				ops = append(ops, line...)
 				if i < len(lines)-1 {
@@ -154,7 +154,7 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 		}
 		var out []typeset.Fragment
 		if shadow != nil {
-			sh := mapOps(ops, typeset.Matrix{A: 1, D: 1, E: shadowDX, F: shadowDY})
+			sh := mapOps(ops, typeset.Translate(shadowDX, shadowDY))
 			out = append(out, shape.Fill(sh, r, shape.Paint{Kind: shape.PaintSolid, Color: *shadow})...)
 		}
 		return append(out, ss.PaintOps(ops, r)...)
@@ -216,7 +216,7 @@ func (d *document) warpTextPath(ctx context.Context, lines []text.Line, width fl
 				// outline and kept as text, which takes a colour.
 				c := *t
 				c.Color = typeset.Black
-				frags = append(frags, &typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, E: x, F: y}, Opacity: 1, Content: []typeset.Fragment{&c}})
+				frags = append(frags, &typeset.Group{Transform: typeset.Translate(x, y), Opacity: 1, Content: []typeset.Fragment{&c}})
 			}
 		}
 		y += l.Descent + l.LineGap
@@ -245,7 +245,7 @@ func (d *document) warpTextPath(ctx context.Context, lines []text.Line, width fl
 				if gt == (typeset.Matrix{}) {
 					gt = typeset.Identity
 				}
-				walk(v.Content, compose(m, gt))
+				walk(v.Content, gt.Then(m))
 			}
 		}
 	}

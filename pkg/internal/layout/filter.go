@@ -186,7 +186,7 @@ func (e *engine) filterWindow(band *typeset.Rect, p int) *typeset.Rect {
 	}
 	onPage := typeset.Identity
 	for i := range levels {
-		onPage = mul(onPage, levels[i].transform())
+		onPage = levels[i].transform().Then(onPage)
 	}
 	fromPage, ok := invertMatrix(onPage)
 	if !ok {
@@ -200,7 +200,7 @@ func (e *engine) filterWindow(band *typeset.Rect, p int) *typeset.Rect {
 		X: -pb.Margin[css.Left] - pb.Bleed, Y: e.pageTop(p) - pb.Margin[css.Top] - slack,
 		Width: pb.Width + 2*pb.Bleed, Height: pb.Height + 2*slack,
 	}
-	w := boundsOf(fromPage, page)
+	w := fromPage.Bounds(page)
 	if !numeric.Finite(w.X) || !numeric.Finite(w.Y) || !numeric.Finite(w.Width) || !numeric.Finite(w.Height) {
 		return nil
 	}

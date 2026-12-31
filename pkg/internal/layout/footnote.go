@@ -952,7 +952,7 @@ func (e *engine) assembleNotes(pg *typeset.Page, k int, pb PageBox, used map[*ty
 		top += r.SpaceAbove + r.Thickness + r.SpaceBelow
 	}
 	g := &typeset.Group{
-		Transform: typeset.Matrix{A: 1, D: 1, E: pb.Margin[css.Left], F: top - fp.shift()},
+		Transform: typeset.Translate(pb.Margin[css.Left], top-fp.shift()),
 		Opacity:   1,
 		Content:   frags,
 	}
@@ -964,7 +964,7 @@ func (e *engine) assembleNotes(pg *typeset.Page, k int, pb PageBox, used map[*ty
 	pg.Content = append(pg.Content, g)
 	if r := pb.FootnoteRule; fp.split != nil && r != nil && r.Notice != nil && len(r.Notice.Content) > 0 {
 		pg.Content = append(pg.Content, &typeset.Group{
-			Transform: typeset.Matrix{A: 1, D: 1, E: pb.Margin[css.Left], F: top - fp.shift() + fp.cut},
+			Transform: typeset.Translate(pb.Margin[css.Left], top-fp.shift()+fp.cut),
 			Opacity:   1,
 			Content:   slices.Clone(r.Notice.Content),
 		})

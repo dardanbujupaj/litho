@@ -34,7 +34,7 @@ func TestParseTransform(t *testing.T) {
 			if !ok {
 				return
 			}
-			x, y := apply(m, 10, 0)
+			x, y := m.ApplyXY(10, 0)
 			if math.Abs(x-tc.x) > 1e-6 || math.Abs(y-tc.y) > 1e-6 {
 				t.Errorf("(10, 0) maps to (%v, %v), want (%v, %v)", x, y, tc.x, tc.y)
 			}

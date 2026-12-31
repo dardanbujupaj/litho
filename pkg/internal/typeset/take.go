@@ -250,7 +250,7 @@ type bounds struct{ x0, y0, x1, y1 float64 }
 
 // point adds (x, y) under t.
 func (b *bounds) point(t Matrix, x, y float64) {
-	px, py := float64(t.A*x)+float64(t.C*y)+t.E, float64(t.B*x)+float64(t.D*y)+t.F
+	px, py := t.ApplyXY(x, y)
 	if !numeric.Finite(px) || !numeric.Finite(py) {
 		return
 	}

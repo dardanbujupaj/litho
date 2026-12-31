@@ -98,7 +98,7 @@ func (b *builder) shape(s *Shape, m typeset.Matrix, parent *typeset.StructElem) 
 			child = box
 		}
 		sx, sy := box.Width/child.Width, box.Height/child.Height
-		inner := then(sm, m)
+		inner := sm.Then(m)
 		elem := parent
 		if s.Alt != "" && parent != nil {
 			elem = &typeset.StructElem{}
@@ -119,7 +119,7 @@ func (b *builder) shape(s *Shape, m typeset.Matrix, parent *typeset.StructElem) 
 		}
 		out = group(sm, frags)
 	}
-	b.link(s, then(sm, m), box, parent)
+	b.link(s, sm.Then(m), box, parent)
 	return out
 }
 
@@ -264,7 +264,7 @@ func (b *builder) link(s *Shape, m typeset.Matrix, box typeset.Rect, parent *typ
 	if box.Width <= 0 || box.Height <= 0 {
 		return
 	}
-	l := typeset.Link{Rect: transformRect(m, box)}
+	l := typeset.Link{Rect: m.Bounds(box)}
 	switch {
 	case s.Href != "":
 		l.URI = s.Href
@@ -389,8 +389,8 @@ func (b *builder) geometry(s *Shape, m typeset.Matrix, parent *typeset.StructEle
 		if upright {
 			// The level text moves with its rectangle's center alone.
 			cx, cy := level.X+float64(level.Width/2), level.Y+float64(level.Height/2)
-			x, y := apply(sm, cx, cy)
-			tm = translate(x-cx, y-cy)
+			x, y := sm.ApplyXY(cx, cy)
+			tm = typeset.Translate(x-cx, y-cy)
 		}
 		ts := b.charged(b.textSolid(s, txt, box))
 		tb, faceClip := b.textBevel(s, txt, box)
@@ -403,13 +403,13 @@ func (b *builder) geometry(s *Shape, m typeset.Matrix, parent *typeset.StructEle
 		out = append(out, tb...)
 		out = append(out, ts.Over...)
 		for _, l := range txt.links {
-			l.Rect = transformRect(then(tm, m), l.Rect)
+			l.Rect = tm.Then(m).Bounds(l.Rect)
 			b.links = append(b.links, l)
 		}
 		parent.Kids = append(parent.Kids, txt.structure...)
 	}
 	out = append(out, sol.Over...)
-	b.link(s, then(sm, m), box, parent)
+	b.link(s, sm.Then(m), box, parent)
 	return out
 }
 

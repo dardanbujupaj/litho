@@ -135,7 +135,7 @@ func TestWarpText_SetsGlyphsOnAPath(t *testing.T) {
 				t.Errorf("fit %v glyph %d: %d glyphs, invisible %v", fit, i, len(tx.Glyphs), tx.Invisible)
 			}
 			// The glyph's baseline lies pathOffset ems below the path.
-			y := mapPoint(g.Transform, typeset.Point{X: 10, Y: 100}).Y
+			y := g.Transform.Apply(typeset.Point{X: 10, Y: 100}).Y
 			if want := 30 + pathOffset*10*k; math.Abs(y-want) > 1e-9 {
 				t.Errorf("fit %v glyph %d: baseline at %v, want %v", fit, i, y, want)
 			}
@@ -216,8 +216,8 @@ func TestWarpText_SetsLinesOutsideTheirPath(t *testing.T) {
 		}
 		for line := range 2 {
 			y := 100 + 12*float64(line)
-			a := mapPoint(out[2*line].(*typeset.Group).Transform, typeset.Point{X: 13, Y: y})
-			b := mapPoint(out[2*line+1].(*typeset.Group).Transform, typeset.Point{X: 19, Y: y})
+			a := out[2*line].(*typeset.Group).Transform.Apply(typeset.Point{X: 13, Y: y})
+			b := out[2*line+1].(*typeset.Group).Transform.Apply(typeset.Point{X: 19, Y: y})
 			r[line] = math.Hypot(a.X-50, a.Y-50)
 			gap[line] = math.Hypot(b.X-a.X, b.Y-a.Y)
 		}

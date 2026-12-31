@@ -240,14 +240,14 @@ func (r *Rules) SoftFade(ctx context.Context, g Grid, cov *effect.Surface, rad f
 //     the skew then the scale rms 0.38 levels (at most 1.3) over the
 //     bitmap, unshifted; against the scale then the skew 10.05 (48.8).
 func shadowMatrix(sh *css.OfficeShadow, b typeset.Rect) typeset.Matrix {
-	return mul(translate(offset(sh.Dist, sh.Dir)), skewScale(b, sh.Align, sh.SX, sh.SY, sh.KX, sh.KY))
+	return skewScale(b, sh.Align, sh.SX, sh.SY, sh.KX, sh.KY).Then(typeset.Translate(offset(sh.Dist, sh.Dir)))
 }
 
 // reflectionMatrix returns the map of a reflection rf of a source whose
 // bounds are b, as [shadowMatrix] maps a shadow (ECMA-376 Part 1,
 // 20.1.8.50 reflection).
 func reflectionMatrix(rf *css.OfficeReflection, b typeset.Rect) typeset.Matrix {
-	return mul(translate(offset(rf.Dist, rf.Dir)), skewScale(b, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY))
+	return skewScale(b, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY).Then(typeset.Translate(offset(rf.Dist, rf.Dir)))
 }
 
 // skewScale returns the map that skews by kx and ky degrees, then scales
@@ -258,7 +258,7 @@ func skewScale(b typeset.Rect, align css.RectAlign, sx, sy, kx, ky float64) type
 	px, py := b.X+float64(unit(align.X)*b.Width), b.Y+float64(unit(align.Y)*b.Height)
 	// x' = sx (x + tx y), y' = sy (ty x + y), about (px, py).
 	m := typeset.Matrix{A: sx, B: float64(sy * ty), C: float64(sx * tx), D: sy}
-	return mul(translate(px, py), mul(m, translate(-px, -py)))
+	return typeset.Translate(-px, -py).Then(m).Then(typeset.Translate(px, py))
 }
 
 // FadeLine returns where a reflection's fade starts and ends in page
@@ -289,9 +289,4 @@ func abs(v float64) float64 {
 // Grow returns r grown by d on every side.
 func Grow(r typeset.Rect, d float64) typeset.Rect {
 	return typeset.Rect{X: r.X - d, Y: r.Y - d, Width: r.Width + 2*d, Height: r.Height + 2*d}
-}
-
-// MapRect returns the bounds of r mapped by m.
-func MapRect(r typeset.Rect, m typeset.Matrix) typeset.Rect {
-	return mapRect(r, m)
 }

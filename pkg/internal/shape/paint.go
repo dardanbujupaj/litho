@@ -323,7 +323,7 @@ const MaxTileCells = 1 << 20
 func Tiled(area, cell typeset.Rect, content []typeset.Fragment) *typeset.Path {
 	return &typeset.Path{Ops: RectOps(area), Fill: &typeset.Fill{Tiling: &typeset.Tiling{
 		Content: content, Width: cell.Width, Height: cell.Height, XStep: cell.Width, YStep: cell.Height,
-		Transform: typeset.Matrix{A: 1, D: 1, E: cell.X, F: cell.Y},
+		Transform: typeset.Translate(cell.X, cell.Y),
 	}}}
 }
 
@@ -553,7 +553,7 @@ func lineTiling(box typeset.Rect, lp linePattern, stroke *typeset.Stroke) *types
 	return &typeset.Tiling{
 		Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &st}},
 		Width:   side, Height: side, XStep: side, YStep: side,
-		Transform: typeset.Matrix{A: 1, D: 1, E: box.X, F: box.Y},
+		Transform: typeset.Translate(box.X, box.Y),
 	}
 }
 

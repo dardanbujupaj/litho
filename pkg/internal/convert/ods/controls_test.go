@@ -78,15 +78,15 @@ func TestRead_FormControls(t *testing.T) {
 					if t == (typeset.Matrix{}) {
 						t = typeset.Matrix{A: 1, D: 1}
 					}
-					walk(v.Content, mul(m, t), clipped || v.Clip != nil)
+					walk(v.Content, t.Then(m), clipped || v.Clip != nil)
 				case *typeset.Path:
 					if v.Fill != nil {
 						fills = append(fills, v.Fill.Color)
 					}
 					if v.Stroke != nil {
 						p0, p2 := v.Ops[0].P[0], v.Ops[2].P[0]
-						x0, y0 := apply(m, p0.X, p0.Y)
-						x2, y2 := apply(m, p2.X, p2.Y)
+						x0, y0 := m.ApplyXY(p0.X, p0.Y)
+						x2, y2 := m.ApplyXY(p2.X, p2.Y)
 						strokes = append(strokes, typeset.Rect{X: x0, Y: y0, Width: x2 - x0, Height: y2 - y0})
 					}
 				case *typeset.Text:
@@ -94,7 +94,7 @@ func TestRead_FormControls(t *testing.T) {
 					for gi := range v.Glyphs {
 						b.WriteString(v.GlyphText(gi))
 					}
-					x, y := apply(m, v.Origin.X, v.Origin.Y)
+					x, y := m.ApplyXY(v.Origin.X, v.Origin.Y)
 					texts = append(texts, textAt{b.String(), x, y, v.Size, clipped})
 				}
 			}

@@ -126,7 +126,7 @@ func (g Grid) Coverage(ctx context.Context, paths []effect.Path, tr typeset.Matr
 	if err != nil {
 		return nil, err
 	}
-	if err := effect.Fill(ctx, cov, paths, mul(g.Pixels(), tr)); err != nil {
+	if err := effect.Fill(ctx, cov, paths, tr.Then(g.Pixels())); err != nil {
 		cov.Release()
 		return nil, err
 	}

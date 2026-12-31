@@ -260,7 +260,7 @@ func (b *builder) handoutPage(n int, group []*Slide, numberOf func(*Slide) int) 
 			Content: frags,
 		})
 		for _, l := range slideLinks {
-			l.Rect = transformRect(m, l.Rect)
+			l.Rect = m.Bounds(l.Rect)
 			links = append(links, l)
 		}
 		content = append(content, &typeset.Path{Ops: rectOps(r), Stroke: &typeset.Stroke{Color: gray, Width: notesFrameWidth}})
@@ -295,7 +295,7 @@ func (b *builder) handoutPage(n int, group []*Slide, numberOf func(*Slide) int) 
 	} else {
 		pg.Content = []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: content}}
 		for _, l := range links {
-			l.Rect = transformRect(m, l.Rect)
+			l.Rect = m.Bounds(l.Rect)
 			pg.Links = append(pg.Links, l)
 		}
 	}

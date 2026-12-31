@@ -263,7 +263,7 @@ func TestReflectionMap(t *testing.T) {
 	b := typeset.Rect{X: 10, Y: 10, Width: 40, Height: 20}
 	m := ReflectionMap(&css.OfficeReflection{SX: 1, SY: -1, Dist: 5, Dir: 90, Align: css.RectAlign{X: 0, Y: 1}}, b)
 	for _, c := range [][4]float64{{10, 10, 10, 55}, {50, 30, 50, 35}} {
-		if x, y := apply(m, c[0], c[1]); math.Abs(x-c[2]) > 1e-9 || math.Abs(y-c[3]) > 1e-9 {
+		if x, y := m.ApplyXY(c[0], c[1]); math.Abs(x-c[2]) > 1e-9 || math.Abs(y-c[3]) > 1e-9 {
 			t.Errorf("(%g, %g) maps to (%g, %g), want (%g, %g)", c[0], c[1], x, y, c[2], c[3])
 		}
 	}

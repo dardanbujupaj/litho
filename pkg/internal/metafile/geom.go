@@ -10,9 +10,6 @@ import (
 // pt is a point in logical or device units.
 type pt = typeset.Point
 
-// apply maps p through m.
-func apply(m typeset.Matrix, p pt) pt { return m.Apply(p) }
-
 // vec maps the vector v through the linear part of m.
 func vec(m typeset.Matrix, v pt) pt {
 	return pt{X: float64(m.A*v.X) + float64(m.C*v.Y), Y: float64(m.B*v.X) + float64(m.D*v.Y)}

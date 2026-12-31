@@ -596,7 +596,7 @@ func (b *builder) slidePage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 	} else {
 		pg.Content = []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: content}}
 		for _, l := range links {
-			l.Rect = transformRect(m, l.Rect)
+			l.Rect = m.Bounds(l.Rect)
 			pg.Links = append(pg.Links, l)
 		}
 	}
@@ -652,7 +652,7 @@ func (b *builder) fields(pg *typeset.Page, s *Slide, m typeset.Matrix, sect *typ
 		if !charge(on, off) {
 			return out
 		}
-		r := transformRect(m, wr)
+		r := m.Bounds(wr)
 		if !numeric.PositiveFinite(r.Width) || !numeric.PositiveFinite(r.Height) || !numeric.Finite(r.X) || !numeric.Finite(r.Y) {
 			continue
 		}
@@ -703,7 +703,7 @@ func (b *builder) commentMarks(s *Slide, m typeset.Matrix, sect *typeset.StructE
 		}
 		box.X = max(0, min(box.X, sw-box.Width))
 		box.Y = max(0, min(box.Y, sh-box.Height))
-		at := transformRect(m, box)
+		at := m.Bounds(box)
 		if c.Comment == nil {
 			continue
 		}

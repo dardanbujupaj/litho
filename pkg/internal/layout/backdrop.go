@@ -296,9 +296,9 @@ func (e *engine) backdropImage(bd *backdropFx, page int) (*typeset.Image, error)
 	local, onPage := typeset.Identity, typeset.Identity
 	for i := range levels {
 		m := levels[i].transform()
-		onPage = mul(onPage, m)
+		onPage = m.Then(onPage)
 		if i > root {
-			local = mul(local, m)
+			local = m.Then(local)
 		}
 	}
 	inv, ok := invertMatrix(local)
@@ -306,8 +306,8 @@ func (e *engine) backdropImage(bd *backdropFx, page int) (*typeset.Image, error)
 		return nil, nil
 	}
 	if fromPage, ok := invertMatrix(onPage); ok && levels[0].flow && page >= 0 {
-		on := boundsOf(onPage, box)
-		shown := boundsOf(fromPage, typeset.Rect{X: on.X, Y: e.pageTop(page), Width: on.Width, Height: e.sliceH(page)})
+		on := onPage.Bounds(box)
+		shown := fromPage.Bounds(typeset.Rect{X: on.X, Y: e.pageTop(page), Width: on.Width, Height: e.sliceH(page)})
 		x0, y0 := max(box.X, shown.X), max(box.Y, shown.Y)
 		x1, y1 := min(box.X+box.Width, shown.X+shown.Width), min(box.Y+box.Height, shown.Y+shown.Height)
 		box = typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
@@ -328,7 +328,7 @@ func (e *engine) backdropImage(bd *backdropFx, page int) (*typeset.Image, error)
 	toLevel := typeset.Identity
 	for i := top; i >= root; i-- {
 		l := &levels[i]
-		near := padRect(boundsOf(toLevel, box), 1)
+		near := padRect(toLevel.Bounds(box), 1)
 		content := e.cullBackdrop(ms, l.content(page), near, 0)
 		content = append(content, inner...)
 		if i == root {
@@ -351,7 +351,7 @@ func (e *engine) backdropImage(bd *backdropFx, page int) (*typeset.Image, error)
 		} else {
 			inner = nil
 		}
-		toLevel = mul(l.transform(), toLevel)
+		toLevel = toLevel.Then(l.transform())
 	}
 	if err := e.ctx.Err(); err != nil {
 		return nil, err
@@ -424,18 +424,6 @@ func invertMatrix(m typeset.Matrix) (typeset.Matrix, bool) {
 	}, true
 }
 
-// boundsOf returns the bounding box of r mapped by m.
-func boundsOf(m typeset.Matrix, r typeset.Rect) typeset.Rect {
-	x0, y0 := math.Inf(1), math.Inf(1)
-	x1, y1 := math.Inf(-1), math.Inf(-1)
-	for _, c := range [4][2]float64{{r.X, r.Y}, {r.X + r.Width, r.Y}, {r.X, r.Y + r.Height}, {r.X + r.Width, r.Y + r.Height}} {
-		x := float64(m.A*c[0]) + float64(m.C*c[1]) + m.E
-		y := float64(m.B*c[0]) + float64(m.D*c[1]) + m.F
-		x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
-	}
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
-}
-
 // padRect returns r grown by d on every side.
 func padRect(r typeset.Rect, d float64) typeset.Rect {
 	return typeset.Rect{X: r.X - d, Y: r.Y - d, Width: r.Width + 2*d, Height: r.Height + 2*d}
@@ -463,7 +451,7 @@ func (e *engine) cullBackdrop(ms *typeset.Measurer, frags []typeset.Fragment, r 
 				m = typeset.Identity
 			}
 			if inv, ok := invertMatrix(m); ok {
-				kids := e.cullBackdrop(ms, g.Content, boundsOf(inv, r), depth+1)
+				kids := e.cullBackdrop(ms, g.Content, inv.Bounds(r), depth+1)
 				switch {
 				case len(kids) == 0:
 				case len(kids) == len(g.Content):
@@ -497,7 +485,7 @@ func (e *engine) groundOf(canvas, rb *box, fitH float64) func(int) []typeset.Fra
 		e.paintCanvas(pg, canvas, rb, pb, k)
 		var g []typeset.Fragment
 		if len(pg.Content) > 0 {
-			flow := typeset.Matrix{A: 1, D: 1, E: -pb.Margin[css.Left], F: e.pageTop(k) - e.noteShift(k) - e.pageAlignShift(k) - pb.Margin[css.Top]}
+			flow := typeset.Translate(-pb.Margin[css.Left], e.pageTop(k)-e.noteShift(k)-e.pageAlignShift(k)-pb.Margin[css.Top])
 			g = []typeset.Fragment{&typeset.Group{Transform: flow, Opacity: 1, Content: pg.Content}}
 		}
 		drawn[k] = g

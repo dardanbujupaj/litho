@@ -222,11 +222,11 @@ func (p *pageWriter) groupBox(ctx context.Context, content []Fragment, clip *Pat
 	box := [4]float64{view.x0, view.y0, view.x1, view.y1}
 	if clip != nil {
 		cb := newBounds()
-		cb.ops(Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y}, clip.Ops, 0)
+		cb.ops(Translate(p.off.X, p.off.Y), clip.Ops, 0)
 		box = intersect(box, cb)
 	}
 	b := newBounds()
-	known, err := p.bounds(ctx, &b, content, Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y})
+	known, err := p.bounds(ctx, &b, content, Translate(p.off.X, p.off.Y))
 	if err != nil {
 		return box, false, err
 	}

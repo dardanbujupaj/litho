@@ -44,7 +44,7 @@ func (e *engine) rootGroupOf(rb *box, content []typeset.Fragment, flow typeset.M
 		it := &ditem{group: true, fx: &groupFx{opacity: 1, filter: rb.st.Filter, box: box, zoom: 1}}
 		content = e.filtered(it, content, nil, k)
 	}
-	inv := typeset.Matrix{A: 1, D: 1, E: -flow.E, F: -flow.F}
+	inv := typeset.Translate(-flow.E, -flow.F)
 	inner := &typeset.Group{Transform: inv, Opacity: 1, Content: content}
 	clips, visible := p.clipPathOf(rb)
 	if !visible {

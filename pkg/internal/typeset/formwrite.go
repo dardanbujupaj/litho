@@ -369,7 +369,7 @@ func (w *docWriter) appearance(ctx context.Context, page int, rect Rect, frags [
 		pw.buf.WriteString("/Tx BMC\nq\n")
 	}
 	if len(frags) > 0 {
-		content := []Fragment{&Group{Transform: Matrix{A: 1, D: 1, E: -rect.X, F: -rect.Y}, Content: frags}}
+		content := []Fragment{&Group{Transform: Translate(-rect.X, -rect.Y), Content: frags}}
 		if err := pw.content(ctx, content); err != nil {
 			return ast.PdfIndirectRef{}, err
 		}

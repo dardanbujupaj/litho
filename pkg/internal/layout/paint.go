@@ -876,7 +876,7 @@ func (p *painter) unit(b *box, own bool) {
 		// Relative offsets apply to the fragments of a box after
 		// fragmentation (CSS Fragmentation 3, 5.5): the box paints where
 		// its column set does, and a group moves what the columns cut.
-		m := typeset.Matrix{A: 1, D: 1, E: p.dx - f.dx, F: p.dy - f.dy}
+		m := typeset.Translate(p.dx-f.dx, p.dy-f.dy)
 		sdx, sdy := p.dx, p.dy
 		p.dx, p.dy = f.dx, f.dy
 		defer func() { p.dx, p.dy = sdx, sdy }()
@@ -914,7 +914,7 @@ func (p *painter) unit(b *box, own bool) {
 					// painter, in the flow: the box, which they do not
 					// move (CSS 2.1, 9.4.3 and 10.1), takes both back.
 					dx, dy := ancestorOffset(t)
-					ix, iy := applyPoint(inv, dx, dy)
+					ix, iy := inv.ApplyXY(dx, dy)
 					sdx, sdy := p.dx, p.dy
 					p.dx, p.dy = float64(p.dx+dx)-ix, float64(p.dy+dy)-iy
 					defer func() { p.dx, p.dy = sdx, sdy }()
@@ -1124,11 +1124,11 @@ func (p *painter) turnedUnit(b *box) (float64, float64, bool) {
 		if !ok {
 			return 0, 0, false
 		}
-		r = boundsOf(m, r)
+		r = m.Bounds(r)
 		return r.Y, r.Y + r.Height, true
 	case b.abs && innerTurner(b) != nil && innerTurner(b.cbBox) == nil:
 		turn, _ := frameTurn(b)
-		r := boundsOf(turn, typeset.Rect{X: b.x, Y: b.y, Width: b.borderW(), Height: b.borderH()})
+		r := turn.Bounds(typeset.Rect{X: b.x, Y: b.y, Width: b.borderW(), Height: b.borderH()})
 		_, dy := ancestorOffset(b)
 		return r.Y + dy, r.Y + r.Height + dy, true
 	}

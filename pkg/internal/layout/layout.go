@@ -400,7 +400,7 @@ func (e *engine) assemble(d *ditem, canvas, rb *box, used map[*typeset.StructEle
 				clip = typeset.Rect{X: -pb.Margin[css.Left], Y: top - pb.Margin[css.Top], Width: pb.Width, Height: pb.Height}
 			}
 			pg.Content = append(pg.Content, &typeset.Group{
-				Transform: typeset.Matrix{A: 1, D: 1, E: pb.Margin[css.Left], F: pb.Margin[css.Top] - top + shift + aligned},
+				Transform: typeset.Translate(pb.Margin[css.Left], pb.Margin[css.Top]-top+shift+aligned),
 				Clip:      &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}},
 				Opacity:   1,
 				Content:   frags[i:j],
@@ -408,7 +408,7 @@ func (e *engine) assemble(d *ditem, canvas, rb *box, used map[*typeset.StructEle
 			i = j
 		}
 		if rootGroup(rb) {
-			flow := typeset.Matrix{A: 1, D: 1, E: pb.Margin[css.Left], F: pb.Margin[css.Top] - top + shift + aligned}
+			flow := typeset.Translate(pb.Margin[css.Left], pb.Margin[css.Top]-top+shift+aligned)
 			content := append(slices.Clone(pg.Content[sheet:canvasEnd]), pg.Content[flowStart:]...)
 			rest := slices.Clone(pg.Content[canvasEnd:flowStart])
 			pg.Content = append(append(pg.Content[:sheet], e.rootGroupOf(rb, content, flow, k)), rest...)

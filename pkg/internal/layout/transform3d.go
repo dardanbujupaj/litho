@@ -206,7 +206,7 @@ func transform3DOf(b *box, border typeset.Rect) (typeset.Matrix, bool, bool) {
 			// group ([planeHidden]), and the next one up holds b.
 			continue
 		}
-		p = mul(inv, p)
+		p = p.Then(inv)
 		break
 	}
 	if !finiteMatrix(p) || math.Abs(float64(p.A*p.D)-float64(p.B*p.C)) < 1e-12 {

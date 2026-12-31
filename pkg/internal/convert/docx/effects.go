@@ -146,7 +146,7 @@ func silhouette(mem *limits.Budget, frags []typeset.Fragment, r typeset.Rect, bo
 					if t == (typeset.Matrix{}) {
 						t = typeset.Identity
 					}
-					walk(v.Content, compose(m, t), depth+1)
+					walk(v.Content, t.Then(m), depth+1)
 				}
 			}
 		}
@@ -165,20 +165,8 @@ func mapOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
 		out[i] = op
 		for j := range op.P {
 			p := op.P[j]
-			out[i].P[j] = typeset.Point{X: float64(m.A*p.X) + float64(m.C*p.Y) + m.E, Y: float64(m.B*p.X) + float64(m.D*p.Y) + m.F}
+			out[i].P[j] = m.Apply(p)
 		}
 	}
 	return out
-}
-
-// compose returns the map that applies b, then a.
-func compose(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.C*b.B),
-		B: float64(a.B*b.A) + float64(a.D*b.B),
-		C: float64(a.A*b.C) + float64(a.C*b.D),
-		D: float64(a.B*b.C) + float64(a.D*b.D),
-		E: float64(a.A*b.E) + float64(a.C*b.F) + a.E,
-		F: float64(a.B*b.E) + float64(a.D*b.F) + a.F,
-	}
 }

@@ -8,43 +8,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// then returns the transform that applies a, then b. Each product is
-// rounded on its own (the Go specification lets a compiler fuse x*y + z
-// into one rounding, which arm64 does and amd64 does not), so that every
-// architecture computes the same matrix.
-func then(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(b.A*a.A) + float64(b.C*a.B),
-		B: float64(b.B*a.A) + float64(b.D*a.B),
-		C: float64(b.A*a.C) + float64(b.C*a.D),
-		D: float64(b.B*a.C) + float64(b.D*a.D),
-		E: float64(b.A*a.E) + float64(b.C*a.F) + b.E,
-		F: float64(b.B*a.E) + float64(b.D*a.F) + b.F,
-	}
-}
-
-// apply maps the point (x, y) through m, each product rounded on its own
-// as in [then].
-func apply(m typeset.Matrix, x, y float64) (float64, float64) {
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
-}
-
-// transformRect returns the bounding box of r mapped through m.
-func transformRect(m typeset.Matrix, r typeset.Rect) typeset.Rect {
-	x0, y0 := math.Inf(1), math.Inf(1)
-	x1, y1 := math.Inf(-1), math.Inf(-1)
-	for _, p := range [4][2]float64{{r.X, r.Y}, {r.X + r.Width, r.Y}, {r.X, r.Y + r.Height}, {r.X + r.Width, r.Y + r.Height}} {
-		x, y := apply(m, p[0], p[1])
-		x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
-	}
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
-}
-
-// translate returns the translation by (x, y).
-func translate(x, y float64) typeset.Matrix {
-	return typeset.Matrix{A: 1, D: 1, E: x, F: y}
-}
-
 // skewedAboutCentre returns the transform that mirrors, then shears by
 // skew degrees, the top edge moving right for a positive angle, then
 // turns clockwise by deg degrees, about the center of r (ECMA-376 Part 1,
@@ -76,7 +39,7 @@ func skewedAboutCentre(r typeset.Rect, deg, skew float64, flipH, flipV bool) typ
 	// (cos, sin).
 	s, c := detmath.Sincos(deg * math.Pi / 180)
 	rot := typeset.Matrix{A: c, B: s, C: -s, D: c}
-	return then(then(then(then(translate(-cx, -cy), f), sh), rot), translate(cx, cy))
+	return typeset.Translate(-cx, -cy).Then(f).Then(sh).Then(rot).Then(typeset.Translate(cx, cy))
 }
 
 // maxSkew bounds a shear's angle, in degrees: a shear of 90 degrees

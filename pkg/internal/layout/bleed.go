@@ -26,7 +26,7 @@ func trim(pg *typeset.Page, pb PageBox, from int) {
 	}
 	if from < len(pg.Content) {
 		inner := append([]typeset.Fragment(nil), pg.Content[from:]...)
-		pg.Content = append(pg.Content[:from], &typeset.Group{Transform: typeset.Matrix{A: 1, D: 1, E: b, F: b}, Opacity: 1, Content: inner})
+		pg.Content = append(pg.Content[:from], &typeset.Group{Transform: typeset.Translate(b, b), Opacity: 1, Content: inner})
 	}
 	pg.TrimBox = &typeset.Rect{X: b, Y: b, Width: pb.Width, Height: pb.Height}
 	pg.BleedBox = &typeset.Rect{Width: pg.Width, Height: pg.Height}

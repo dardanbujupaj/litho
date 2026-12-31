@@ -88,7 +88,7 @@ func cullGroup(g *typeset.Group, m typeset.Matrix, clip area, depth int) (*types
 	if t == (typeset.Matrix{}) {
 		t = typeset.Identity
 	}
-	gm := then(t, m)
+	gm := t.Then(m)
 	inner := clip
 	if g.Clip != nil {
 		if b, ok := opsArea(g.Clip.Ops, gm, 0); ok {
@@ -108,15 +108,6 @@ func cullGroup(g *typeset.Group, m typeset.Matrix, clip area, depth int) (*types
 	c := *g
 	c.Content = content
 	return &c, true
-}
-
-// then returns the transform that applies a, then b.
-func then(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.B*b.C), B: float64(a.A*b.B) + float64(a.B*b.D),
-		C: float64(a.C*b.A) + float64(a.D*b.C), D: float64(a.C*b.B) + float64(a.D*b.D),
-		E: float64(a.E*b.A) + float64(a.F*b.C) + b.E, F: float64(a.E*b.B) + float64(a.F*b.D) + b.F,
-	}
 }
 
 // fragmentArea returns a page-space area that holds everything the leaf
@@ -220,8 +211,7 @@ func (a area) placed(m typeset.Matrix, pad float64) (area, bool) {
 	x0, y0, x1, y1 := a.x0-pad, a.y0-pad, a.x1+pad, a.y1+pad
 	b := noArea
 	for _, c := range [4][2]float64{{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}} {
-		x := float64(m.A*c[0]) + float64(m.C*c[1]) + m.E
-		y := float64(m.B*c[0]) + float64(m.D*c[1]) + m.F
+		x, y := m.ApplyXY(c[0], c[1])
 		b.x0, b.x1 = min(b.x0, x), max(b.x1, x)
 		b.y0, b.y1 = min(b.y0, y), max(b.y1, y)
 	}

@@ -162,8 +162,7 @@ func (r *reader) diagramCamera(d *ooxml.Diagram, s *slides.Shape) {
 			continue
 		}
 		cx, cy := k.Box.X+float64(k.Box.Width/2), k.Box.Y+float64(k.Box.Height/2)
-		nx := float64(m.A*cx) + float64(m.C*cy) + m.E
-		ny := float64(m.B*cx) + float64(m.D*cy) + m.F
+		nx, ny := m.ApplyXY(cx, cy)
 		k.Box.X += nx - cx
 		k.Box.Y += ny - cy
 		if k.Scene == nil {

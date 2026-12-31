@@ -47,8 +47,8 @@ type sink struct {
 
 // with returns the sink of a child whose transform is local.
 func (s sink) with(local typeset.Matrix) sink {
-	s.pending = mul(s.pending, local)
-	s.ctm = mul(s.ctm, local)
+	s.pending = local.Then(s.pending)
+	s.ctm = local.Then(s.ctm)
 	return s
 }
 
@@ -596,7 +596,7 @@ func transformLeaf(f typeset.Fragment, m typeset.Matrix) (typeset.Fragment, bool
 	switch v := f.(type) {
 	case *typeset.Group:
 		g := *v
-		g.Transform = mul(m, v.Transform)
+		g.Transform = v.Transform.Then(m)
 		return &g, true
 	case *typeset.Path:
 		p := *v
@@ -619,14 +619,14 @@ func transformLeaf(f typeset.Fragment, m typeset.Matrix) (typeset.Fragment, bool
 		if v.Fill != nil && v.Fill.Shading != nil {
 			fl := *v.Fill
 			sh := *fl.Shading
-			sh.Transform = mul(m, sh.Transform)
+			sh.Transform = sh.Transform.Then(m)
 			fl.Shading = &sh
 			p.Fill = &fl
 		}
 		if v.Fill != nil && v.Fill.Tiling != nil {
 			fl := *v.Fill
 			t := *fl.Tiling
-			t.Transform = mul(m, t.Transform)
+			t.Transform = t.Transform.Then(m)
 			fl.Tiling = &t
 			p.Fill = &fl
 		}
@@ -647,7 +647,7 @@ func transformLeaf(f typeset.Fragment, m typeset.Matrix) (typeset.Fragment, bool
 		t := *v
 		t.Size *= k
 		t.Stroke *= k
-		t.Origin = apply(m, v.Origin)
+		t.Origin = m.Apply(v.Origin)
 		t.CloneGlyphs()
 		for i := range t.Glyphs {
 			t.Glyphs[i].X *= k
@@ -736,7 +736,7 @@ func (r *renderer) viewport(v viewport, s sink) {
 		return
 	}
 	defer leave()
-	r.children(v.n, v.st, inner.with(translate(v.x, v.y)).with(m))
+	r.children(v.n, v.st, inner.with(typeset.Translate(v.x, v.y)).with(m))
 }
 
 // openClip opens the group of an element that clips to a viewport, with
@@ -774,7 +774,7 @@ func (r *renderer) use(n *html.Node, st *style, s sink) {
 	y := r.length(n, "y", st, axisY, 0)
 	inner, done := r.open(s, n, st, nil)
 	defer done()
-	inner = inner.with(translate(x, y))
+	inner = inner.with(typeset.Translate(x, y))
 	switch target.Data {
 	case "symbol", "svg":
 		if !r.enter() {

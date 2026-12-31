@@ -10,28 +10,6 @@ import (
 // identity is the transform that changes nothing.
 var identity = typeset.Matrix{A: 1, D: 1}
 
-// mul returns the transform that applies b, then a: a∘b. With b mapping an
-// element's coordinates to its parent's and a its parent's to the
-// grandparent's, the result maps the element's to the grandparent's.
-func mul(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.C*b.B),
-		B: float64(a.B*b.A) + float64(a.D*b.B),
-		C: float64(a.A*b.C) + float64(a.C*b.D),
-		D: float64(a.B*b.C) + float64(a.D*b.D),
-		E: float64(a.A*b.E) + float64(a.C*b.F) + a.E,
-		F: float64(a.B*b.E) + float64(a.D*b.F) + a.F,
-	}
-}
-
-// apply maps p through m.
-func apply(m typeset.Matrix, p typeset.Point) typeset.Point {
-	return typeset.Point{X: float64(m.A*p.X) + float64(m.C*p.Y) + m.E, Y: float64(m.B*p.X) + float64(m.D*p.Y) + m.F}
-}
-
-// translate returns the translation by (x, y).
-func translate(x, y float64) typeset.Matrix { return typeset.Matrix{A: 1, D: 1, E: x, F: y} }
-
 // scale returns the scaling by (x, y).
 func scale(x, y float64) typeset.Matrix { return typeset.Matrix{A: x, D: y} }
 
@@ -99,7 +77,7 @@ func (b *bbox) addRect(m typeset.Matrix, x, y, w, h float64) {
 		return
 	}
 	for _, p := range [4]typeset.Point{{X: x, Y: y}, {X: x + w, Y: y}, {X: x, Y: y + h}, {X: x + w, Y: y + h}} {
-		b.add(apply(m, p))
+		b.add(m.Apply(p))
 	}
 }
 
@@ -175,7 +153,7 @@ func transformOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
 	for i, op := range ops {
 		out[i].Kind = op.Kind
 		for j := range op.P {
-			out[i].P[j] = apply(m, op.P[j])
+			out[i].P[j] = m.Apply(op.P[j])
 		}
 	}
 	return out

@@ -148,7 +148,7 @@ func (b *builder) notesPage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 		// With no slide page to carry them, the slide's links stay on the
 		// slide's picture, as Impress exports notes pages alone.
 		for _, l := range links {
-			l.Rect = transformRect(place, l.Rect)
+			l.Rect = place.Bounds(l.Rect)
 			pg.Links = append(pg.Links, l)
 		}
 	}
@@ -209,7 +209,7 @@ func (b *builder) notesPage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 	if m := fitMatrix(nw, nh, pw, ph); !corner && m != typeset.Identity {
 		pg.Content = []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: pg.Content}}
 		for i, l := range pg.Links {
-			l.Rect = transformRect(m, l.Rect)
+			l.Rect = m.Bounds(l.Rect)
 			pg.Links[i] = l
 		}
 	}

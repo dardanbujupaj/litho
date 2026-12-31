@@ -367,7 +367,7 @@ func turnMatrix(t css.PageTurn, w, h float64) typeset.Matrix {
 // by t.
 func turnPoint(t css.PageTurn, w, h, x, y float64) (float64, float64) {
 	m := turnMatrix(t, w, h)
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
+	return m.ApplyXY(x, y)
 }
 
 // turnRect returns the rectangle r of a w by h page on its sheet turned by

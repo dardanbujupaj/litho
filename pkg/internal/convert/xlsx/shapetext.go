@@ -521,7 +521,7 @@ func (st *shapeText) bandIn(box typeset.Rect, outer typeset.Matrix, area typeset
 	if !turned {
 		m = typeset.Identity
 	}
-	return bandOf(area, mulMatrix(outer, m))
+	return bandOf(area, m.Then(outer))
 }
 
 // extent returns the box the lines of the text laid out in box take, as

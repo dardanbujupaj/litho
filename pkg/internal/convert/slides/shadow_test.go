@@ -79,10 +79,10 @@ func TestCameraShadow(t *testing.T) {
 			Shadow: &Shadow{ScaleY: 0.25, Opacity: 1}, ShadowUnder: &Shadow{ScaleY: 0.25, Opacity: 1},
 		}
 		b := &builder{doc: &Document{Effects: tc.effects}}
-		turned := transformRect(shapeMatrix(s, s.Box), s.Box)
+		turned := shapeMatrix(s, s.Box).Bounds(s.Box)
 		cast := b.cameraShadow(s, s.Box, typeset.Identity)
 		for i, sh := range []*Shadow{cast.Shadow, cast.ShadowUnder} {
-			got := transformRect(shadowMatrix(sh, turned), turned)
+			got := shadowMatrix(sh, turned).Bounds(turned)
 			if !near(got.Width, tc.width, 0.01) || !near(got.Height, tc.height, 0.01) {
 				t.Errorf("%s: shadow %d is %.2f by %.2f, want %v by %v", tc.name, i, got.Width, got.Height, tc.width, tc.height)
 			}

@@ -85,7 +85,7 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 			dy = inner.Height - e.Height
 		}
 	}
-	m := typeset.Matrix{A: 1, D: 1, E: inner.X, F: inner.Y + dy}
+	m := typeset.Translate(inner.X, inner.Y+dy)
 	fit := ooxml.OnOff(attrOr(bodyPr, "fromWordArt"), false)
 	text, notes, err := officefx.WarpText(d.ctx, res.Pages[0].Content, m, &officefx.Warp{Lanes: shape.WarpLanes(warp, inner), Fit: fit, Block: inner.Width, LinesOutside: true}, &d.outlines)
 	if err != nil {

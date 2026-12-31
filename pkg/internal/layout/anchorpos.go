@@ -478,10 +478,10 @@ func (e *engine) mappedRect(a, pcb *box, r edges) edges {
 		}
 		if x.transformed() {
 			if m, _, ok := transformOf(x, typeset.Rect{X: x.x, Y: x.y, Width: x.borderW(), Height: x.borderH()}); ok {
-				acc = mul(m, acc)
+				acc = acc.Then(m)
 			}
 		}
-		acc = mul(typeset.Matrix{A: 1, D: 1, E: dx, F: dy}, acc)
+		acc = acc.Then(typeset.Translate(dx, dy))
 		if inColumns {
 			flush()
 			ps = columnPieces(c, x, ps, nil)
@@ -499,8 +499,7 @@ func (e *engine) mappedRect(a, pcb *box, r edges) edges {
 func mapRect(m typeset.Matrix, r edges) edges {
 	out := edges{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
 	for _, pt := range [4][2]float64{{r.x0, r.y0}, {r.x1, r.y0}, {r.x0, r.y1}, {r.x1, r.y1}} {
-		x := float64(m.A*pt[0]) + float64(m.C*pt[1]) + m.E
-		y := float64(m.B*pt[0]) + float64(m.D*pt[1]) + m.F
+		x, y := m.ApplyXY(pt[0], pt[1])
 		out = out.union(edges{x, y, x, y})
 	}
 	return out

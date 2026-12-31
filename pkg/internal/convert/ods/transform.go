@@ -11,23 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// mul returns m after n: n applied first.
-func mul(m, n typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(m.A*n.A) + float64(m.C*n.B), B: float64(m.B*n.A) + float64(m.D*n.B),
-		C: float64(m.A*n.C) + float64(m.C*n.D), D: float64(m.B*n.C) + float64(m.D*n.D),
-		E: float64(m.A*n.E) + float64(m.C*n.F) + m.E, F: float64(m.B*n.E) + float64(m.D*n.F) + m.F,
-	}
-}
-
-// apply maps the point (x, y) by m.
-func apply(m typeset.Matrix, x, y float64) (float64, float64) {
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
-}
-
-// translation returns the transform moving by (x, y).
-func translation(x, y float64) typeset.Matrix { return typeset.Matrix{A: 1, D: 1, E: x, F: y} }
-
 // maxTransformNumber bounds the magnitude of a draw:transform number read:
 // 1e9. Anti-DoS guard, not spec-mandated: it keeps the composition of
 // an operation finite, and a sheet's coordinates stay
@@ -90,7 +73,7 @@ func parseTransform(s string) (typeset.Matrix, bool) {
 				return m, false
 			}
 			y, _ := num(1, true)
-			op = translation(x, y)
+			op = typeset.Translate(x, y)
 		case "scale":
 			x, ok := num(0, false)
 			if !ok {
@@ -127,7 +110,7 @@ func parseTransform(s string) (typeset.Matrix, bool) {
 		default:
 			return m, false
 		}
-		m = mul(op, m)
+		m = m.Then(op)
 	}
 	return m, true
 }

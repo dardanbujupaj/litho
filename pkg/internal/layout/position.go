@@ -258,7 +258,7 @@ func (e *engine) layoutPositionedBox(k *box) {
 func (e *engine) containerOf(b *box) absCB {
 	cb := e.ownContainer(b)
 	if m, ok := toFrame(cb.box, b); ok {
-		r := boundsOf(m, typeset.Rect{X: cb.x, Y: cb.y, Width: cb.w, Height: cb.h})
+		r := m.Bounds(typeset.Rect{X: cb.x, Y: cb.y, Width: cb.w, Height: cb.h})
 		cb.x, cb.y, cb.w, cb.h = r.X, r.Y, r.Width, r.Height
 	}
 	return cb
@@ -552,8 +552,8 @@ func (e *engine) layoutAbs(b *box) {
 		// on every page (CSS 2.1, 9.6.1): the page of the engine's frame,
 		// into which an orthogonal flow turns.
 		if inv, ok := invertMatrix(turn); turned && ok {
-			x, y := applyPoint(turn, b.sx, b.sy)
-			b.sx, b.sy = applyPoint(inv, x, y-e.pageTop(e.pageOf(y)))
+			x, y := turn.ApplyXY(b.sx, b.sy)
+			b.sx, b.sy = inv.ApplyXY(x, y-e.pageTop(e.pageOf(y)))
 		} else {
 			b.sy -= e.pageTop(e.pageOf(b.sy))
 		}
@@ -868,21 +868,21 @@ func transformOf(b *box, r typeset.Rect) (typeset.Matrix, bool, bool) {
 	}
 	ox := r.X + resolve(b.st.TransformOrigin[0], r.Width)
 	oy := r.Y + resolve(b.st.TransformOrigin[1], r.Height)
-	m := typeset.Matrix{A: 1, D: 1, E: ox, F: oy}
+	m := typeset.Translate(ox, oy)
 	for i, l := range b.st.TransformLists() {
 		if i == 3 {
 			// The offset transform of a motion path applies after the
 			// individual transform properties, before transform (CSS
 			// Transforms 2, 6).
 			if mm, ok := motionOf(b, border, typeset.Point{X: ox, Y: oy}); ok {
-				m = mul(m, mm)
+				m = mm.Then(m)
 			}
 		}
 		for _, f := range l {
-			m = mul(m, matrix.Function(f, r))
+			m = matrix.Function(f, r).Then(m)
 		}
 	}
-	m = mul(m, typeset.Matrix{A: 1, D: 1, E: -ox, F: -oy})
+	m = typeset.Translate(-ox, -oy).Then(m)
 	for _, v := range []float64{m.A, m.B, m.C, m.D, m.E, m.F} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > maxLength {
 			return typeset.Identity, true, false
@@ -892,18 +892,6 @@ func transformOf(b *box, r typeset.Rect) (typeset.Matrix, bool, bool) {
 		return typeset.Identity, true, false
 	}
 	return m, true, true
-}
-
-// mul returns the matrix that applies b, then a.
-func mul(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.C*b.B),
-		B: float64(a.B*b.A) + float64(a.D*b.B),
-		C: float64(a.A*b.C) + float64(a.C*b.D),
-		D: float64(a.B*b.C) + float64(a.D*b.D),
-		E: float64(a.A*b.E) + float64(a.C*b.F) + a.E,
-		F: float64(a.B*b.E) + float64(a.D*b.F) + a.F,
-	}
 }
 
 // absRoom returns the width and height the stretch keyword fills for the

@@ -245,7 +245,7 @@ func (l *leaf) effectInk(mem *limits.Budget, b *ink, content []typeset.Fragment,
 	if fx.Shadow != nil {
 		if sm, ok := officefx.ShadowMap(fx.Shadow, box); ok {
 			sh := newInk()
-			sh.add(content, mulMatrix(m, sm), 0)
+			sh.add(content, sm.Then(m), 0)
 			sh.grow(effectRadius(fx.Shadow.Blur))
 			b.join(sh)
 		}
@@ -258,14 +258,14 @@ func (l *leaf) effectInk(mem *limits.Budget, b *ink, content []typeset.Fragment,
 	}
 	if r := fx.Reflection; r != nil {
 		rf := newInk()
-		rf.add(content, mulMatrix(m, officefx.ReflectionMap(r, box)), 0)
+		rf.add(content, officefx.ReflectionMap(r, box).Then(m), 0)
 		rf.grow(effectRadius(r.Blur))
 		b.join(rf)
 	}
 	if fx.Preset != nil {
 		src := l.effectSource(mem, box)
 		for _, pm := range officefx.PresetMaps(src, fx.Preset) {
-			b.add(src.Content, mulMatrix(m, pm), 0)
+			b.add(src.Content, pm.Then(m), 0)
 		}
 	}
 }
@@ -321,7 +321,7 @@ func (b *ink) cut(r typeset.Rect) {
 
 // point adds (x, y) under t, grown by h on every side.
 func (b *ink) point(t typeset.Matrix, x, y, h float64) {
-	px, py := applyMatrix(t, x, y)
+	px, py := t.ApplyXY(x, y)
 	if !numeric.Finite(px) || !numeric.Finite(py) {
 		return
 	}
@@ -359,7 +359,7 @@ func (b *ink) add(frags []typeset.Fragment, t typeset.Matrix, depth int) {
 			if g == (typeset.Matrix{}) {
 				g = typeset.Identity
 			}
-			b.add(v.Content, mulMatrix(t, g), depth+1)
+			b.add(v.Content, g.Then(t), depth+1)
 		}
 	}
 }
@@ -387,7 +387,7 @@ func (b *ink) path(p *typeset.Path, t typeset.Matrix) {
 			// of its mapped points).
 			q := [4][2]float64{}
 			for i, pt := range [4]typeset.Point{p0, p1, p2, p3} {
-				q[i][0], q[i][1] = applyMatrix(t, pt.X, pt.Y)
+				q[i][0], q[i][1] = t.ApplyXY(pt.X, pt.Y)
 			}
 			for axis := range 2 {
 				at, n := cubicExtremes(q[0][axis], q[1][axis], q[2][axis], q[3][axis])
@@ -438,21 +438,4 @@ func cubicExtremes(v0, v1, v2, v3 float64) (at [2]float64, n int) {
 func cubicAt(v0, v1, v2, v3, s float64) float64 {
 	u := 1 - s
 	return float64(float64(u*u)*float64(u*v0)) + float64(3*float64(u*u)*float64(s*v1)) + float64(3*float64(u*s)*float64(s*v2)) + float64(float64(s*s)*float64(s*v3))
-}
-
-// applyMatrix maps (x, y) by m.
-func applyMatrix(m typeset.Matrix, x, y float64) (float64, float64) {
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
-}
-
-// mulMatrix returns the map that applies b, then a.
-func mulMatrix(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.C*b.B),
-		B: float64(a.B*b.A) + float64(a.D*b.B),
-		C: float64(a.A*b.C) + float64(a.C*b.D),
-		D: float64(a.B*b.C) + float64(a.D*b.D),
-		E: float64(a.A*b.E) + float64(a.C*b.F) + a.E,
-		F: float64(a.B*b.E) + float64(a.D*b.F) + a.F,
-	}
 }

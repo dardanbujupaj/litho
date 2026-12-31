@@ -288,15 +288,15 @@ func TestText_PowerPointPictureBullet(t *testing.T) {
 		for _, f := range fs {
 			switch v := f.(type) {
 			case *typeset.Image:
-				x0, y0 := apply(m, v.Rect.X, v.Rect.Y)
-				x1, y1 := apply(m, v.Rect.X+v.Rect.Width, v.Rect.Y+v.Rect.Height)
+				x0, y0 := m.ApplyXY(v.Rect.X, v.Rect.Y)
+				x1, y1 := m.ApplyXY(v.Rect.X+v.Rect.Width, v.Rect.Y+v.Rect.Height)
 				img = typeset.Rect{X: min(x0, x1), Y: min(y0, y1), Width: math.Abs(x1 - x0), Height: math.Abs(y1 - y0)}
 			case *typeset.Group:
 				tr := v.Transform
 				if tr == (typeset.Matrix{}) {
 					tr = typeset.Identity
 				}
-				walk(v.Content, then(tr, m))
+				walk(v.Content, tr.Then(m))
 			}
 		}
 	}
@@ -541,7 +541,7 @@ func TestText_BulletAboveItsLine(t *testing.T) {
 			switch v := f.(type) {
 			case *typeset.Text:
 				if v.Parent != nil && v.Parent.Role == "Lbl" {
-					_, y := apply(m, v.Origin.X, v.Origin.Y)
+					_, y := m.ApplyXY(v.Origin.X, v.Origin.Y)
 					top, found = clipTop, true
 					if y-0.6*72 < clipTop {
 						t.Errorf("bullet of baseline %.2f cut at %.2f", y, clipTop)
@@ -552,7 +552,7 @@ func TestText_BulletAboveItsLine(t *testing.T) {
 				if tr == (typeset.Matrix{}) {
 					tr = typeset.Identity
 				}
-				inner := then(tr, m)
+				inner := tr.Then(m)
 				ct := clipTop
 				if v.Clip != nil {
 					ct = clipMinY(v.Clip, inner, ct)
@@ -575,7 +575,7 @@ func clipMinY(c *typeset.Path, m typeset.Matrix, floor float64) float64 {
 		if op.Kind == typeset.ClosePath {
 			continue
 		}
-		_, y := apply(m, op.P[0].X, op.P[0].Y)
+		_, y := m.ApplyXY(op.P[0].X, op.P[0].Y)
 		y0 = min(y0, y)
 	}
 	return max(floor, y0)

@@ -183,7 +183,7 @@ func glyphMatrix(b typeset.Rect, align css.RectAlign, sx, sy, kx, ky, dist, dir 
 	dy += float64((unit(align.Y) - 0.5) * b.Height * (1 - sy))
 	// x' = sx (x + tx y), y' = sy (ty x + y), about the centre.
 	m := typeset.Matrix{A: sx, B: float64(sy * ty), C: float64(sx * tx), D: sy}
-	return mul(translate(cx+dx, cy+dy), mul(m, translate(-cx, -cy)))
+	return typeset.Translate(-cx, -cy).Then(m).Then(typeset.Translate(cx+dx, cy+dy))
 }
 
 // inkScale is the resolution, in pixels a point, the bounds of what a
@@ -288,7 +288,7 @@ func glyphShadow(ctx context.Context, t *typeset.Text, outlines []effect.Path, s
 		cp.Color = opaque
 		return &typeset.Group{Transform: tr, Opacity: c.A, Content: []typeset.Fragment{&cp}}, Notes{}, nil
 	}
-	g, notes, ok := take(Grow(MapRect(ink, tr), blurRad), blurRad/3, 0, pixels)
+	g, notes, ok := take(Grow(tr.Bounds(ink), blurRad), blurRad/3, 0, pixels)
 	if !ok {
 		return nil, notes, nil
 	}
@@ -448,9 +448,9 @@ func glyphReflection(ctx context.Context, t *typeset.Text, rf *css.OfficeReflect
 	grown := run
 	grown.Height += float64(dist / 2)
 	sin, cos := sincosDeg(rf.Dir)
-	mirror := mul(translate(float64(dist*cos), float64(dist*sin)), skewScale(run, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY))
-	fade := mapRect(grown, mirror)
-	copied := mapRect(ink, mirror)
+	mirror := skewScale(run, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY).Then(typeset.Translate(float64(dist*cos), float64(dist*sin)))
+	fade := mirror.Bounds(grown)
+	copied := mirror.Bounds(ink)
 	if top := fade.Y; copied.Y < top {
 		copied.Height = max(copied.Height-(top-copied.Y), 0)
 		copied.Y = top
@@ -474,8 +474,8 @@ func glyphReflection(ctx context.Context, t *typeset.Text, rf *css.OfficeReflect
 	}
 	x0, y0, x1, y1 := FadeLine(fade, rf)
 	px := g.Pixels()
-	sx0, sy0 := apply(px, x0, y0)
-	sx1, sy1 := apply(px, x1, y1)
+	sx0, sy0 := px.ApplyXY(x0, y0)
+	sx1, sy1 := px.ApplyXY(x1, y1)
 	if err := effect.AlphaRamp(ctx, s, sx0, sy0, sx1, sy1, unit(rf.StartAlpha), unit(rf.EndAlpha)); err != nil {
 		return nil, Notes{}, err
 	}
