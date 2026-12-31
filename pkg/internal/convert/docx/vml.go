@@ -40,7 +40,7 @@ func (d *document) vml(s *story, c *ooxml.Element, st *css.Style, sink *inlineSi
 		}
 		w, h := vmlSize(k, vs, pxPt)
 		w, h = d.vmlRelativeSize(vs, w, h)
-		n := d.vmlShape(s, k, vs, st, w, h, vs["position"] != "absolute", depth)
+		n := d.vmlShape(s, k, vs, st, w, h, vs["position"] != "absolute", vmlPose{}, depth)
 		if n == nil {
 			continue
 		}
@@ -392,17 +392,18 @@ func alignTurned(p *placement, n *layout.Node, rot float64) {
 //     of its text box of rotation:-90 and layout-flow vertical
 //     bottom-to-top reading from the bottom up, a left-to-right line
 //     turned a quarter counter-clockwise, not the flow turned again.
-func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *css.Style, w, h float64, inLine bool, depth int) *layout.Node {
+func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *css.Style, w, h float64, inLine bool, within vmlPose, depth int) *layout.Node {
 	if depth > maxNesting {
 		return nil
 	}
 	rot, flipH, flipV := vs.Transform()
+	pose := vmlPose{turn: within.turn + rot, flipped: within.flipped || flipH || flipV}
 	if k.Local == "group" {
-		n := d.vmlGroup(s, k, st, w, h, depth)
+		n := d.vmlGroup(s, k, st, w, h, pose, depth)
 		setTransform(n.Style, rot, flipH, flipV)
 		return n
 	}
-	ss := d.vmlShapeStyle(k, d.vmlTypeOf(k))
+	ss := d.vmlShapeStyle(k, d.vmlTypeOf(k), pose.upright())
 	if ls := attrOr((ooxml.VMLInherit{Shape: k, Type: d.vmlTypeOf(k)}).Child("stroke"), "linestyle"); ls != "" && ls != "single" && ss.Line != nil {
 		d.warn(warn.ContentUnsupported, warn.Approximated, "a VML line of several strokes is drawn as one")
 	}
@@ -461,7 +462,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 		return n
 	}
 	if k.Child(ooxml.NSV, "textpath") != nil {
-		if n := d.vmlTextPath(k, st, w, h); n != nil {
+		if n := d.vmlTextPath(k, st, w, h, pose.upright()); n != nil {
 			setTransform(n.Style, rot, flipH, flipV)
 			return n
 		}
@@ -500,6 +501,23 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 	}
 	setTransform(n.Style, rot, flipH, flipV)
 	return n
+}
+
+// vmlPose is how a VML shape stands on the page: the turns of the shape and
+// of its groups added up, in degrees clockwise, and whether any of them is
+// flipped.
+type vmlPose struct {
+	turn    float64
+	flipped bool
+}
+
+// upright returns the turn a fill that stays upright does not follow: none
+// for a flipped shape, whose fill turns and flips with it.
+func (p vmlPose) upright() float64 {
+	if p.flipped {
+		return 0
+	}
+	return p.turn
 }
 
 // arcSize returns the adjustment of the DrawingML roundRect preset that
@@ -743,8 +761,8 @@ func vmlInsets(s string) [4]float64 {
 // vmlGroup builds a v:group (Part 4, 14.1.2.7) of w by h points: an
 // inline block holding its shapes, each positioned and sized by its style
 // in the group's coordinate space (coordorigin, coordsize: 1000 by 1000
-// by default).
-func (d *document) vmlGroup(s *story, g *ooxml.Element, st *css.Style, w, h float64, depth int) *layout.Node {
+// by default). pose is the group's own on the page.
+func (d *document) vmlGroup(s *story, g *ooxml.Element, st *css.Style, w, h float64, pose vmlPose, depth int) *layout.Node {
 	gs := d.inlineCopy(st)
 	gs.Display = css.InlineBlock
 	gs.Width, gs.Height = css.Pts(w), css.Pts(h)
@@ -781,7 +799,7 @@ func (d *document) vmlGroup(s *story, g *ooxml.Element, st *css.Style, w, h floa
 			x, y = min(x0, x1)/pxPt, min(y0, y1)/pxPt
 			kw, kh = kw/pxPt, kh/pxPt
 		}
-		kid := d.vmlShape(s, k, vs, st, kw*sx, kh*sy, false, depth+1)
+		kid := d.vmlShape(s, k, vs, st, kw*sx, kh*sy, false, pose, depth+1)
 		if kid == nil {
 			continue
 		}

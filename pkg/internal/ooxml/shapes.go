@@ -59,12 +59,15 @@ type ShapeStyle struct {
 // Gradient is a gradient fill: its stops, and a linear gradient's angle
 // in degrees clockwise, or a path gradient drawn as radial, or along
 // rectangles for a path rect, from the point Off ([shape.Paint] Off).
+// Scaled and Upright are those of [shape.Paint].
 type Gradient struct {
-	Stops  []typeset.ColorStop
-	Angle  float64
-	Radial bool
-	Rect   bool
-	Off    [2]float64
+	Stops   []typeset.ColorStop
+	Angle   float64
+	Radial  bool
+	Rect    bool
+	Off     [2]float64
+	Scaled  bool
+	Upright float64
 	// Sampled reports more stops than a shading holds: Stops holds as many
 	// of the gradient's colours ([shadingStops]).
 	Sampled bool
@@ -818,7 +821,7 @@ func (s ShapeStyle) paint(m shape.FillMode) shape.Paint {
 				stops[i] = typeset.ColorStop{Offset: st.Offset, Color: shape.Shade(st.Color, m)}
 			}
 		}
-		return shape.Paint{Kind: shape.PaintGradient, Stops: stops, Angle: s.Gradient.Angle, Radial: s.Gradient.Radial, Rect: s.Gradient.Rect, Off: s.Gradient.Off}
+		return shape.Paint{Kind: shape.PaintGradient, Stops: stops, Angle: s.Gradient.Angle, Radial: s.Gradient.Radial, Rect: s.Gradient.Rect, Off: s.Gradient.Off, Scaled: s.Gradient.Scaled, Upright: s.Gradient.Upright}
 	}
 	if s.Pattern != "" && s.Fill != nil && s.PatternBg != nil {
 		fg, bg := s.Fill, s.PatternBg

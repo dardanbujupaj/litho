@@ -39,6 +39,10 @@ type Paint struct {
 	Stops  []typeset.ColorStop
 	Angle  float64
 	Radial bool
+	// Scaled turns a linear gradient's direction with the proportions of
+	// the box, as if it were drawn in a square stretched to the box: at 45
+	// degrees each colour runs along the parallel to the box's diagonal.
+	Scaled bool
 	// Rect makes the gradient run from a point of the box, stop 0, to its
 	// edges, stop 1, along rectangles (20.1.10.67 ST_PathShadeType rect);
 	// it takes over Radial. Off is where that point lies from the box's
@@ -59,10 +63,11 @@ type Paint struct {
 	// [typeset.Group] reads it: zero is replaced by 1.
 	Opacity float64
 	// Upright is the turn, in degrees clockwise, that the box's owner
-	// applies to it and a stretched PaintPicture does not follow: the
-	// picture is stretched over the bounding box of the box so turned,
-	// upright on the page, about the box's centre. Zero turns the
-	// picture with the box.
+	// applies to it and a stretched PaintPicture or a linear
+	// PaintGradient does not follow: the picture is stretched over the
+	// bounding box of the box so turned, and the gradient runs across it,
+	// upright on the page, about the box's centre. Zero turns the fill
+	// with the box.
 	Upright float64
 	// Pattern is a PaintPattern's preset (20.1.10.51 ST_PresetPatternVal:
 	// "pct50", "dkUpDiag", ...).
@@ -74,8 +79,9 @@ type Paint struct {
 //
 //   - a solid colour as a flat fill;
 //   - a gradient as a [typeset.Shading]: linear across the box at the
-//     angle, the axis long enough that the box's corners meet stops 0 and
-//     1, or radial from the centre as an ellipse through the corners (a
+//     angle, the axis long enough that the corners of the box, or of the
+//     bounding box an upright one is drawn in, meet stops 0 and 1, or
+//     radial from the centre as an ellipse through the corners (a
 //     DrawingML path gradient of any shape is drawn so); a box with no
 //     area paints its first stop;
 //   - a picture stretched over the box, or tiled, clipped to the outline,
@@ -86,9 +92,9 @@ type Paint struct {
 //     the preset's ink coverage.
 //
 // An outline that encloses no area, a line, paints nothing: a renderer
-// would draw its zero-width fill as a hairline. The gradient's scaled and
-// rotWithShape flags (20.1.8.33 gradFill) and a
-// picture's source rectangle and tile alignment are not modelled.
+// would draw its zero-width fill as a hairline. A
+// picture's source rectangle and tile alignment are not modelled, nor is
+// the turn of a radial gradient's box.
 //
 // Fill takes no context: it reads ops in passes linear in their length,
 // and makes at most [maxPictureTiles] tiles or [maxPatternLines] pattern
@@ -113,7 +119,7 @@ func Fill(ops []typeset.PathOp, box typeset.Rect, p Paint) []typeset.Fragment {
 				return frags
 			}
 		}
-		sh := gradientShading(box, stops, p.Angle, p.Radial)
+		sh := gradientShading(box, stops, p)
 		if sh == nil {
 			return []typeset.Fragment{flat(stops[0].Color)}
 		}
@@ -123,7 +129,7 @@ func Fill(ops []typeset.PathOp, box typeset.Rect, p Paint) []typeset.Fragment {
 			return nil
 		}
 		var content []typeset.Fragment
-		if numeric.Finite(p.Upright) && math.Mod(p.Upright, 360) != 0 && !tiled(p) {
+		if upright(p) && !tiled(p) {
 			content = uprightPicture(box, p)
 		} else {
 			content = pictureTiles(box, p)
@@ -228,23 +234,34 @@ func normalStops(in []typeset.ColorStop) []typeset.ColorStop {
 	return s
 }
 
-// gradientShading returns the shading of a gradient over box, nil when
-// the box has no area.
-func gradientShading(box typeset.Rect, stops []typeset.ColorStop, angle float64, radial bool) *typeset.Shading {
-	if box.Width <= 0 || box.Height <= 0 || !numeric.Finite(angle) {
+// gradientShading returns the shading of p, a gradient of the stops stops,
+// over box, nil when the box has no area.
+func gradientShading(box typeset.Rect, stops []typeset.ColorStop, p Paint) *typeset.Shading {
+	if box.Width <= 0 || box.Height <= 0 || !numeric.Finite(p.Angle) {
 		return nil
 	}
 	cx, cy := box.X+float64(box.Width/2), box.Y+float64(box.Height/2)
-	if radial {
+	if p.Radial {
 		// The unit circle scaled to the ellipse through the corners.
 		return &typeset.Shading{
 			Kind: typeset.Radial, From: typeset.Point{}, To: typeset.Point{}, ToRadius: 1, Stops: stops,
 			Transform: typeset.Matrix{A: box.Width / math.Sqrt2, D: box.Height / math.Sqrt2, E: cx, F: cy},
 		}
 	}
-	a := angle * math.Pi / 180
+	a := p.Angle * math.Pi / 180
 	dx, dy := detmath.Cos(a), detmath.Sin(a)
-	half := (float64(box.Width*math.Abs(dx)) + float64(box.Height*math.Abs(dy))) / 2
+	w, h, sin, cos := box.Width, box.Height, 0.0, 1.0
+	if upright(p) {
+		w, h, sin, cos = turnedBox(box, p.Upright)
+	}
+	if p.Scaled {
+		dx, dy = dx*h, dy*w
+		n := detmath.Hypot(dx, dy)
+		dx, dy = dx/n, dy/n
+	}
+	half := (float64(w*math.Abs(dx)) + float64(h*math.Abs(dy))) / 2
+	// Turned back by Upright, as uprightPicture turns its picture.
+	dx, dy = float64(dx*cos)+float64(dy*sin), float64(dy*cos)-float64(dx*sin)
 	return &typeset.Shading{
 		Kind:  typeset.Axial,
 		From:  typeset.Point{X: cx - float64(dx*half), Y: cy - float64(dy*half)},
@@ -369,13 +386,25 @@ func tiled(p Paint) bool {
 	return numeric.PositiveFinite(p.TileWidth) && numeric.PositiveFinite(p.TileHeight)
 }
 
+// upright reports whether p does not follow the turn of its box.
+func upright(p Paint) bool {
+	return numeric.Finite(p.Upright) && math.Mod(p.Upright, 360) != 0
+}
+
+// turnedBox returns the size of the bounding box of box turned by turn
+// degrees, and the turn's sine and cosine.
+func turnedBox(box typeset.Rect, turn float64) (w, h, sin, cos float64) {
+	sin, cos = detmath.SincosDegrees(turn)
+	w = math.Abs(float64(box.Width*cos)) + math.Abs(float64(box.Height*sin))
+	h = math.Abs(float64(box.Width*sin)) + math.Abs(float64(box.Height*cos))
+	return w, h, sin, cos
+}
+
 // uprightPicture returns the stretched picture of p over the bounding
 // box of box turned by p.Upright about its centre, turned back by as
 // much, so that it stands upright once its owner turns box.
 func uprightPicture(box typeset.Rect, p Paint) []typeset.Fragment {
-	sin, cos := detmath.SincosDegrees(p.Upright)
-	w := math.Abs(float64(box.Width*cos)) + math.Abs(float64(box.Height*sin))
-	h := math.Abs(float64(box.Width*sin)) + math.Abs(float64(box.Height*cos))
+	w, h, sin, cos := turnedBox(box, p.Upright)
 	cx, cy := box.X+float64(box.Width/2), box.Y+float64(box.Height/2)
 	bb := typeset.Rect{X: cx - float64(w/2), Y: cy - float64(h/2), Width: w, Height: h}
 	// The turn back, -Upright, about the centre: y runs downward, so a

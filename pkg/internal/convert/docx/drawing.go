@@ -642,9 +642,27 @@ func (d *document) shapeStyle(spPr, ref *ooxml.Element) ooxml.ShapeStyle {
 }
 
 // vmlShapeStyle is [document.shapeStyle] for a VML shape k of type typ
-// ([ooxml.VMLShapeStyle]).
-func (d *document) vmlShapeStyle(k, typ *ooxml.Element) ooxml.ShapeStyle {
-	return d.checkStops(ooxml.VMLShapeStyle(k, typ))
+// ([ooxml.VMLShapeStyle]) turned by turn degrees on the page.
+//
+// A gradient whose fill states no rotate (Part 4, 14.1.2.5 rotate, false by
+// default) keeps its direction on the page in a turned shape.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/footer_header/footer_header-odd.docx,
+//     v2FxTestFiles/wordprocessing/cover_page/covwepage4.docx: Word fills the
+//     chevrons of a group turned a quarter, their fills of angle -135 and
+//     focus 100% stating no rotate, from the fill colour at the top left of
+//     the page to color2 at the bottom right, as if they were not turned.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/HappyBirthdayCard_TP10169560.dotx:
+//     Word fills the balloons of the same angle and focus, of rotate t,
+//     turned half round, from the bottom right to the top left.
+func (d *document) vmlShapeStyle(k, typ *ooxml.Element, turn float64) ooxml.ShapeStyle {
+	ss := ooxml.VMLShapeStyle(k, typ)
+	if ss.Gradient != nil && turn != 0 && !vmlTrue(attrOr((ooxml.VMLInherit{Shape: k, Type: typ}).Child("fill"), "rotate")) {
+		ss.Gradient.Upright = turn
+	}
+	return d.checkStops(ss)
 }
 
 // checkStops returns ss, warning of the stops it left out.

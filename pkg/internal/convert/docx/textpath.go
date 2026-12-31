@@ -57,7 +57,7 @@ const textPathBaseline = 0.776
 //     ways to within 0.1 point, fills it with its gradient, strokes it
 //     with its stroke colour, and draws its shadow 3 points right and 3
 //     points down in the shadow's colour.
-func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *layout.Node {
+func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h, turn float64) *layout.Node {
 	tp := k.Child(ooxml.NSV, "textpath")
 	typ := d.vmlTypeElems[strings.TrimPrefix(attrOr(k, "type"), "#")]
 	ttp := typ.Child(ooxml.NSV, "textpath")
@@ -89,7 +89,7 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 		ts.Weight = 700
 	}
 	trim := on("trim")
-	ss := d.vmlShapeStyle(k, typ)
+	ss := d.vmlShapeStyle(k, typ, turn)
 	if ss.LargerTiles(typeset.Rect{Width: w, Height: h}) {
 		d.warn(warn.LimitReached, warn.Approximated, shape.LargerTiles)
 	}

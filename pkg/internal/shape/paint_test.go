@@ -327,6 +327,40 @@ func TestGradientStroke(t *testing.T) {
 	}
 }
 
+// TestFill_GradientAxis checks the axis of a linear gradient scaled to its
+// box, and of one that does not follow the turn of its box.
+func TestFill_GradientAxis(t *testing.T) {
+	t.Parallel()
+	box := typeset.Rect{X: 10, Y: 20, Width: 90, Height: 50}
+	stops := []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 1}}, {Offset: 1, Color: typeset.Color{B: 1, A: 1}}}
+	for _, tc := range []struct {
+		name string
+		p    Paint
+		// page is the direction on the page of box turned by turn, length
+		// the axis's.
+		turn, page, length float64
+	}{
+		{"unscaled", Paint{Angle: 45}, 0, 45, 140 / math.Sqrt2},
+		// Across the diagonal: tan = 90/50.
+		{"scaled", Paint{Angle: 45, Scaled: true}, 0, 60.945395900922854, 2 * 90 * 50 / math.Hypot(90, 50)},
+		{"scaled along a side", Paint{Angle: 180, Scaled: true}, 0, 180, 90},
+		{"turned", Paint{Angle: 90}, 30, 120, 50},
+		{"upright", Paint{Angle: 90, Upright: 30}, 30, 90, 45 + 25*math.Sqrt(3)},
+		{"upright, a quarter", Paint{Angle: 45, Scaled: true, Upright: 90}, 90, 29.054604099077146, 2 * 90 * 50 / math.Hypot(90, 50)},
+	} {
+		tc.p.Kind, tc.p.Stops = PaintGradient, stops
+		sh := Fill(typeset.RectOps(box), box, tc.p)[0].(*typeset.Path).Fill.Shading
+		dx, dy := sh.To.X-sh.From.X, sh.To.Y-sh.From.Y
+		page := math.Atan2(dy, dx)*180/math.Pi + tc.turn
+		if math.Abs(math.Remainder(page-tc.page, 360)) > 1e-9 || math.Abs(math.Hypot(dx, dy)-tc.length) > 1e-9 {
+			t.Errorf("%s: %v degrees, %v long, want %v and %v", tc.name, page, math.Hypot(dx, dy), tc.page, tc.length)
+		}
+		if x, y := (sh.From.X+sh.To.X)/2, (sh.From.Y+sh.To.Y)/2; math.Abs(x-55) > 1e-9 || math.Abs(y-45) > 1e-9 {
+			t.Errorf("%s: about (%v, %v), want the centre (55, 45)", tc.name, x, y)
+		}
+	}
+}
+
 // TestFill_UprightPicture stretches a picture that does not turn with its
 // box over the bounding box of the turned box, turned back about its
 // centre, so that the owner's turn sets it upright.

@@ -543,6 +543,47 @@ func TestVMLTextBoxShadow(t *testing.T) {
 	}
 }
 
+// TestVMLGradient_Turned checks that a gradient turns with its turned shape
+// under rotate t alone, that the turns of its groups count, and that the
+// gradient of a flipped shape turns and flips with it.
+func TestVMLGradient_Turned(t *testing.T) {
+	t.Parallel()
+	const box = "width:40pt;height:40pt"
+	shape := func(style, fill string) string {
+		return `<v:rect style="` + box + `;` + style + `" fillcolor="red"><v:fill type="gradient" color2="blue" angle="-135" focus="100%" ` + fill + `/></v:rect>`
+	}
+	group := func(style, kid string) string {
+		return `<v:group style="` + box + `;` + style + `" coordsize="40,40">` + kid + `</v:group>`
+	}
+	const inGroup = "position:absolute;left:0;top:0;width:40;height:40"
+	for _, tc := range []struct {
+		name, shape string
+		// want is the direction from red to blue in the shape's own box.
+		want float64
+	}{
+		{"unturned", shape("", ""), 45},
+		{"turned with its shape", shape("rotation:30", `rotate="t"`), 45},
+		{"upright", shape("rotation:30", ""), 15},
+		{"in a turned group", group("rotation:90", shape(inGroup, "")), -45},
+		{"in a group its shape turns in", group("rotation:90", shape(inGroup+";rotation:30", `rotate="f"`)), -75},
+		{"flipped", shape("rotation:30;flip:x", ""), 45},
+		{"in a flipped group", group("rotation:90;flip:y", shape(inGroup, "")), 45},
+	} {
+		ns := find(build(t, `<w:p><w:r><w:pict>`+tc.shape+`</w:pict></w:r></w:p>`, nil).root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+		if len(ns) != 1 {
+			t.Fatalf("%s: %d shapes", tc.name, len(ns))
+		}
+		sh := ns[0].Picture.Vector(t.Context(), typeset.Rect{Width: 40, Height: 40})[0].(*typeset.Path).Fill.Shading
+		from, to := sh.From, sh.To
+		if sh.Stops[0].Color.B > 0 {
+			from, to = to, from
+		}
+		if got := math.Atan2(to.Y-from.Y, to.X-from.X) * 180 / math.Pi; math.Abs(math.Remainder(got-tc.want, 360)) > 1e-9 {
+			t.Errorf("%s: red to blue along %v degrees of its box, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestVMLPictureFill_Upright stands the frame fill of a turned shape
 // upright when the fill states no rotate, and turns it with the shape
 // under rotate="t".

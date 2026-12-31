@@ -415,7 +415,7 @@ func GradientStroke(mem *limits.Budget, ops []typeset.PathOp, l Line, p Paint, b
 		return []typeset.Fragment{&typeset.Path{Ops: res, Fill: &typeset.Fill{Color: p.Color, Rule: typeset.NonZero}}}
 	}
 	stops := normalStops(p.Stops)
-	sh := gradientShading(box, stops, p.Angle, p.Radial)
+	sh := gradientShading(box, stops, p)
 	if sh == nil {
 		if len(stops) == 0 {
 			return nil
