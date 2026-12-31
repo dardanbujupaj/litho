@@ -368,26 +368,75 @@ func (s *textScene) judgeOwnInk(ctx context.Context, r *Reader, pg *document.Pag
 	return verdicts, nil
 }
 
-// ownBox returns the box holding run's glyph boxes in pixels and, over it,
-// how many of them hold each pixel.
-func (s *textScene) ownBox(run []int) (image.Rectangle, []uint16) {
+// maxOwnBoxShare is how many times the pixels of its glyph boxes the box
+// holding a run may count for [textScene.ownPixels] to go through that box. Not
+// spec-mandated. Two glyphs of a turned line can lie at two corners of the
+// page, and a page can show thousands of such runs: past this share the pixels
+// of the glyph boxes alone are gone through and put in order, which costs more
+// for each of them.
+const maxOwnBoxShare = 16
+
+// ownPixels calls visit with each pixel run's glyph boxes hold, at its place in
+// the raster read row by row and in that order, and how many of them hold it,
+// until visit returns false.
+func (s *textScene) ownPixels(run []int, visit func(at int, boxes uint16) bool) {
 	var box image.Rectangle
+	var area int64
 	for _, i := range run {
-		box = box.Union(s.rects[i])
+		r := s.rects[i]
+		box = box.Union(r)
+		area += int64(r.Dx()) * int64(r.Dy())
 	}
-	if box.Empty() {
-		return box, nil
+	w, size := s.geo.Width, box.Dx()*box.Dy() // fits int: box within the raster; w*h <= MaxRenderPixels, inkMask's NewMask
+	if int64(size)/maxOwnBoxShare > area {
+		s.ownPlaces(run, visit)
+		return
 	}
-	own := make([]uint16, box.Dx()*box.Dy()) // fits int: box within the raster; w*h <= MaxRenderPixels, inkMask's NewMask
+	s.own = slices.Grow(s.own[:0], size)[:size]
+	clear(s.own)
+	for _, i := range run {
+		r := s.rects[i].Sub(box.Min)
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			row := s.own[y*box.Dx()+r.Min.X : y*box.Dx()+r.Max.X]
+			for x := range row {
+				row[x]++
+			}
+		}
+	}
+	for y := range box.Dy() {
+		at := (box.Min.Y+y)*w + box.Min.X
+		for x, n := range s.own[y*box.Dx() : (y+1)*box.Dx()] {
+			if n != 0 && !visit(at+x, n) {
+				return
+			}
+		}
+	}
+}
+
+// ownPlaces is [textScene.ownPixels] for a run whose glyph boxes hold little of
+// the box holding them.
+func (s *textScene) ownPlaces(run []int, visit func(at int, boxes uint16) bool) {
+	var places []int
 	for _, i := range run {
 		r := s.rects[i]
 		for y := r.Min.Y; y < r.Max.Y; y++ {
 			for x := r.Min.X; x < r.Max.X; x++ {
-				own[(y-box.Min.Y)*box.Dx()+x-box.Min.X]++
+				places = append(places, y*s.geo.Width+x)
 			}
 		}
 	}
-	return box, own
+	slices.Sort(places)
+	var boxes uint16
+	for k, at := range places {
+		boxes++
+		if k+1 < len(places) && places[k+1] == at {
+			continue
+		}
+		if boxes != 0 && !visit(at, boxes) {
+			return
+		}
+		boxes = 0
+	}
 }
 
 // ownChange compares the page drawn whole with without over the pixels of
@@ -396,32 +445,22 @@ func (s *textScene) ownBox(run []int) (image.Rectangle, []uint16) {
 // colours the page drawn whole and without show at each changed pixel of the
 // first kind, and the comparison then visits them all.
 func (s *textScene) ownChange(run []int, without *image.NRGBA, under func(with, without []byte)) (alone, shared bool) {
-	box, own := s.ownBox(run)
-	if box.Empty() {
-		return false, false
-	}
-	w := s.geo.Width
-	for y := box.Min.Y; y < box.Max.Y; y++ {
-		for x := box.Min.X; x < box.Max.X; x++ {
-			n := own[(y-box.Min.Y)*box.Dx()+x-box.Min.X]
-			if n == 0 {
-				continue
-			}
-			o := s.with.PixOffset(x, y)
-			if !inkChanged(s.with.Pix[o:o+3:o+3], without.Pix[o:o+3:o+3]) {
-				continue
-			}
-			if s.cover[y*w+x] != n {
-				shared = true
-				continue
-			}
-			if under == nil {
-				return true, true
-			}
-			alone, shared = true, true
-			under(s.with.Pix[o:o+3:o+3], without.Pix[o:o+3:o+3])
+	s.ownPixels(run, func(at int, boxes uint16) bool {
+		a, b := s.with.Pix[4*at:4*at+3:4*at+3], without.Pix[4*at:4*at+3:4*at+3]
+		if !inkChanged(a, b) {
+			return true
 		}
-	}
+		shared = true
+		if s.cover[at] != boxes {
+			return true
+		}
+		alone = true
+		if under == nil {
+			return false
+		}
+		under(a, b)
+		return true
+	})
 	return alone, shared
 }
 
@@ -530,24 +569,19 @@ func (s *textScene) groupDrawing(ctx context.Context, r *Reader, pg *document.Pa
 // page drawn whole and without show at each pixel that differs, and the
 // comparison then visits them all.
 func (s *textScene) ownDiffers(run []int, without *image.NRGBA, under func(with, without []byte)) bool {
-	rect, own := s.ownBox(run)
 	seen := false
-	for y := rect.Min.Y; y < rect.Max.Y; y++ {
-		for x := rect.Min.X; x < rect.Max.X; x++ {
-			if own[(y-rect.Min.Y)*rect.Dx()+x-rect.Min.X] == 0 {
-				continue
-			}
-			off := s.with.PixOffset(x, y)
-			if !inkChanged(s.with.Pix[off:off+3:off+3], without.Pix[off:off+3:off+3]) {
-				continue
-			}
-			if under == nil {
-				return true
-			}
-			seen = true
-			under(s.with.Pix[off:off+3:off+3], without.Pix[off:off+3:off+3])
+	s.ownPixels(run, func(at int, _ uint16) bool {
+		a, b := s.with.Pix[4*at:4*at+3:4*at+3], without.Pix[4*at:4*at+3:4*at+3]
+		if !inkChanged(a, b) {
+			return true
 		}
-	}
+		seen = true
+		if under == nil {
+			return false
+		}
+		under(a, b)
+		return true
+	})
 	return seen
 }
 

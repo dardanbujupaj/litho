@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"context"
+	"image"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -101,6 +102,46 @@ func TestPaintedUnderEndsWithItsContext(t *testing.T) {
 	}
 }
 
+// TestOwnPixelsAreThoseOfTheGlyphBoxes goes through the pixels of runs whose
+// glyph boxes lie close together and of others whose boxes lie far apart, and
+// expects each pixel once, in the order of the raster, with its count.
+func TestOwnPixelsAreThoseOfTheGlyphBoxes(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(6, 6))
+	const w, h = 90, 70
+	for range 200 {
+		s := &textScene{}
+		s.geo.Width, s.geo.Height = w, h
+		spread := []int{4, w - 8}[r.IntN(2)]
+		counts := make([]uint16, w*h)
+		var run []int
+		for i := range 1 + r.IntN(6) {
+			x, y := r.IntN(spread), r.IntN(min(spread, h-8))
+			rect := image.Rect(x, y, x+r.IntN(8), y+r.IntN(8))
+			if rect.Empty() {
+				rect = image.Rectangle{}
+			}
+			s.rects, run = append(s.rects, rect), append(run, i)
+			for y := rect.Min.Y; y < rect.Max.Y; y++ {
+				for x := rect.Min.X; x < rect.Max.X; x++ {
+					counts[y*w+x]++
+				}
+			}
+		}
+		last := -1
+		s.ownPixels(run, func(at int, boxes uint16) bool {
+			if at <= last || boxes == 0 || counts[at] != boxes {
+				t.Fatalf("pixel %d after %d is held by %d boxes, want %d: %v", at, last, boxes, counts[at], s.rects)
+			}
+			last, counts[at] = at, 0
+			return true
+		})
+		if at := slices.IndexFunc(counts, func(n uint16) bool { return n != 0 }); at >= 0 {
+			t.Fatalf("pixel %d is left out: %v", at, s.rects)
+		}
+	}
+}
+
 // TestReadingWhiteTextFollowsItsGlyphs reads a page of one long white line, in
 // time of its glyphs and not of their square.
 func TestReadingWhiteTextFollowsItsGlyphs(t *testing.T) {
@@ -158,6 +199,17 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 			}
 			if !hits[n-1] || hits[0] {
 				t.Error("the glyph marked is not the one left out")
+			}
+		},
+		"runs from one corner of the page to the other": func(t *testing.T) {
+			s := &textScene{rects: []image.Rectangle{image.Rect(0, 0, 2, 2), image.Rect(4998, 4998, 5000, 5000)}}
+			s.geo.Width, s.geo.Height = 5000, 5000
+			held := 0
+			for range n / 100 {
+				s.ownPixels([]int{0, 1}, func(int, uint16) bool { held++; return true })
+			}
+			if held != 8*n/100 {
+				t.Errorf("%d pixels held, want 8 a run", held)
 			}
 		},
 	} {

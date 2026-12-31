@@ -72,6 +72,9 @@ type textScene struct {
 	// saturating. Both are nil until [textScene.judgeOwnInk].
 	rects []image.Rectangle
 	cover []uint16
+	// own is what [textScene.ownPixels] counts the boxes of one run in, kept
+	// from one run to the next.
+	own []uint16
 	// copies is, parallel to elements, the earlier glyph each draws again
 	// over itself ([typography.OverdrawCopies]), nil until
 	// [textScene.stackRuns].
