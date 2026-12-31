@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
+	"golang.org/x/text/encoding/unicode"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
@@ -252,7 +253,8 @@ var pseudoHref = regexp.MustCompile(`\shref\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 
 // decodeXML returns data in UTF-8: as it is, unless its XML declaration
 // names another encoding the WHATWG Encoding Standard knows (XML 1.0,
-// 4.3.3), which decodes it. A byte order mark decides first. A declaration
+// 4.3.3), which decodes it. A byte order mark decides first, that of UTF-16,
+// which every file in it opens with, among them. A declaration
 // that reads as ASCII is not in UTF-16, whatever it says: programs that
 // write XML into a string of theirs name UTF-16, and save it in UTF-8.
 //
@@ -261,6 +263,11 @@ var pseudoHref = regexp.MustCompile(`\shref\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 //   - probe, svg: Chromium 156 draws a file in UTF-8 whose declaration names
 //     UTF-16.
 func decodeXML(data []byte) []byte {
+	if bytes.HasPrefix(data, []byte("\xff\xfe")) || bytes.HasPrefix(data, []byte("\xfe\xff")) {
+		if out, err := unicode.UTF16(unicode.BigEndian, unicode.ExpectBOM).NewDecoder().Bytes(data); err == nil {
+			return out
+		}
+	}
 	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) || !bytes.HasPrefix(data, []byte("<?xml")) {
 		return data
 	}
