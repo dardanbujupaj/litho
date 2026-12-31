@@ -149,7 +149,7 @@ func (p *prepared) insetFirst(pg *typeset.Page) {
 	if p.o.SinglePage {
 		box.Height = pg.Height/p.setup.factor - 2*box.Bleed
 	}
-	_, height := areaOf(box)
+	_, height := box.Area()
 	*p.o.area = Area{Height: height, Grown: grown}
 	if p.o.inset.Top > 0 {
 		clipBelow(pg, (box.Bleed+box.Margin[css.Top])*p.setup.factor, p.firstMargin)

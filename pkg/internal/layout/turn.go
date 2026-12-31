@@ -160,7 +160,7 @@ func turnedOptions(opts Options, wm css.WritingMode) Options {
 		}
 		paper := opts.Page
 		paper.Height = paperH
-		w, _ := areaOf(paper)
+		w, _ := paper.Area()
 		opts.ViewportHeight = w
 	}
 	opts.Page = turn(opts.Page)

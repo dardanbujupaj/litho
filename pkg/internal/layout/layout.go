@@ -716,7 +716,7 @@ func (e *engine) paintCanvas(pg *typeset.Page, canvas, rb *box, pb PageBox, k in
 	if canvas == nil {
 		return
 	}
-	w, h := areaOf(pb)
+	w, h := pb.Area()
 	whole := typeset.Rect{X: pb.Margin[css.Left], Y: pb.Margin[css.Top], Width: w, Height: h}
 	upright := func(r typeset.Rect) typeset.Rect { return r }
 	cx, cy := whole.X+float64(whole.Width/2), whole.Y+float64(whole.Height/2)
@@ -842,7 +842,7 @@ func (e *engine) paintPageBackground(pg *typeset.Page, pb PageBox) {
 		return
 	}
 	whole := typeset.Rect{Width: pg.Width, Height: pg.Height}
-	w, h := areaOf(pb)
+	w, h := pb.Area()
 	area := typeset.Rect{X: pb.Bleed + pb.Margin[css.Left], Y: pb.Bleed + pb.Margin[css.Top], Width: w, Height: h}
 	if in := pb.BackgroundInset; in != nil {
 		area = typeset.Rect{X: pb.Bleed + in[css.Left], Y: pb.Bleed + in[css.Top], Width: pb.Width - in[css.Left] - in[css.Right], Height: pb.Height - in[css.Top] - in[css.Bottom]}
@@ -1054,7 +1054,7 @@ func dropPrunedDests(root *typeset.StructElem, res *Result) {
 // holds for them (chain.go), its flow turned onto the paper when turn is
 // vertical (turn.go), and returns the engine and the root box.
 func layoutFlow(ctx context.Context, root *Node, fonts *text.Fonts, opts Options, first PageBox, seeds []wrapSeed, chains map[*Node]*chainLink, turn css.WritingMode) (*engine, *box, error) {
-	areaW, areaH := areaOf(first)
+	areaW, areaH := first.Area()
 	e := newEngine(ctx, fonts, opts, areaW, areaH)
 	// A pass that fails gives back what its engine charged: the caller
 	// keeps no engine to release.
@@ -1093,7 +1093,7 @@ func layoutFlow(ctx context.Context, root *Node, fonts *text.Fonts, opts Options
 			if err := checkPage(first, e.opts.FittedLimit); err != nil {
 				return fail(err)
 			}
-			e.pageW, e.pageH = areaOf(first)
+			e.pageW, e.pageH = first.Area()
 			e.geom = geometry{}
 			e.geom.init(e, first)
 		}

@@ -30,7 +30,7 @@ func checkPage(pb PageBox, fitted float64) error {
 			return fmt.Errorf("%w: page margin %v", ErrInvalidOptions, m)
 		}
 	}
-	if w, h := areaOf(pb); w <= 0 || h <= 0 {
+	if w, h := pb.Area(); w <= 0 || h <= 0 {
 		return fmt.Errorf("%w: margins leave a page area of %v by %v points", ErrInvalidOptions, w, h)
 	}
 	if err := checkFrame(pb); err != nil {
@@ -39,8 +39,8 @@ func checkPage(pb PageBox, fitted float64) error {
 	return checkFootnoteRule(pb)
 }
 
-// areaOf returns the size of the page area of pb.
-func areaOf(pb PageBox) (float64, float64) {
+// Area returns the size of the page area of pb, its size less its margins.
+func (pb PageBox) Area() (float64, float64) {
 	return pb.Width - pb.Margin[css.Left] - pb.Margin[css.Right], pb.Height - pb.Margin[css.Top] - pb.Margin[css.Bottom]
 }
 
@@ -145,7 +145,7 @@ func (e *engine) areaW(p int) float64 {
 	if !e.geom.varies() {
 		return e.pageW
 	}
-	w, _ := areaOf(e.box(p))
+	w, _ := e.box(p).Area()
 	return w
 }
 
@@ -157,7 +157,7 @@ func (e *engine) areaH(p int) float64 {
 	if !e.geom.varies() {
 		return e.pageH
 	}
-	_, h := areaOf(e.box(p))
+	_, h := e.box(p).Area()
 	return h
 }
 
@@ -336,7 +336,7 @@ func (n *narrowest) of(g *geometry, p int, y float64) float64 {
 	if *n == nil {
 		level := make([]float64, len(g.boxes))
 		for i, pb := range g.boxes {
-			level[i], _ = areaOf(pb)
+			level[i], _ = pb.Area()
 		}
 		*n = narrowest{level}
 		for span := 1; 2*span <= len(g.boxes); span *= 2 {

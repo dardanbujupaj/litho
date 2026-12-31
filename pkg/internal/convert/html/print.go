@@ -129,7 +129,7 @@ func (s printSetup) fitFactor(boxes ...layout.PageBox) (printSetup, []typeset.Wa
 // layout.
 func (p *prepared) refit(res *layout.Result) (printSetup, bool) {
 	s := p.setup
-	lw, _ := areaOf(s.layoutBox(p.first))
+	lw, _ := s.layoutBox(p.first).Area()
 	wider := res.ContentWidth-lw > shrinkSlack
 	if !numeric.Positive(lw) || !wider {
 		return s, false

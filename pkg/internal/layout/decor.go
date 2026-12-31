@@ -452,7 +452,7 @@ func (p *painter) attachedSlices(b *box, attach css.Attachment, area, clip types
 		first, last = p.mono, p.mono
 	}
 	for k := first; k <= last; k++ {
-		w, _ := areaOf(p.e.box(k))
+		w, _ := p.e.box(k).Area()
 		page := typeset.Rect{Y: p.e.pageTop(k), Width: w, Height: p.e.sliceH(k)}
 		if part, ok := clip.Intersect(page); ok {
 			out = append(out, bgSlice{area: page, clip: part})

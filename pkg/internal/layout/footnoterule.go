@@ -119,7 +119,7 @@ func (e *engine) paintFootnoteRule(pg *typeset.Page, pb PageBox, top float64) {
 	if r == nil || r.Line == css.BorderNone || r.Line == css.BorderHidden || r.Width <= 0 {
 		return
 	}
-	aw, _ := areaOf(pb)
+	aw, _ := pb.Area()
 	w := float64(r.Width * aw)
 	align := r.Align
 	rtl := e.rootBox != nil && e.rootBox.st.Direction == css.RTL

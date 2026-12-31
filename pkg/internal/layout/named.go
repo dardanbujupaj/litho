@@ -281,7 +281,7 @@ func (e *engine) widthDelta(p int) float64 {
 	if !e.geom.varies() {
 		return 0
 	}
-	w, _ := areaOf(e.box(p))
+	w, _ := e.box(p).Area()
 	return w - e.pageW
 }
 

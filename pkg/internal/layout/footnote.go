@@ -152,7 +152,7 @@ func (e *engine) footAt(p int) *footPage {
 // footnote that found no room closed it (CSS GCPM 3, 3.4.2), top being
 // the page's flow position.
 func (e *engine) usableH(p int, pb PageBox, top float64) float64 {
-	_, h := areaOf(pb)
+	_, h := pb.Area()
 	if e.foot == nil || p >= len(e.foot.pages) {
 		return h
 	}
@@ -448,7 +448,7 @@ func (e *engine) placeNote(p int, call *box, bottom float64, later bool) (ok, ro
 	calls := append(slices.Clone(fp.calls), call)
 	st := e.areaStyle(p)
 	first := later && len(fp.calls) == 0
-	_, ah := areaOf(e.box(p))
+	_, ah := e.box(p).Area()
 	if mh, ok := specMax(st.MaxHeight, ah); ok && !first {
 		free := *st
 		free.MaxHeight = css.Dimension{Kind: css.None}
@@ -834,7 +834,7 @@ func (e *engine) paintNotes() {
 // pb, starts on its page, in the page area's coordinates: under the
 // footnote separator and its spaces, as [engine.assembleNotes] places it.
 func (e *engine) areaOrigin(k int, pb PageBox) float64 {
-	_, ah := areaOf(pb)
+	_, ah := pb.Area()
 	fp := &e.foot.pages[k]
 	top := ah - fp.h - fp.shift()
 	if r := pb.FootnoteRule; r != nil {
@@ -945,7 +945,7 @@ func (e *engine) assembleNotes(pg *typeset.Page, k int, pb PageBox, used map[*ty
 	for _, fr := range frags {
 		markTree(fr, used)
 	}
-	_, ah := areaOf(pb)
+	_, ah := pb.Area()
 	top := pb.Margin[css.Top] + ah - fp.h
 	e.paintFootnoteRule(pg, pb, top)
 	if r := pb.FootnoteRule; r != nil {

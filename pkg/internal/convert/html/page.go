@@ -178,12 +178,6 @@ func statesPageSize(ctx context.Context, r *css.Resolver, name string) (bool, er
 	return ps.Width > 0 && ps.Height > 0, nil
 }
 
-// areaOf returns the size of the page area of b, its size less its
-// margins.
-func areaOf(b layout.PageBox) (float64, float64) {
-	return b.Width - b.Margin[css.Left] - b.Margin[css.Right], b.Height - b.Margin[css.Top] - b.Margin[css.Bottom]
-}
-
 // isMargin reports whether v is a margin in points: finite and zero or
 // more. NaN is not.
 func isMargin(v float64) bool { return v >= 0 && v < math.Inf(1) }

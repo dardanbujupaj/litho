@@ -132,7 +132,7 @@ func TestNamedPages_OverflowCountsAgainstEachPage(t *testing.T) {
 	// A block as wide as the wide page it lands on overflows nothing: the
 	// result's width is the first page's. One twice as wide as the wide
 	// page overflows it twice over, on the first page's scale.
-	w0, _ := areaOf(page(20, 30))
+	w0, _ := page(20, 30).Area()
 	for _, tt := range []struct {
 		name string
 		root *Node
@@ -157,8 +157,8 @@ func TestNamedPages_WidthFollowsTheNamedPage(t *testing.T) {
 	// The box whose name starts the wide page is laid out at that page's
 	// width, its child too, once: the first page's width stays the flow's
 	// and nothing overflows it.
-	w0, _ := areaOf(page(20, 30))
-	w1, _ := areaOf(page(40, 30))
+	w0, _ := page(20, 30).Area()
+	w1, _ := page(40, 30).Area()
 	kid := el(sty(height(5)))
 	kid.ID = "kid"
 	wide := el(sty(named("wide")), kid)

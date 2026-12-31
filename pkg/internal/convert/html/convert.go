@@ -527,7 +527,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 	// page sees what its paged print sees (see [singleViewport]).
 	// Evaluate the media rules again when that changes anything.
 	w, h := media.Width*setup.factor, media.Height*setup.factor
-	vw, vh := areaOf(setup.pagedBox(first))
+	vw, vh := setup.pagedBox(first).Area()
 	if w != media.Width || h != media.Height || vw != w || vh != h {
 		media.Width, media.Height = w, h
 		media.ViewportWidth, media.ViewportHeight = vw, vh
@@ -567,7 +567,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		if vw == 0 && vh == 0 {
 			vw, vh = media.Width, media.Height
 		}
-		if nw, nh := areaOf(setup.pagedBox(named)); nw != vw || nh != vh {
+		if nw, nh := setup.pagedBox(named).Area(); nw != vw || nh != vh {
 			media.ViewportWidth, media.ViewportHeight = nw, nh
 			if resolver, err = newResolver(); err != nil {
 				return nil, fmt.Errorf("computing the page styles: %w", err)
