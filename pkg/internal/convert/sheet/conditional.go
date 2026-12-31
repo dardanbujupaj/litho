@@ -22,7 +22,7 @@ import (
 // the rules make of a cell's own.
 const (
 	condRuleCost  = 80
-	condRangeCost = 80
+	condRangeCost = 128
 	condCellCost  = 96
 	condStyleCost = 768
 )
@@ -115,14 +115,18 @@ type condStyleKey struct {
 // conditions is the conditional formatting of one sheet.
 type conditions struct {
 	rules []condRule
-	// formats are the formats that hold a cell, byRow finds those of a row,
-	// and active are the places in rules, rising, of the rules of the row at,
-	// -1 for none yet.
-	formats []*condFormat
-	byRow   rowIndex
-	active  []int32
-	at      int
-	styles  map[condStyleKey]*Style
+	// formats are the formats that hold a cell and byRow finds those of a
+	// row. near are the places in formats of those of the row at, -1 for none
+	// yet, and byColumn finds those of a column among them, when it is made
+	// ([conditions.enterRow]). active are the places in rules, rising, of the
+	// rules of near, or with byColumn of those of a cell.
+	formats  []*condFormat
+	byRow    rowIndex
+	near     []int
+	byColumn rowIndex
+	active   []int32
+	at       int
+	styles   map[condStyleKey]*Style
 	// doc and sheet place the sheet in its book, eval computes the
 	// rules' formulas, made on first use under ctx, the conversion's
 	// context: the conditions do not outlive the conversion.
@@ -271,23 +275,58 @@ func newConditions(ctx context.Context, doc *Document, sh *Sheet) *conditions {
 	return cs
 }
 
-// ofRow returns the places in rules, rising, of the rules whose format reaches
-// the row r.
-func (cs *conditions) ofRow(r int) []int32 {
-	if cs.at == r {
+// around returns the places in rules, rising, of the rules whose format may
+// hold the cell (r, c): those that reach the row r, and the column c too where
+// that leaves out most.
+func (cs *conditions) around(r, c int) []int32 {
+	if cs.at != r {
+		cs.enterRow(r)
+	}
+	if cs.byColumn.spans == nil {
 		return cs.active
 	}
-	cs.at, cs.active = r, cs.active[:0]
-	formats := 0
-	cs.byRow.holding(r, func(at int) bool {
-		formats++
-		cs.active = append(cs.active, cs.formats[at].rules...)
+	cs.active = cs.active[:0]
+	cs.byColumn.holding(c, func(i int) bool {
+		cs.active = append(cs.active, cs.formats[cs.near[i]].rules...)
 		return true
 	})
-	if formats > 1 {
-		slices.Sort(cs.active)
-	}
+	slices.Sort(cs.active)
 	return cs.active
+}
+
+// enterRow finds the formats that reach the row r, and indexes their columns
+// when they are more than [fewRanges] that each hold less than half of the
+// columns they reach together. A row the formats of the one before reach keeps
+// what was found for it.
+func (cs *conditions) enterRow(r int) {
+	cs.at = r
+	n, same := 0, true
+	cs.byRow.holding(r, func(at int) bool {
+		if same = same && n < len(cs.near) && cs.near[n] == at; !same {
+			cs.near = append(cs.near[:n], at)
+		}
+		n++
+		return true
+	})
+	if same && n == len(cs.near) {
+		return
+	}
+	cs.near, cs.byColumn = cs.near[:n], rowIndex{}
+	cs.active = cs.active[:0]
+	first, last, held := maxColumns, -1, int64(0)
+	for _, at := range cs.near {
+		f := cs.formats[at]
+		cs.active = append(cs.active, f.rules...)
+		first, last = min(first, f.ranges.box.FirstColumn), max(last, f.ranges.box.LastColumn)
+		held += int64(f.ranges.box.LastColumn - f.ranges.box.FirstColumn + 1)
+	}
+	slices.Sort(cs.active)
+	if n > fewRanges && held < int64(n)*int64(last-first+1)/2 {
+		cs.byColumn = newRowIndex(n, func(i int) Range {
+			box := cs.formats[cs.near[i]].ranges.box
+			return Range{FirstRow: box.FirstColumn, LastRow: box.LastColumn}
+		})
+	}
 }
 
 // condFormatsName is what a refusal calls what conditional formatting holds.
@@ -543,7 +582,7 @@ func (cs *conditions) evaluate(g *grid, r, c int, cell *Cell) *condResult {
 func (cs *conditions) try(g *grid, r, c int, cell *Cell) *condResult {
 	var res condResult
 	hit := false
-	for _, i := range cs.ofRow(r) {
+	for _, i := range cs.around(r, c) {
 		if cs.steps++; cs.steps%condStepsPerCheck == 0 {
 			cs.ended = cs.ctx.Err() != nil
 		}

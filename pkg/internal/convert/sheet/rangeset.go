@@ -19,8 +19,9 @@ type rangeSet struct {
 	byRow rowIndex
 }
 
-// rowIndex finds the ranges of a list that hold a row, in time of their count:
-// an interval tree, the root of each part of spans its middle.
+// rowIndex finds the ranges of a list that hold a row, or a column given as
+// one, in time of their count: an interval tree, the root of each part of spans
+// its middle.
 type rowIndex struct {
 	// spans are the rows of the ranges, by rising first row.
 	spans []rowSpan
