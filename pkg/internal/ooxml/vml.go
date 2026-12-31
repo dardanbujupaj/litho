@@ -84,10 +84,29 @@ func (s VMLStyle) Length(name string, unit float64) (float64, bool) {
 	return Measure(v, unit)
 }
 
-// Transform returns the rotation of the style in degrees and its flips about
-// the vertical and the horizontal axis (Part 4, 14.1.2.19).
+// Transform returns the turn of a shape in degrees clockwise and its flips
+// about the vertical and the horizontal axis (Part 4, 14.1.2.19), in the
+// order [Transform2D] returns those of DrawingML: the shape is flipped, then
+// turned. VML turns a shape first and flips it after, so under one flip its
+// rotation turns the other way; two flips are half a turn, which leaves it as
+// it is.
+//
+// # Corpus evidence
+//
+//   - libreoffice/docx ooxmlexport/dml-textshapeB.docx: of two connectors of
+//     rotation 170, Word draws the one of flip y 10 degrees clockwise from
+//     half a turn and the other 10 degrees counter-clockwise from it.
+//   - openxmlsdk/docx
+//     v2FxTestFiles/wordprocessing/footer_header/footer_header-odd.docx: in a
+//     group of rotation 90 and flip x y, Word prints the text of an oval of
+//     rotation 41366637fd, 631.2 degrees, and flip y level.
 func (s VMLStyle) Transform() (rot float64, flipH, flipV bool) {
-	return vmlAngle(s["rotation"]), strings.Contains(s["flip"], "x"), strings.Contains(s["flip"], "y")
+	rot = vmlAngle(s["rotation"])
+	flipH, flipV = strings.Contains(s["flip"], "x"), strings.Contains(s["flip"], "y")
+	if flipH != flipV {
+		rot = -rot
+	}
+	return rot, flipH, flipV
 }
 
 // vmlAngle reads a VML angle (Part 4, 14.1.2.19 rotation, 14.1.2.5 angle) in
