@@ -1173,9 +1173,10 @@ func WithArtifacts() ExtractTextOption {
 // without its text. The white text that changes what the page shows is kept, a
 // white heading on a coloured bar among it. Text in rendering mode 3 paints
 // nothing and is dropped without a drawing. Text in mode 7 is read: what the
-// page paints next shows through it. A page that cannot be drawn, past
-// [models.Limits.MaxRenderPixels] for one, drops its white text as white on
-// white.
+// page paints next shows through it. A page too damaged to be drawn drops its
+// white text as white on white. One a limit keeps from being drawn fails with a
+// [*LimitError], naming [models.Limits.MaxRenderPixels] for a page too large.
+// [WithInvisibleText] reads it without a drawing.
 //
 // The judgement is cached per page. [Reader.ExtractTextElements],
 // [Reader.ExtractTables] and [Reader.GenerateBookmarks] read it too, so they

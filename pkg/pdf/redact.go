@@ -485,7 +485,8 @@ type redaction struct {
 // The page is also drawn as written, at 72 dpi with and without its text over
 // the copies' boxes. A copy that changes no pixel of its own, one a later fill,
 // image or text paints over, refuses as well. So does every copy on a page that
-// cannot be drawn. That drawing runs under [WithoutRedactionPixelCheck] too.
+// cannot be drawn, with a [*LimitError] when a limit keeps it from being drawn.
+// That drawing runs under [WithoutRedactionPixelCheck] too.
 //
 // [WithStrictRedaction] refuses these copies too.
 //
@@ -973,7 +974,7 @@ func (w *Writer) checkRedactedOutput(ctx context.Context, samePage []models.Reda
 	defer release()
 	unseen, err := unseenSamePageCopies(ctx, after, samePage)
 	if err != nil {
-		return nil, err
+		return unseen, err
 	}
 	if len(unseen) > 0 {
 		return unseen, fmt.Errorf("%w: %d copies of removed text on the redacted pages that no drawing of the page shows", ErrRedactionIncomplete, len(unseen))

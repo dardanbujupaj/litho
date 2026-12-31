@@ -38,7 +38,8 @@ const seenCopyBoxSlack = 0.5
 // earlier ones, so a copy painted over changes nothing). A copy with no boxes
 // is spelt only by numbers no text is drawn with and needs no drawing. A page
 // that cannot be drawn, or a copy whose glyphs cannot be found, counts as
-// unseen: refusing is the answer that leaks nothing.
+// unseen: refusing is the answer that leaks nothing. It fails, returning every
+// copy, when a limit refuses the drawing of a page ([sceneRefused]).
 //
 // # Corpus evidence
 //
@@ -71,6 +72,10 @@ func unseenSamePageCopies(ctx context.Context, after *Reader, copies []models.Re
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, err
+			}
+			if sceneRefused(err) {
+				err = fmt.Errorf("%w: drawing page %d to see the copies of removed text on it: %w", ErrRedactionIncomplete, pageNum, err)
+				return slices.Clone(copies), limitError(err, after.doc.Limits())
 			}
 			after.logger().Debug("redact: page left undrawn, its copies count as unseen",
 				slog.Int("page", pageNum), slog.Any("err", err))

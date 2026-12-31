@@ -37,6 +37,12 @@ const sceneInkThreshold = 24
 // errSceneOutsidePage reports a region to draw that lies outside the page.
 var errSceneOutsidePage = errors.New("region outside the page")
 
+// sceneRefused reports that err, of a scene, comes from a limit and not from the
+// damage of its page, which then is sound but not judged.
+func sceneRefused(err error) bool {
+	return errors.Is(err, ErrRenderTooLarge) || limits.Field(err) != ""
+}
+
 // textScene is a page drawn with and without its text at [sceneDPI], beside
 // the glyphs text extraction reads on it, so a glyph can be judged by the
 // pixels it changes. Not safe for concurrent use.

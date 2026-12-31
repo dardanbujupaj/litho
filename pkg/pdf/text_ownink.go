@@ -549,7 +549,7 @@ func (s *textScene) groupDrawing(ctx context.Context, r *Reader, pg *document.Pa
 func (s *textScene) inkMask(ctx context.Context, idx []int, budget int64) (*surface.Mask, error) {
 	m, err := surface.NewMask(s.geo.Width, s.geo.Height, budget)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", page.ErrTooLarge, err)
+		return nil, limits.Raisable("MaxRenderPixels", fmt.Errorf("%w: %w", page.ErrTooLarge, err))
 	}
 	rects := make([]image.Rectangle, len(idx))
 	for n, i := range idx {

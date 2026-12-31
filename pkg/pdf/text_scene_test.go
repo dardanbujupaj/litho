@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"context"
+	"errors"
 	"image"
 	"math/bits"
 	"math/rand/v2"
@@ -288,6 +289,46 @@ func TestLettersAsLargeAsThePageAreRead(t *testing.T) {
 	}
 	if _, err := r.ExtractUnseenText(t.Context(), 1); err != nil {
 		t.Errorf("ExtractUnseenText: %v", err)
+	}
+}
+
+// TestWhiteTextALimitKeepsFromBeingJudgedIsAnError has every reader of what a
+// page shows name the limit that keeps the page from being drawn, rather than
+// answer without its white text.
+func TestWhiteTextALimitKeepsFromBeingJudgedIsAnError(t *testing.T) {
+	t.Parallel()
+	content := "0 g 0 0 400 400 re f BT 1 g /F1 20 Tf 50 200 Td (Shown) Tj ET"
+	r := openLimited(t, layeredPDF(content), models.Limits{MaxRenderPixels: 100})
+	ctx := t.Context()
+	for name, read := range map[string]func() error{
+		"ExtractText":         func() error { _, err := r.ExtractText(ctx, 1); return err },
+		"ExtractAllText":      func() error { _, err := r.ExtractAllText(ctx); return err },
+		"ExtractTextElements": func() error { _, err := r.ExtractTextElements(ctx, 1); return err },
+		"ExtractTables":       func() error { _, err := r.ExtractTables(ctx, 1); return err },
+		"CheckTextContrast":   func() error { _, err := r.CheckTextContrast(ctx, 1); return err },
+		"ExtractUnseenText":   func() error { _, err := r.ExtractUnseenText(ctx, 1); return err },
+	} {
+		t.Run(name, func(t *testing.T) { wantLimit(t, read(), "MaxRenderPixels") })
+	}
+	if text, err := r.ExtractText(ctx, 1, WithInvisibleText()); err != nil || text != "Shown" {
+		t.Errorf("ExtractText with invisible text = %q, %v", text, err)
+	}
+	r = openLimited(t, layeredPDF("BT 1 g /F1 20 Tf 50 200 Td (Bare) Tj 0 g 0 -50 Td (Black) Tj ET"), models.Limits{MaxRenderPixels: 100})
+	if text, err := r.ExtractText(ctx, 1); err != nil || text != "Black" {
+		t.Errorf("ExtractText of white text on the bare page = %q, %v, want it left out without a drawing", text, err)
+	}
+}
+
+// TestRedactNamesTheLimitThatHidesTheCopies refuses, naming the limit, a
+// redaction whose copies on the page cannot be drawn within it.
+func TestRedactNamesTheLimitThatHidesTheCopies(t *testing.T) {
+	t.Parallel()
+	w := NewWriter(openLimited(t, samePageCopyPDF("visible"), models.Limits{MaxRenderPixels: 100}))
+	defer w.Close()
+	report, err := w.Redact(t.Context(), []models.RedactRegion{coversSecret}, WithoutRedactionPixelCheck())
+	wantLimit(t, err, "MaxRenderPixels")
+	if !errors.Is(err, ErrRedactionIncomplete) || report == nil || len(report.SurvivingCopies) != 1 {
+		t.Errorf("Redact = %+v, %v, want ErrRedactionIncomplete and the copy", report, err)
 	}
 }
 
