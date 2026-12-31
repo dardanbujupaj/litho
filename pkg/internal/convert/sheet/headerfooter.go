@@ -274,7 +274,7 @@ func (b *builder) margins(p *pagePlan, first bool, number, total int, width, hei
 		if len(pics) == 0 {
 			return nil
 		}
-		return zoomed(artifacts(pics), z, pageW, pageH)
+		return zoomed(layout.ArtifactContent(pics), z, pageW, pageH)
 	}
 	res, err := layout.Part(b.ctx, tree, b.fonts, layout.Options{
 		Page:     layout.PageBox{Width: width, Height: height},
@@ -288,7 +288,7 @@ func (b *builder) margins(p *pagePlan, first bool, number, total int, width, hei
 		b.warn(warn.PageSetupUnsupported, warn.Omitted, fmt.Sprintf("a header or footer of sheet %s could not be laid out", quote(p.sp.g.sh.Name)))
 		return nil
 	}
-	frags := artifacts(append(pics, res.Pages[0].Content...))
+	frags := layout.ArtifactContent(append(pics, res.Pages[0].Content...))
 	return zoomed(frags, z, pageW, pageH)
 }
 
@@ -468,24 +468,6 @@ func (b *builder) measureBlock(n *layout.Node, w float64) float64 {
 // measureHeight is the height of the page a header part is measured on,
 // in points: taller than any header.
 const measureHeight = 14400
-
-// artifacts returns frags with no structure element: headers and footers
-// are pagination artifacts (ISO 32000-1, 14.8.2.2.2).
-func artifacts(frags []typeset.Fragment) []typeset.Fragment {
-	for _, f := range frags {
-		switch v := f.(type) {
-		case *typeset.Text:
-			v.Parent = nil
-		case *typeset.Image:
-			v.Parent = nil
-		case *typeset.Path:
-			v.Parent = nil
-		case *typeset.Group:
-			artifacts(v.Content)
-		}
-	}
-	return frags
-}
 
 // hfBand is what a sheet's header or footer needs of the margin a caller
 // gives on its side: the height of its tallest text, or of the box it fills,

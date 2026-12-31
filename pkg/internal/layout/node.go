@@ -948,3 +948,22 @@ func ArtifactLinks(page *typeset.Page) []typeset.Link {
 	}
 	return page.Links
 }
+
+// ArtifactContent returns frags, laid out by [Part], with no structure
+// element: what the margins of a page show is a pagination artifact (ISO
+// 32000-1, 14.8.2.2.2).
+func ArtifactContent(frags []typeset.Fragment) []typeset.Fragment {
+	for _, f := range frags {
+		switch v := f.(type) {
+		case *typeset.Text:
+			v.Parent = nil
+		case *typeset.Image:
+			v.Parent = nil
+		case *typeset.Path:
+			v.Parent = nil
+		case *typeset.Group:
+			ArtifactContent(v.Content)
+		}
+	}
+	return frags
+}

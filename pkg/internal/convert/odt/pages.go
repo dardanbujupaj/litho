@@ -1124,11 +1124,11 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		if err != nil || len(fr.Pages) == 0 {
 			f.b.furnitureNotLaidOut(err)
 		} else {
-			m.Front = artifacts(fr.Pages[0].Content)
+			m.Front = layout.ArtifactContent(fr.Pages[0].Content)
 			f.frontPaint = m.Front
 		}
 	}
-	m.Content = artifacts(res.Pages[0].Content)
+	m.Content = layout.ArtifactContent(res.Pages[0].Content)
 	if !f.hfRead && len(numbers) == 0 && len(f.hfComments) == 0 {
 		f.shared.Keep(key, m)
 	}
@@ -1357,24 +1357,6 @@ func (f *pageFlow) relayout() bool {
 	}
 	f.grown, f.seen = f.seen, nil
 	return !same
-}
-
-// artifacts strips the structure from frags: headers and footers are
-// pagination artifacts (ISO 32000-1, 14.8.2.2.2).
-func artifacts(frags []typeset.Fragment) []typeset.Fragment {
-	for _, fr := range frags {
-		switch v := fr.(type) {
-		case *typeset.Text:
-			v.Parent = nil
-		case *typeset.Image:
-			v.Parent = nil
-		case *typeset.Path:
-			v.Parent = nil
-		case *typeset.Group:
-			artifacts(v.Content)
-		}
-	}
-	return frags
 }
 
 // footnoteArea returns the style of the footnote area of a page layout

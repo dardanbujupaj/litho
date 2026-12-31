@@ -667,25 +667,7 @@ func (p *prepared) paintMargins(ctx context.Context, boxes []*marginBox, pb layo
 	if len(res.Pages) == 0 {
 		return nil, nil, nil
 	}
-	return artifacts(res.Pages[0].Content), layout.ArtifactLinks(res.Pages[0]), nil
-}
-
-// artifacts returns frags with no structure element: page-margin content
-// is a pagination artifact (ISO 32000-1, 14.8.2.2.2).
-func artifacts(frags []typeset.Fragment) []typeset.Fragment {
-	for _, f := range frags {
-		switch v := f.(type) {
-		case *typeset.Text:
-			v.Parent = nil
-		case *typeset.Image:
-			v.Parent = nil
-		case *typeset.Path:
-			v.Parent = nil
-		case *typeset.Group:
-			artifacts(v.Content)
-		}
-	}
-	return frags
+	return layout.ArtifactContent(res.Pages[0].Content), layout.ArtifactLinks(res.Pages[0]), nil
 }
 
 // wrapRoot returns a root element holding body, so that no box of body

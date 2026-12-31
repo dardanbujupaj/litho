@@ -170,7 +170,7 @@ func (p *pages) notice(width float64) *layout.FootnoteNotice {
 	if !ok || !(r.Height > 0) {
 		return nil
 	}
-	return &layout.FootnoteNotice{Height: r.Height, Content: artifacts(res.Pages[0].Content)}
+	return &layout.FootnoteNotice{Height: r.Height, Content: layout.ArtifactContent(res.Pages[0].Content)}
 }
 
 // notLaidOut settles err, met laying out what: one that ends the conversion
@@ -727,7 +727,7 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		p.d.notLaidOut("a header or footer", err)
 		return nil
 	}
-	m := &office.LaidMargins{Content: artifacts(res.Pages[0].Content), Links: res.Pages[0].Links}
+	m := &office.LaidMargins{Content: layout.ArtifactContent(res.Pages[0].Content), Links: res.Pages[0].Links}
 	for side, id := range [2]string{"\x00head", "\x00foot"} {
 		m.Heights[side] = res.Extents[id].Height
 	}
@@ -836,22 +836,4 @@ func (p *pages) singleParts() (head *section, number int, headKind string, foot 
 		footKind = "even"
 	}
 	return head, number, headKind, foot, footKind
-}
-
-// artifacts returns frags with no structure element: headers and footers
-// are pagination artifacts (ISO 32000-1, 14.8.2.2.2).
-func artifacts(frags []typeset.Fragment) []typeset.Fragment {
-	for _, f := range frags {
-		switch v := f.(type) {
-		case *typeset.Text:
-			v.Parent = nil
-		case *typeset.Image:
-			v.Parent = nil
-		case *typeset.Path:
-			v.Parent = nil
-		case *typeset.Group:
-			artifacts(v.Content)
-		}
-	}
-	return frags
 }
