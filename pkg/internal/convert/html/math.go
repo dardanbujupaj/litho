@@ -153,9 +153,9 @@ func (b *builder) formulaTree(ctx context.Context, n *dom.Node, lang string, dep
 	return e
 }
 
-// maxFormulaSize is the largest font size of a formula, in points: 1,000,
-// the largest its text is shaped at ([text.Style]).
-const maxFormulaSize = 1000
+// maxFormulaSize is the largest font size of a formula, in points: the
+// largest its text is laid out at.
+const maxFormulaSize = text.MaxFontSize
 
 // formulaStyle returns the formula style of the computed style st of a
 // MathML element in language lang. It sets none of the formula's options

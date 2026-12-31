@@ -12,7 +12,7 @@ func TestMath_WarnsOfWhatItLeavesOut(t *testing.T) {
 	t.Parallel()
 	for src, want := range map[string]string{
 		`<math><mi>x</mi><mi style="position:absolute">p</mi><mi style="position:fixed">q</mi></math>`: "an absolutely positioned part of a formula is not drawn",
-		`<math style="font-size:1200pt"><mi>x</mi></math>`:                                             "a formula is set at a font size of 1000 points, the largest a formula takes",
+		`<math style="font-size:2000pt"><mi>x</mi></math>`:                                             "a formula is set at a font size of 1440 points, the largest a formula takes",
 		`<math><mi>x</mi><mi style="display:none">p</mi></math>`:                                       "",
 	} {
 		o, err := Options{}.withDefaults()

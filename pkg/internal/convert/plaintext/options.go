@@ -6,6 +6,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -53,9 +54,6 @@ const DefaultMaxPages = limits.DefaultMaxConvertPages
 // implementation limit, not a litho guard.
 const maxPageSide = 14400
 
-// maxFontSize is the largest font size [text.Style] accepts, in points.
-const maxFontSize = 1000
-
 // maxLineHeight bounds [Options.LineHeight]. Not spec-mandated: it keeps the
 // line advance finite, and a multiple past it puts one line on a page at any
 // size typesetting uses.
@@ -81,7 +79,8 @@ type Options struct {
 	// FontFamilies lists the families asked for, in preference order, as
 	// [text.Style.Families] reads them; [DefaultFontFamilies] when empty.
 	FontFamilies []string
-	// FontSize is the font size in points, 10 when zero, at most 1000.
+	// FontSize is the font size in points, 10 when zero, at most
+	// [text.MaxFontSize].
 	FontSize float64
 	// LineHeight is the distance between baselines as a multiple of the font
 	// size, 1.15 when zero, at most 100.
@@ -149,7 +148,7 @@ func (o Options) withDefaults() (Options, error) {
 	}{
 		{"page width", o.PageWidth, maxPageSide},
 		{"page height", o.PageHeight, maxPageSide},
-		{"font size", o.FontSize, maxFontSize},
+		{"font size", o.FontSize, text.MaxFontSize},
 		{"line height", o.LineHeight, maxLineHeight},
 	} {
 		// A NaN is not positive, and is refused with what is not.

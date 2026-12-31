@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/officeface"
 	"github.com/gotenberg/litho/pkg/internal/text"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // defaultFamily is the typeface of text whose properties name none: Word
@@ -349,6 +350,10 @@ func (d *document) applyRun(st *css.Style, r runProps, lineMult float64) {
 	st.FontSize = defaultFontSize
 	if r.size != nil {
 		st.FontSize = *r.size
+	}
+	if st.FontSize > maxFontSize {
+		d.warn(warn.LimitReached, warn.Approximated, text.LargerSize)
+		st.FontSize = maxFontSize
 	}
 	st.FontWeight = 400
 	if boolOf(r.bold) {

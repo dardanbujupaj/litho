@@ -563,7 +563,7 @@ func TestConvert_ValidatesOptions(t *testing.T) {
 		"past the PDF limit":   {PageWidth: 14401, PageHeight: 100},
 		"negative font size":   {FontSize: -1},
 		"infinite font size":   {FontSize: math.Inf(1)},
-		"huge font size":       {FontSize: 1001},
+		"huge font size":       {FontSize: 1441},
 		"NaN line height":      {LineHeight: math.NaN()},
 		"negative line height": {LineHeight: -1},
 		"negative margin":      {MarginTop: -1},

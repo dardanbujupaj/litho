@@ -219,6 +219,7 @@ func (b *pageBuilder) display(u *unit, fit bool) (display, bool) {
 		c = &printed
 	}
 	st := u.st
+	b.warnLargerSize(st.Font)
 	d := display{font: resolveFont(st.Font, b.doc.Default.Font), hAlign: st.Align.Horizontal, padding: b.padding(st)}
 	d.font.excel = b.doc.ExcelRules
 	d.font.zoom = b.g.printZoom()
@@ -1222,6 +1223,9 @@ func (b *pageBuilder) cellRTL(st *Style, rg *region) bool {
 // ([PageSetup.BlackAndWhite]).
 func (b *pageBuilder) runFont(f font, r *Font) font {
 	rf := overlay(f, r)
+	if r != nil {
+		b.warnLargerSize(*r)
+	}
 	if b.g.sh.Page.BlackAndWhite {
 		rf.color = css.Color{A: 1}
 	}

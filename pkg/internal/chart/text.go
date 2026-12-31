@@ -16,7 +16,7 @@ import (
 )
 
 // minFontSize and maxFontSize bound the font sizes drawn, in points: the
-// text stack refuses sizes outside (0, 1000], and Office allows 1 to 400.
+// text stack refuses sizes past [text.MaxFontSize], and Office allows 1 to 400.
 const (
 	minFontSize = 1
 	maxFontSize = 400

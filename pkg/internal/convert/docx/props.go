@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
+	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -231,11 +232,11 @@ func (d *document) parseRunProps(e *ooxml.Element) *runProps {
 		case "sz":
 			// ST_HpsMeasure, half-points (17.3.2.38).
 			if v, ok := ooxml.Measure(val, 0.5); ok && v > 0 {
-				r.size = new(min(v, maxFontSize))
+				r.size = new(v)
 			}
 		case "szCs":
 			if v, ok := ooxml.Measure(val, 0.5); ok && v > 0 {
-				r.sizeCs = new(min(v, maxFontSize))
+				r.sizeCs = new(v)
 			}
 		case "color":
 			r.color = d.parseColor(c, "val")
@@ -562,12 +563,10 @@ func highlightColor(name string, compat int) (css.Color, bool) {
 	return ooxml.HexColor(hex)
 }
 
-// maxFontSize bounds, in points, font sizes, letter spacing, raised and
-// lowered text and the kern size, at the most the text stack takes
-// ([text.Style]): ECMA-376 Part 1, 17.3.2.38 allows sizes to 1638 points.
-// Overflow guard, not spec-mandated: documents never set type larger than
-// a poster headline.
-const maxFontSize = 1000
+// maxFontSize bounds, in points, font sizes ([document.applyRun]), letter
+// spacing, raised and lowered text and the kern size, at the bound of the
+// text stack.
+const maxFontSize = text.MaxFontSize
 
 // borderSpec is one border of a paragraph, a table or a cell (ECMA-376
 // Part 1, 17.3.4).

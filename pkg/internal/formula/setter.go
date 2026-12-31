@@ -196,7 +196,7 @@ func textStyle(st *Style) text.Style {
 
 // maxSize is the largest font size text is shaped at, the bound of
 // [text.Style.Size], and the largest a mathsize sets.
-const maxSize = 1000
+const maxSize = text.MaxFontSize
 
 // faceOf returns the first available font of st, nil when none loads.
 func (l *layouter) faceOf(st *Style) *face {

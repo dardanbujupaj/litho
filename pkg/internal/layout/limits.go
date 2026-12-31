@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/text"
 )
 
 // boxCost is what one generated box costs the conversion's memory budget:
@@ -197,11 +198,9 @@ const maxGroupDepth = limits.MaxSourceGroupDepth
 const maxLength = 1 << 20
 
 // maxFontSize bounds the font size the engine lays text out at, in
-// points: a larger one is laid out at this one, with a warning. Overflow
-// guard, not spec-mandated: the text stack scales glyph outlines and
-// advances by the size, and 1000 points, 35 centimetres, is taller than a
-// letter page.
-const maxFontSize = 1000
+// points: a larger one is laid out at this one, with a warning. It is the
+// bound of the text stack, which says why.
+const maxFontSize = text.MaxFontSize
 
 // maxSpacing bounds letter-spacing and word-spacing, in points, either
 // way: a longer one acts as this one. Overflow guard, not spec-mandated:

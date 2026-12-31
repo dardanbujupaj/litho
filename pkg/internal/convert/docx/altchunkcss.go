@@ -458,8 +458,9 @@ func (hb *htmlBody) authorRun(n *dom.Node) []*ooxml.Element {
 		}
 	}
 	if a.FontSize != b.FontSize && a.FontSize > 0 && !ownSize {
-		// ST_HpsMeasure, half-points (17.3.2.38); fits int: clamped.
-		hp := strconv.Itoa(int(math.Round(min(a.FontSize, maxFontSize) * 2)))
+		// ST_HpsMeasure, half-points (17.3.2.38); fits int: clamped, past the
+		// size that is reported ([document.applyRun]).
+		hp := strconv.Itoa(int(math.Round(min(a.FontSize, 2*maxFontSize) * 2)))
 		out = append(out, hb.el("sz", "val", hp), hb.el("szCs", "val", hp))
 	}
 	if bold := a.FontWeight >= 600; bold != (b.FontWeight >= 600) && !ownBold {

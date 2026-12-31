@@ -457,7 +457,7 @@ func (r *reader) fontProps(e *ooxml.Element, f *sheet.Font) {
 			}
 		case "sz":
 			if v, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil && v > 0 {
-				f.Size = min(v, maxFontSize)
+				f.Size = v
 			}
 		case "b":
 			f.Bold = ooxml.OnOff(val, has)
@@ -517,10 +517,6 @@ func (r *reader) schemeFace(scheme string) string {
 	}
 	return ""
 }
-
-// maxFontSize caps a font size in points. Anti-DoS guard, not
-// spec-mandated: Excel stops at 409 points.
-const maxFontSize = 1000
 
 // underline maps an ST_UnderlineValues (ECMA-376 Part 1, 18.18.85): a u
 // element without val is single, and the accounting kinds print no

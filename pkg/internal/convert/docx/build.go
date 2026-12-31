@@ -2905,7 +2905,7 @@ func (d *document) ruby(s *story, rp resolvedPara, ps *css.Style, lineMult float
 	pr := c.Child(w, "rubyPr")
 	outer := d.rubySize
 	if v, ok := ooxml.Measure(attrOr(pr.Child(w, "hps"), "val"), 0.5); ok && v > 0 {
-		d.rubySize = new(min(v, maxFontSize))
+		d.rubySize = new(v)
 	}
 	annot := collect(c.Child(w, "rt"))
 	d.rubySize = outer

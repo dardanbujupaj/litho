@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/officeface"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // The font of a cell no style names one for: Calc's default cell style,
@@ -21,10 +22,6 @@ const (
 	defaultFamily   = "Liberation Sans"
 	defaultFontSize = 10
 )
-
-// maxFontSize caps a cell's font size, in points. Anti-DoS guard, not
-// spec-mandated: Excel stops at 409 points.
-const maxFontSize = 1638
 
 // font is a resolved cell font.
 type font struct {
@@ -76,7 +73,7 @@ func resolveFont(f, def Font) font {
 	if !numeric.Positive(out.size) {
 		out.size = defaultFontSize
 	}
-	out.size = min(out.size, maxFontSize)
+	out.size = min(out.size, text.MaxFontSize)
 	if out.color.A == 0 {
 		out.color = def.Color
 	}
@@ -84,6 +81,14 @@ func resolveFont(f, def Font) font {
 		out.color = css.Color{A: 1}
 	}
 	return out
+}
+
+// warnLargerSize reports text whose font f asks for more than the size
+// [resolveFont] and [overlay] hold it to.
+func (b *builder) warnLargerSize(f Font) {
+	if f.Size > text.MaxFontSize {
+		b.warn(warn.LimitReached, warn.Approximated, text.LargerSize)
+	}
 }
 
 // overlay returns base with the run font r applied: what r names
@@ -97,7 +102,7 @@ func overlay(base font, r *Font) font {
 		out.families, out.substitute, out.theme = r.Families, r.Substitute, r.Theme
 	}
 	if r.Size > 0 {
-		out.size = min(r.Size, maxFontSize)
+		out.size = min(r.Size, text.MaxFontSize)
 	}
 	out.bold, out.italic, out.under, out.strike, out.script = r.Bold, r.Italic, r.Underline, r.Strike, r.Script
 	if r.Color.A > 0 {

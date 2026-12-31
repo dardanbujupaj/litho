@@ -22,9 +22,8 @@ import (
 )
 
 // maxShapeSize bounds the size text is shaped at, in points; a larger
-// text is shaped at it and scaled. Overflow guard, not spec-mandated: see
-// text.Style.Size.
-const maxShapeSize = 1000
+// text is shaped at it and scaled.
+const maxShapeSize = text.MaxFontSize
 
 // minShapeSize is the smallest size text is shaped at; a smaller text is
 // shaped at it and scaled.

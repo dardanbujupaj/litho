@@ -560,7 +560,7 @@ func (e *engine) fontSize(st *css.Style) float64 {
 		return 0
 	}
 	if s > maxFontSize {
-		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a font size above %d points was laid out at %d points", maxFontSize, maxFontSize), -1)
+		e.warnOnce(warn.LimitReached, warn.Approximated, text.LargerSize, -1)
 		return maxFontSize
 	}
 	return s

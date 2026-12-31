@@ -34,10 +34,9 @@ import (
 // default text size, 18 points.
 const defaultFontSize = 18
 
-// maxFontSize caps a run's font size, in points. Anti-DoS guard, not
-// spec-mandated: DrawingML stops at 4000 points (20.1.10.81
-// ST_TextFontSize), the text stack at 1000.
-const maxFontSize = 1000
+// maxFontSize caps a run's font size, in points, at the bound of the text
+// stack: DrawingML stops at 4000 points (20.1.10.81 ST_TextFontSize).
+const maxFontSize = text.MaxFontSize
 
 // FallbackFamily is the face a run falls back to when none of its
 // families is installed and no metric alias serves them, the face Impress
@@ -937,7 +936,7 @@ func (b *builder) warnCappedSize(body *TextBody, k float64) {
 		for j := range body.Paragraphs[i].Runs {
 			r := &body.Paragraphs[i].Runs[j]
 			if (r.Text != "" || r.Field != FieldNone) && float64(r.Style.Size*k) > maxFontSize {
-				b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a font size above %d points was laid out at %d points", maxFontSize, maxFontSize))
+				b.warn(warn.LimitReached, warn.Approximated, text.LargerSize)
 				return
 			}
 		}

@@ -12,7 +12,7 @@ import (
 // document asks for.
 func TestConvert_CappedFontSize(t *testing.T) {
 	t.Parallel()
-	for size, want := range map[float64]bool{1000: false, 2000: true} {
+	for size, want := range map[float64]bool{1440: false, 2000: true} {
 		doc := convertBuilt(t, deck(&Slide{Shapes: []*Shape{box(0, 0, 720, 540, para("A", arial(size)))}}), office.Options{})
 		got := false
 		for _, w := range doc.Warnings {

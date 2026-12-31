@@ -17,7 +17,7 @@ func TestBullet_LargerThanTheCap(t *testing.T) {
 		warnings int
 	}{
 		"scale":  {Bullet{Scale: 6}, 80, 1},
-		"points": {Bullet{Points: 5000}, 1000, 1},
+		"points": {Bullet{Points: 5000}, 1440, 1},
 		"fits":   {Bullet{Scale: 4}, 80, 0},
 	} {
 		bu := tc.bullet

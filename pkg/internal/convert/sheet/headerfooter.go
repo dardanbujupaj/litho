@@ -161,6 +161,7 @@ func (b *builder) partNode(spans []Span, f hfFields, align css.TextAlign, def Fo
 		rs := b.style()
 		fnt := base
 		if s.Font != nil {
+			b.warnLargerSize(*s.Font)
 			fnt = resolveFont(*s.Font, Font{Families: base.families, Size: base.size})
 			fnt.excel, fnt.zoom = base.excel, base.zoom
 		}

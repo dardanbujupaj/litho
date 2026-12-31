@@ -15,10 +15,10 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxFontSize is the largest font size the text package shapes at
-// (text.Style.Size); a run of a larger one is shaped at it and drawn scaled
-// up, as a drawing whose view box counts in small units asks.
-const maxFontSize = 1000
+// maxFontSize is the largest font size text is laid out at; a run of a
+// larger one is laid out at it and drawn scaled up, as a drawing whose view
+// box counts in small units asks.
+const maxFontSize = text.MaxFontSize
 
 // posCtx is the positioning attributes of a text or tspan element (SVG
 // 1.1, 10.5): its x, y, dx and dy lists, and how many of its characters

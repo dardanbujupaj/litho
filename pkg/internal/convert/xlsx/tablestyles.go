@@ -59,7 +59,7 @@ func (r *reader) readDxf(e *ooxml.Element) *dxf {
 			d.italic = &v
 		}
 		if v, err := strconv.ParseFloat(strings.TrimSpace(attr(f.Child(nsMain, "sz"), "val")), 64); err == nil && v > 0 {
-			d.size = min(v, maxFontSize)
+			d.size = v
 		}
 		if c, ok := r.color(f.Child(nsMain, "color")); ok {
 			d.color = &c
