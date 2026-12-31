@@ -1,6 +1,7 @@
 package heuristics
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/models"
@@ -147,6 +148,36 @@ func TestDetectTables_HiddenElementsFiltered(t *testing.T) {
 	}
 	if tables != nil {
 		t.Errorf("expected nil when all elements hidden, got %v", tables)
+	}
+}
+
+// TestDetectTables_StackedGlyphs pins that a cell many glyphs share holds them
+// all, in content order, at a cost that follows their number.
+func TestDetectTables_StackedGlyphs(t *testing.T) {
+	lines := []models.Line{
+		{X1: 0, Y1: 0, X2: 300, Y2: 0},
+		{X1: 0, Y1: 300, X2: 300, Y2: 300},
+		{X1: 0, Y1: 0, X2: 0, Y2: 300},
+		{X1: 300, Y1: 0, X2: 300, Y2: 300},
+	}
+	const glyphs = 20000
+	elements := make([]models.TextElement, glyphs)
+	for i := range elements {
+		elements[i] = makeElement(string(rune('a'+i%3)), 9, 9, 9)
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	tables, err := DetectTables(elements, lines)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(tables) != 1 {
+		t.Fatalf("got %d tables, %v", len(tables), err)
+	}
+	if cell := tables[0].Rows[0][0]; len(cell) != 2*glyphs-1 || cell[:9] != "a b c a b" {
+		t.Errorf("the cell holds %d bytes, want %d", len(cell), 2*glyphs-1)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > glyphs*1024 {
+		t.Errorf("%d glyphs took %d bytes", glyphs, took)
 	}
 }
 
