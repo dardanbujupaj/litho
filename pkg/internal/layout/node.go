@@ -116,6 +116,19 @@ type Picture struct {
 	view *viewBox
 }
 
+// Paint returns the fragments that paint p, a raster or a vector picture,
+// into the rectangle r; none for a gradient or an embedded document, which
+// the engine paints.
+func (p *Picture) Paint(ctx context.Context, r typeset.Rect) []typeset.Fragment {
+	switch {
+	case p.Vector != nil:
+		return p.Vector(ctx, r)
+	case p.Source != nil:
+		return []typeset.Fragment{&typeset.Image{Rect: r, Source: p.Source}}
+	}
+	return nil
+}
+
 // Embedded is a document laid out on its own, as [Picture.Embed] returns
 // it, in the coordinates of its viewport: the origin at the top left of
 // the content box it paints into.

@@ -49,20 +49,9 @@ func (r *reader) styledPicture(el *odf.Element, pic *layout.Picture) *layout.Pic
 		if flipV {
 			m.D, m.F = -1, float64(2*rect.Y)+rect.Height
 		}
-		return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: opacity, Content: pictureContent(ctx, pic, rect)}}
+		return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: opacity, Content: pic.Paint(ctx, rect)}}
 	}
 	return &out
-}
-
-// pictureContent returns what pic paints in rect.
-func pictureContent(ctx context.Context, pic *layout.Picture, rect typeset.Rect) []typeset.Fragment {
-	switch {
-	case pic.Vector != nil:
-		return pic.Vector(ctx, rect)
-	case pic.Source != nil:
-		return []typeset.Fragment{&typeset.Image{Rect: rect, Source: pic.Source}}
-	}
-	return nil
 }
 
 // cropped returns pic cut to fo:clip, "rect(top, right, bottom, left)"
@@ -97,7 +86,7 @@ func cropped(pic *layout.Picture, clip string) *layout.Picture {
 	out.Vector = func(ctx context.Context, rect typeset.Rect) []typeset.Fragment {
 		sx, sy := rect.Width/w, rect.Height/h
 		full := typeset.Rect{X: rect.X - float64(in[css.Left]*sx), Y: rect.Y - float64(in[css.Top]*sy), Width: pic.Width * sx, Height: pic.Height * sy}
-		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(rect)}, Content: pictureContent(ctx, pic, full)}}
+		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(rect)}, Content: pic.Paint(ctx, full)}}
 	}
 	return &out
 }

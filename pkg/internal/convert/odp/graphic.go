@@ -529,12 +529,7 @@ func placedOnce(pic *layout.Picture, ref string, size fillImageSize) *layout.Pic
 			y = area.Y + area.Height - h
 		}
 		at := typeset.Rect{X: x, Y: y, Width: w, Height: h}
-		var content []typeset.Fragment
-		if src.Vector != nil {
-			content = src.Vector(ctx, at)
-		} else {
-			content = []typeset.Fragment{&typeset.Image{Rect: at, Source: src.Source}}
-		}
+		content := src.Paint(ctx, at)
 		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(area)}, Content: content}}
 	}}
 }
@@ -605,12 +600,7 @@ func (t tiling) picture(pic *layout.Picture) *layout.Picture {
 	src := pic
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: true, Vector: func(ctx context.Context, area typeset.Rect) []typeset.Fragment {
 		w, h := t.tile(area)
-		draw := func(at typeset.Rect) []typeset.Fragment {
-			if src.Vector != nil {
-				return src.Vector(ctx, at)
-			}
-			return []typeset.Fragment{&typeset.Image{Rect: at, Source: src.Source}}
-		}
+		draw := func(at typeset.Rect) []typeset.Fragment { return src.Paint(ctx, at) }
 		if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
 			return draw(area)
 		}

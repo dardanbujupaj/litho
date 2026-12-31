@@ -983,12 +983,7 @@ func (r *reader) composite(leaves []leaf, d *sheet.Drawing) *layout.Picture {
 			outer, box := l.outer(rect), l.box(rect)
 			var content, upright, own, over []typeset.Fragment
 			if l.pic != nil {
-				pic := ooxml.Cropped(l.pic, l.crop)
-				if pic.Vector != nil {
-					content = pic.Vector(ctx, box)
-				} else if pic.Source != nil {
-					content = []typeset.Fragment{&typeset.Image{Rect: box, Source: pic.Source}}
-				}
+				content = ooxml.Cropped(l.pic, l.crop).Paint(ctx, box)
 			} else {
 				if l.style.LargerTiles(box) {
 					late.add(warn.LimitReached, warn.Approximated, shape.LargerTiles)

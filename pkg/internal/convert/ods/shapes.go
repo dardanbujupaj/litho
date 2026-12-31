@@ -746,17 +746,14 @@ func (r *reader) transformedPicture(ts *tableState, el *odf.Element, at *sheet.A
 		px, py := m.ApplyXY(c[0], c[1])
 		pts = append(pts, [2]float64{px, py})
 	}
-	local := func(ctx context.Context, box typeset.Rect) []typeset.Fragment {
-		return pictureContent(ctx, pic, box)
-	}
 	lin := m
 	lin.E, lin.F = 0, 0
 	r.place(ts, el, at, shapeArt{
 		bounds: bounds(pts, 0),
 		draw: func(ctx context.Context) []typeset.Fragment {
-			return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: local(ctx, typeset.Rect{Width: w, Height: h})}}
+			return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: pic.Paint(ctx, typeset.Rect{Width: w, Height: h})}}
 		},
-		logic:   &logicBox{x: m.E, y: m.F, w: w, h: h, lin: lin, local: local},
+		logic:   &logicBox{x: m.E, y: m.F, w: w, h: h, lin: lin, local: pic.Paint},
 		picture: true,
 	})
 }

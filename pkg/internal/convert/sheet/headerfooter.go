@@ -332,12 +332,7 @@ func bandFill(ctx context.Context, fill *BandFill, r typeset.Rect) []typeset.Fra
 	}
 	g := &typeset.Group{Transform: typeset.Identity, Opacity: 1, Clip: &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{}}}
 	for _, t := range tiles {
-		switch {
-		case pic.Vector != nil:
-			g.Content = append(g.Content, pic.Vector(ctx, t)...)
-		case pic.Source != nil:
-			g.Content = append(g.Content, &typeset.Image{Rect: t, Source: pic.Source})
-		}
+		g.Content = append(g.Content, pic.Paint(ctx, t)...)
 	}
 	return append(out, g)
 }
@@ -389,12 +384,7 @@ func (b *builder) headerPictures(parts [3][]Span, left, areaW, margin float64, f
 				y = height - margin - hp.Height
 			}
 			r := typeset.Rect{X: x, Y: y, Width: hp.Width, Height: hp.Height}
-			switch {
-			case hp.Picture.Vector != nil:
-				out = append(out, hp.Picture.Vector(b.ctx, r)...)
-			case hp.Picture.Source != nil:
-				out = append(out, &typeset.Image{Rect: r, Source: hp.Picture.Source})
-			}
+			out = append(out, hp.Picture.Paint(b.ctx, r)...)
 			break
 		}
 	}

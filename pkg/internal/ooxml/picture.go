@@ -288,12 +288,7 @@ func Framed(pic *layout.Picture, g *shape.Geometry, ss ShapeStyle, outset float6
 	inner := *pic
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Vector: func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
 		out := under.Paint(limits.BudgetFrom(ctx), g, r)
-		var content []typeset.Fragment
-		if inner.Vector != nil {
-			content = inner.Vector(ctx, r)
-		} else if inner.Source != nil {
-			content = []typeset.Fragment{&typeset.Image{Rect: r, Source: inner.Source}}
-		}
+		content := inner.Paint(ctx, r)
 		switch {
 		case len(content) == 0:
 		case plain:
@@ -333,12 +328,7 @@ func Cropped(pic *layout.Picture, crop [4]float64) *layout.Picture {
 			X: r.X - crop[css.Left]*r.Width/fw, Y: r.Y - crop[css.Top]*r.Height/fh,
 			Width: r.Width / fw, Height: r.Height / fh,
 		}
-		var content []typeset.Fragment
-		if inner.Vector != nil {
-			content = inner.Vector(ctx, full)
-		} else if inner.Source != nil {
-			content = []typeset.Fragment{&typeset.Image{Rect: full, Source: inner.Source}}
-		}
+		content := inner.Paint(ctx, full)
 		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: typeset.RectOps(r)}, Content: content}}
 	}
 	return out

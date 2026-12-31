@@ -170,12 +170,7 @@ func (d *document) onFront(sc *shape.Scene, frags []typeset.Fragment, r typeset.
 func (d *document) projectedPicture(pic *layout.Picture, sc *shape.Scene, rot float64, flipH, flipV bool) *layout.Picture {
 	out := &layout.Picture{Width: pic.Width, Height: pic.Height, NoNaturalWidth: pic.NoNaturalWidth, NoNaturalHeight: pic.NoNaturalHeight, NoRatio: pic.NoRatio}
 	out.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
-		var content []typeset.Fragment
-		if pic.Vector != nil {
-			content = pic.Vector(ctx, r)
-		} else if pic.Source != nil {
-			content = []typeset.Fragment{&typeset.Image{Rect: r, Source: pic.Source}}
-		}
+		content := pic.Paint(ctx, r)
 		return d.onFront(sc, content, r, rot, flipH, flipV)
 	}
 	return out

@@ -183,13 +183,7 @@ func (b *builder) picture(pic *layout.Picture, r typeset.Rect) []typeset.Fragmen
 	if pic == nil || r.Width <= 0 || r.Height <= 0 {
 		return nil
 	}
-	if pic.Vector != nil {
-		return pic.Vector(b.ctx, r)
-	}
-	if pic.Source == nil {
-		return nil
-	}
-	return []typeset.Fragment{&typeset.Image{Rect: r, Source: pic.Source}}
+	return pic.Paint(b.ctx, r)
 }
 
 // patternFill returns the pattern fill f of the area ops encloses within
