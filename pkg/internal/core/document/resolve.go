@@ -202,6 +202,16 @@ func ResolveInt(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.PdfI
 	return i, nil
 }
 
+// ResolveNumber resolves obj and returns the value of the number it is, as
+// [Number] reads one, and false when it is none or does not resolve.
+func ResolveNumber(ctx context.Context, doc *Document, obj ast.PdfObject) (float64, bool) {
+	resolved, err := ResolveObject(ctx, doc, obj)
+	if err != nil {
+		return 0, false
+	}
+	return Number(resolved)
+}
+
 // ResolveBool resolves obj and returns it as a [ast.PdfBool]. Returns (false, error)
 // when the resolved object is a non-null type other than [ast.PdfBool].
 // A nil or null object returns (false, nil).

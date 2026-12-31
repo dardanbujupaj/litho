@@ -274,7 +274,7 @@ func checkExtGStateTransparency1(ctx context.Context, doc *document.Document, re
 
 		// CA (stroke alpha) must be 1.0.
 		if caObj, hasCA := gs["CA"]; hasCA {
-			ca := document.Float(caObj)
+			ca, _ := document.ResolveNumber(ctx, doc, caObj)
 			if !floatEquals1(ca) {
 				found = append(found, locatedAt(withValues(failf(Rule_19005_1_6_4_t05, "%s, CA=%g", where, ca), directNumberValue(caObj)), where)...)
 			}
@@ -282,7 +282,7 @@ func checkExtGStateTransparency1(ctx context.Context, doc *document.Document, re
 
 		// ca (fill alpha) must be 1.0.
 		if caObj, hasCa := gs["ca"]; hasCa {
-			ca := document.Float(caObj)
+			ca, _ := document.ResolveNumber(ctx, doc, caObj)
 			if !floatEquals1(ca) {
 				found = append(found, locatedAt(withValues(failf(Rule_19005_1_6_4_t06, "%s, ca=%g", where, ca), directNumberValue(caObj)), where)...)
 			}
